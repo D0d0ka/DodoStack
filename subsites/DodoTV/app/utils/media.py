@@ -340,10 +340,45 @@ def save_video(file: FileStorage, category: str, label: str = "video") -> tuple[
         )
     _check_size(file, current_app.config["MAX_CONTENT_LENGTH"] // (1024 * 1024), label)
     absolute, relative = _save_to_category(file, category, extension)
+    converted = None
     try:
         info = probe_video(absolute)
-    except MediaError:
+        # Matroska commonly contains AC-3/DTS audio that browsers cannot play.
+        # Store a browser-compatible MP4 rather than serving those tracks as-is.
+        if extension in {".mkv", ".avi", ".mov"} or (
+            extension in {".mp4", ".m4v"}
+            and (info["codec"] != "h264" or info["audio_codec"] not in {"", "aac"})
+        ):
+            converted = absolute.with_suffix(".mp4")
+            if converted == absolute:
+                converted = absolute.with_name(unique_name(".mp4"))
+            command = [
+                current_app.config.get("FFMPEG_BINARY", "ffmpeg"),
+                "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(absolute),
+                "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
+                "-c:v", "copy" if info["codec"] == "h264" else "libx264",
+            ]
+            if info["codec"] != "h264":
+                command.extend(["-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p"])
+            command.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2",
+                            "-movflags", "+faststart", "-y", str(converted)])
+            try:
+                result = subprocess.run(command, capture_output=True,
+                                        timeout=current_app.config.get("VIDEO_CONVERSION_TIMEOUT", 7200))
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise MediaError("Video conversion failed or timed out. Check FFmpeg and try again.") from exc
+            if result.returncode:
+                raise MediaError("FFmpeg could not convert this video for browser playback.")
+            converted_info = probe_video(converted)
+            if info["audio_codec"] and converted_info["audio_codec"] != "aac":
+                raise MediaError("Video conversion did not preserve the audio track.")
+            absolute.unlink()
+            relative = f"{category}/{converted.name}"
+            info = converted_info
+    except Exception:
         absolute.unlink(missing_ok=True)
+        if converted is not None:
+            converted.unlink(missing_ok=True)
         raise
     return relative, info
 

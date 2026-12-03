@@ -337,10 +337,31 @@
   });
 
   /* Subtitles ------------------------------------------------------------ */
+  // Imported WebVTT (especially YouTube captions) can pin cues to the left.
+  // Use one consistent bottom-centred layout, including for existing tracks.
+  const centreSubtitleCues = (cues) => {
+    for (const cue of Array.from(cues || [])) {
+      if (!("align" in cue)) continue;
+      cue.align = "center";
+      cue.position = 50;
+      cue.positionAlign = "center";
+      cue.size = 90;
+      cue.snapToLines = true;
+      cue.line = "auto";
+      cue.lineAlign = "start";
+      cue.vertical = "";
+      if ("region" in cue) cue.region = null;
+    }
+  };
+  video.querySelectorAll("track").forEach((element) => {
+    element.addEventListener("load", () => centreSubtitleCues(element.track.cues));
+    element.track.addEventListener("cuechange", () => centreSubtitleCues(element.track.activeCues));
+  });
   const setSubtitleMode = (index) => {
     const tracks = video.textTracks;
     for (let i = 0; i < tracks.length; i += 1) {
       tracks[i].mode = i === index ? "showing" : "disabled";
+      if (i === index) centreSubtitleCues(tracks[i].cues);
     }
     currentSubtitle = index;
     if (subtitleToggle) subtitleToggle.classList.toggle("is-active", index >= 0);

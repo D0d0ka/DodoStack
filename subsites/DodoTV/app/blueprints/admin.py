@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import mimetypes
-import re
 import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -31,6 +30,7 @@ from ..forms import (
     SettingsForm,
     ShowForm,
     SubtitleForm,
+    YouTubeSubtitlesForm,
 )
 from ..models import (
     Episode,
@@ -429,6 +429,7 @@ def movie_edit(movie_id: int):
         form=form,
         movie=movie,
         subtitle_form=subtitle_form,
+        youtube_subtitle_form=YouTubeSubtitlesForm(),
         trailer_subtitle_form=SubtitleForm(),
         frames=[asset for asset in movie.media_assets if asset.kind == "frame"],
     )
@@ -563,6 +564,52 @@ def _owner_for_subtitles(kind: str, content_id: int):
     if kind == "movie":
         return db.session.get(Movie, content_id), "movie_id"
     return db.session.get(Episode, content_id), "episode_id"
+
+
+@admin_bp.post("/<kind>/<int:content_id>/subtitles/youtube")
+@admin_only
+def subtitle_youtube(kind: str, content_id: int):
+    if kind not in {"movie", "episode"}:
+        abort(404)
+    owner, _ = _owner_for_subtitles(kind, content_id)
+    if owner is None:
+        abort(404)
+    endpoint = "admin.movie_edit" if kind == "movie" else "admin.episode_edit"
+    kwargs = {"movie_id": content_id} if kind == "movie" else {"episode_id": content_id}
+    form = YouTubeSubtitlesForm()
+    new_files = []
+    if not form.validate_on_submit():
+        for errors in form.errors.values():
+            for error in errors:
+                flash(error, "error")
+    else:
+        try:
+            imported = download_youtube(form, "subtitles", new_files, subtitles_only=True)
+            languages = {track.language.lower() for track in owner.subtitles}
+            skipped = []
+            added = 0
+            for track in imported['subtitles']:
+                if track['language'].lower() in languages:
+                    skipped.append(track['file_path'])
+                    continue
+                owner.subtitles.append(Subtitle(**track, is_default=False))
+                languages.add(track['language'].lower())
+                added += 1
+            db.session.commit()
+            _delete_paths_after_commit(skipped)
+            if added:
+                flash(f"{added} YouTube subtitle track(s) added.", "success")
+            if skipped:
+                flash("Existing subtitle languages were kept. Delete an existing track first to replace it.", "warning")
+            for warning in imported['warnings']:
+                flash(warning, "warning")
+        except Exception as exc:
+            db.session.rollback()
+            _delete_paths_after_commit(new_files)
+            if not isinstance(exc, MediaError):
+                raise
+            flash(str(exc), "error")
+    return redirect(url_for(endpoint, **kwargs))
 
 
 @admin_bp.post("/<kind>/<int:content_id>/subtitles/add")
@@ -1223,6 +1270,7 @@ def episode_edit(episode_id: int):
         show=show,
         episode=episode,
         subtitle_form=subtitle_form,
+        youtube_subtitle_form=YouTubeSubtitlesForm(),
         frames=[asset for asset in episode.media_assets if asset.kind == "frame"],
     )
 
@@ -1330,79 +1378,93 @@ def bulk_upload(show_id: int):
     show = db.session.get(TVShow, show_id)
     if show is None:
         abort(404)
-    if not show.seasons:
-        flash("Create a season before uploading episodes.", "info")
-        return redirect(url_for("admin.show_edit", show_id=show.id))
     form = BulkUploadForm()
-    form.season_id.choices = [
-        (season.id, f"Season {season.number} — {season.display_title}")
-        for season in show.seasons
-    ]
-    if request.method == "GET":
-        form.season_id.data = show.seasons[0].id
-        existing = [ep.number for ep in show.seasons[0].episodes]
-        form.number_start.data = (max(existing) + 1) if existing else 1
-
-    if form.validate_on_submit():
-        season = Season.query.filter_by(id=form.season_id.data, show_id=show.id).first()
-        if season is None:
-            flash("Choose a valid season.", "error")
-            return redirect(url_for("admin.bulk_upload", show_id=show.id))
-        files = [file for file in (form.videos.data or []) if file and file.filename]
-        if not files:
-            flash("Select at least one video file to upload.", "error")
-            return render_template("admin/bulk_upload.html", show=show, form=form)
-        if len(files) > 20:
-            flash("Upload at most 20 episodes at a time.", "error")
-            return render_template("admin/bulk_upload.html", show=show, form=form)
-
-        existing = {ep.number for ep in season.episodes}
-        next_number = form.number_start.data
-        created = 0
-        failures: list[str] = []
-        for upload in files:
-            while next_number in existing:
-                next_number += 1
-            try:
-                relative, info = save_video(upload, "episodes", "episode video")
-            except MediaError as exc:
-                failures.append(f"{upload.filename}: {exc}")
-                continue
-            title = re.sub(r"[_\-\.]+", " ", Path(upload.filename).stem)
-            title = re.sub(r"\s+", " ", title).strip().title() or f"Episode {next_number}"
-            episode = Episode(
-                show_id=show.id,
-                season_id=season.id,
-                season_number=season.number,
-                number=next_number,
-                title=title,
-                description="",
-                runtime=max(1, int(round(info["duration"]))),
-                video_path=relative,
-                published=bool(form.publish.data),
-            )
-            db.session.add(episode)
-            db.session.flush()
-            try:
-                frames = generate_frames(episode.video_path, f"episode_{episode.id}")
-                add_frames_to_db(episode, frames)
-            except MediaError as exc:
-                failures.append(f"{upload.filename}: {exc}")
-            db.session.commit()
-            existing.add(next_number)
-            next_number += 1
-            created += 1
-        if created:
-            flash(f"{created} episode(s) uploaded to {season.display_title}.", "success")
-        for failure in failures:
-            flash(failure, "warning")
-        return redirect(url_for("admin.show_edit", show_id=show.id))
-
-    elif request.method == "POST":
-        for errors in form.errors.values():
-            for error in errors:
-                flash(error, "error")
-    return render_template("admin/bulk_upload.html", show=show, form=form)
+    seasons = {season.number: season for season in show.seasons}
+    default_season = min(seasons, default=1)
+    default_number = max((ep.number for ep in show.episodes
+                          if ep.season_number == default_season), default=0) + 1
+    rows = [dict(season=str(default_season), number=str(default_number), title="")]
+    if request.method == "POST":
+        season_values = request.form.getlist("season")
+        numbers = request.form.getlist("number")
+        titles = request.form.getlist("title")
+        # Bound row processing before indexing or inspecting uploaded media.
+        if not 1 <= len(season_values) <= 20 or not len(season_values) == len(numbers) == len(titles):
+            flash("Provide between 1 and 20 complete episode rows.", "error")
+        elif form.validate_on_submit():
+            rows = [dict(season=season, number=number, title=title)
+                    for season, number, title in zip(season_values, numbers, titles)]
+            uploads = []
+            seen = {(ep.season_number, ep.number) for ep in show.episodes}
+            errors = []
+            for index, row in enumerate(rows):
+                label = f"Row {index + 1}"
+                try:
+                    season_number, number = int(row["season"]), int(row["number"])
+                    if not 0 <= season_number <= 99 or not 1 <= number <= 999:
+                        raise ValueError
+                except ValueError:
+                    errors.append(f"{label}: use season 0–99 and episode 1–999.")
+                    continue
+                title = row["title"].strip()
+                upload = request.files.get(f"video_{index}")
+                if not title or len(title) > 255:
+                    errors.append(f"{label}: enter an episode title (up to 255 characters).")
+                if not upload or not upload.filename:
+                    errors.append(f"{label}: select a video file.")
+                if (season_number, number) in seen:
+                    errors.append(f"{label}: Season {season_number}, episode {number} is already used.")
+                seen.add((season_number, number))
+                uploads.append((season_number, number, title, upload))
+            if errors:
+                for error in errors:
+                    flash(error, "error")
+            else:
+                new_files = []
+                try:
+                    # Finish slow conversions before taking a database write lock.
+                    prepared = []
+                    for season_number, number, title, upload in uploads:
+                        relative, info = save_video(upload, "episodes", "episode video")
+                        new_files.append(relative)
+                        frames = []
+                        try:
+                            frames = generate_frames(relative, f"show_{show.id}_s{season_number}_e{number}")
+                            new_files.extend(frame["path"] for frame in frames)
+                        except MediaError as exc:
+                            flash(f"{title}: preview frames could not be generated: {exc}", "warning")
+                        prepared.append((season_number, number, title, relative, info, frames))
+                    for season_number, number, title, relative, info, frames in prepared:
+                        season = seasons.get(season_number)
+                        if season is None:
+                            season = Season(show_id=show.id, number=season_number)
+                            db.session.add(season)
+                            db.session.flush()
+                            seasons[season_number] = season
+                        episode = Episode(
+                            show_id=show.id, season_id=season.id, season_number=season.number,
+                            number=number, title=title, description="",
+                            runtime=max(1, int(round(info["duration"]))), video_path=relative,
+                            published=bool(form.publish.data),
+                        )
+                        db.session.add(episode)
+                        db.session.flush()
+                        add_frames_to_db(episode, frames)
+                    db.session.commit()
+                    flash(f"{len(uploads)} episode(s) uploaded.", "success")
+                    return redirect(url_for("admin.show_edit", show_id=show.id))
+                except Exception as exc:
+                    db.session.rollback()
+                    for path in new_files:
+                        delete_relative(path)
+                    if isinstance(exc, MediaError):
+                        flash(str(exc), "error")
+                    elif isinstance(exc, IntegrityError):
+                        flash("An episode number was just used by another upload. Check the numbers and try again.", "error")
+                    else:
+                        raise
+                    flash("No episodes were saved. Select the files again to retry.", "error")
+    return render_template("admin/bulk_upload.html", show=show, form=form, rows=rows)
 
 
 @admin_bp.post("/shows/<int:show_id>/bulk-apply")

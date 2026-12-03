@@ -325,6 +325,10 @@
       <p class="muted" style="font-size:.78rem">No subtitle tracks yet. Upload a .vtt file below.</p>
       {% endif %}
 
+      {% with subtitle_kind='movie', subtitle_owner=movie %}
+        {% include 'admin/_youtube_subtitles.html' %}
+      {% endwith %}
+
       <form class="subtitle-add" method="post" enctype="multipart/form-data" action="{{ url_for('admin.subtitle_add', kind='movie', content_id=movie.id) }}">
         {{ subtitle_form.hidden_tag() }}
         <h3>Add a subtitle track</h3>

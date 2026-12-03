@@ -70,6 +70,40 @@
   }
 
   /* XHR upload progress --------------------------------------------------- */
+  const episodeUpload = document.querySelector("[data-episode-upload]");
+  if (episodeUpload) {
+    const rows = episodeUpload.querySelector("[data-episode-rows]");
+    const add = episodeUpload.querySelector("[data-add-episode]");
+    const renumber = () => {
+      const items = Array.from(rows.children);
+      items.forEach((row, index) => {
+        row.querySelector("[data-row-number]").textContent = String(index + 1);
+        row.querySelector('input[type="file"]').name = `video_${index}`;
+        row.querySelector("[data-remove-episode]").disabled = items.length === 1;
+      });
+      add.disabled = items.length >= 20;
+    };
+    add.addEventListener("click", () => {
+      if (rows.children.length >= 20) return;
+      const last = rows.lastElementChild;
+      const row = last.cloneNode(true);
+      row.querySelector('[name="number"]').value = Math.min(999, Number(last.querySelector('[name="number"]').value) + 1);
+      row.querySelector('[name="title"]').value = "";
+      row.querySelector('input[type="file"]').value = "";
+      rows.appendChild(row);
+      renumber();
+      row.querySelector('[name="title"]').focus();
+    });
+    rows.addEventListener("click", (event) => {
+      const button = event.target.closest("[data-remove-episode]");
+      if (button && rows.children.length > 1) {
+        button.closest(".bulk-upload-row").remove();
+        renumber();
+      }
+    });
+    renumber();
+  }
+
   const overlay = document.getElementById("upload-overlay");
   const bar = document.getElementById("upload-bar");
   const percentLabel = document.getElementById("upload-percent");
@@ -135,8 +169,9 @@
     const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
     openOverlay();
     const showDownloadStatus = () => {
-      if (titleLabel) titleLabel.textContent = "Downloading from YouTube…";
-      if (statusLabel) statusLabel.textContent = "Downloading video and selected media, then generating preview frames";
+      const subtitlesOnly = form.matches("[data-subtitle-import]");
+      if (titleLabel) titleLabel.textContent = subtitlesOnly ? "Downloading subtitles…" : "Downloading from YouTube…";
+      if (statusLabel) statusLabel.textContent = subtitlesOnly ? "Downloading selected subtitle tracks from YouTube" : "Downloading video and selected media, then generating preview frames";
       if (percentLabel) percentLabel.textContent = "Please wait";
       if (noteLabel) noteLabel.textContent = "Keep this tab open. Long videos can take several minutes.";
     };
@@ -163,7 +198,7 @@
         if (statusLabel) statusLabel.textContent = "Upload complete · analysing video and generating frames";
         if (noteLabel) {
           noteLabel.textContent =
-            "FFmpeg is analysing the video and generating preview frames. Larger files can take a little while — keep this tab open.";
+            "Videos are being checked, converted for playback when needed, and preview frames generated. Large files can take several minutes. Keep this tab open.";
         }
       }
     });

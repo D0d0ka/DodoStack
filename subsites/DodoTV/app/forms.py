@@ -8,7 +8,6 @@ from wtforms import FileField
 from wtforms import (
     BooleanField,
     IntegerField,
-    MultipleFileField,
     RadioField,
     SelectField,
     SelectMultipleField,
@@ -89,6 +88,21 @@ class YouTubeForm(WebForm):
                 raise ValidationError("Enter comma-separated language codes, such as et, en, de.")
 
 
+class YouTubeSubtitlesForm(YouTubeForm):
+    youtube_url = StringField("YouTube video URL", validators=[DataRequired(), Length(max=2048)])
+    youtube_subtitles = SelectField("Subtitle languages", choices=[
+        ("selected", "Selected languages"), ("all", "All available languages"),
+    ], default="selected")
+
+    def validate_youtube_url(self, field):
+        from .utils.youtube import youtube_url
+        from .utils.media import MediaError
+        try:
+            field.data = youtube_url(field.data)
+        except MediaError as exc:
+            raise ValidationError(str(exc)) from None
+
+
 class MovieForm(YouTubeForm):
     title = StringField("Title", validators=[DataRequired(), Length(max=255)])
     creator = StringField("Creator or production company", validators=[Optional(), Length(max=255)])
@@ -150,11 +164,6 @@ class EpisodeForm(YouTubeForm):
 
 
 class BulkUploadForm(WebForm):
-    season_id = SelectField("Season", coerce=int, validators=[DataRequired()])
-    number_start = IntegerField(
-        "Start at episode number", validators=[DataRequired(), NumberRange(min=1, max=900)], default=1
-    )
-    videos = MultipleFileField("Episode video files")
     publish = BooleanField("Publish uploaded episodes")
 
 

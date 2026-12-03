@@ -16,11 +16,6 @@
 /* Keep native controls hidden but retain captions rendering */
 .player-shell video::-webkit-media-controls { display: none !important; }
 .player-shell video::-webkit-media-text-track-container { font-family: inherit; }
-.player-shell video::-webkit-media-text-track-display {
-  background: rgba(3, 7, 15, .8) !important;
-  border-radius: 5px;
-  padding: 4px 9px;
-}
 
 /* Seek target is taller than the visual bar for comfortable tapping */
 .seek-bar::before {

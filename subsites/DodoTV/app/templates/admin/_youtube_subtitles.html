@@ -1,0 +1,20 @@
+{% macro subtitle_field(input, placeholder='') %}
+<div class="field">
+  <label class="field-label" for="subtitle-{{ input.id }}">{{ input.label.text }}</label>
+  {{ input(id='subtitle-' ~ input.id, class_='input', placeholder=placeholder) }}
+</div>
+{% endmacro %}
+
+<form class="subtitle-add" method="post" action="{{ url_for('admin.subtitle_youtube', kind=subtitle_kind, content_id=subtitle_owner.id) }}" data-upload-form data-subtitle-import>
+  {{ youtube_subtitle_form.hidden_tag() }}
+  <h3>Add subtitles from YouTube</h3>
+  <p>Download subtitle tracks for the existing video. Choose the same video version so the timing matches. Existing tracks and default settings are kept; delete a track first if you want to replace its language.</p>
+  {{ subtitle_field(youtube_subtitle_form.youtube_url, placeholder="https://www.youtube.com/watch?v=…") }}
+  <div class="form-grid">
+    {{ subtitle_field(youtube_subtitle_form.youtube_subtitles) }}
+    {{ subtitle_field(youtube_subtitle_form.youtube_subtitle_source) }}
+  </div>
+  {{ subtitle_field(youtube_subtitle_form.youtube_languages, placeholder="et, en, de") }}
+  <p class="field-hint">Enter comma-separated language codes for selected languages. Manually added YouTube captions take priority when both sources have the same language.</p>
+  <button class="btn btn-soft" type="submit">Download subtitles</button>
+</form>

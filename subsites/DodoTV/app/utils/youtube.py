@@ -1,4 +1,4 @@
-"""Import one YouTube video through the normal validated media pipeline."""
+"""Import a YouTube video or its subtitles through validated media helpers."""
 from __future__ import annotations
 
 import re
@@ -48,21 +48,21 @@ class _QuietLogger:
     info = warning = error = debug
 
 
-def download_youtube(form, category: str, new_files: list[str]) -> dict:
+def download_youtube(form, category: str, new_files: list[str], *, subtitles_only: bool = False) -> dict:
     """Append every saved path immediately so the caller can roll back on failure."""
     try:
         import yt_dlp
     except ImportError:
         raise MediaError('YouTube downloads require yt-dlp. Install the workspace requirements and restart.') from None
     url = youtube_url(form.youtube_url.data)
-    if not ffmpeg_available():
+    if not subtitles_only and not ffmpeg_available():
         raise MediaError('YouTube downloads require FFmpeg. Install FFmpeg and restart DodoStack.')
     ensure_upload_dirs()
     mode = form.youtube_subtitles.data
     source = form.youtube_subtitle_source.data
     languages = ['all'] if mode == 'all' else [code.strip() for code in (form.youtube_languages.data or '').split(',') if code.strip()]
     maximum = current_app.config['MAX_CONTENT_LENGTH']
-    thumbnail = bool(form.youtube_thumbnail.data) and not form.thumbnail.data
+    thumbnail = not subtitles_only and bool(form.youtube_thumbnail.data) and not form.thumbnail.data
 
     def check_size(progress):
         size = max(progress.get('downloaded_bytes') or 0, progress.get('total_bytes') or 0)
@@ -97,6 +97,9 @@ def download_youtube(form, category: str, new_files: list[str]) -> dict:
             'match_filter': reject_live,
             'ffmpeg_location': shutil.which(current_app.config.get('FFMPEG_BINARY', 'ffmpeg')),
         }
+        if subtitles_only:
+            options['skip_download'] = True
+            options.pop('format')
         try:
             with yt_dlp.YoutubeDL(options) as downloader:
                 info = downloader.extract_info(url, download=True)
@@ -107,13 +110,15 @@ def download_youtube(form, category: str, new_files: list[str]) -> dict:
         if not info or info.get('_type') in {'playlist', 'multi_video'}:
             raise MediaError('Choose an available individual video, not a playlist or live stream.')
         folder = Path(directory)
-        videos = [path for path in folder.iterdir() if path.suffix.lower() in VIDEO_EXTENSIONS]
-        if len(videos) != 1:
-            raise MediaError('YouTube did not provide a complete video within the configured size limit.')
-        with videos[0].open('rb') as stream:
-            video, probe = save_video(FileStorage(stream, filename=videos[0].name), category)
-        new_files.append(video)
-        result = {'video': video, 'duration': probe['duration'], 'thumbnail': None, 'subtitles': [], 'warnings': []}
+        result = {'video': None, 'duration': None, 'thumbnail': None, 'subtitles': [], 'warnings': []}
+        if not subtitles_only:
+            videos = [path for path in folder.iterdir() if path.suffix.lower() in VIDEO_EXTENSIONS]
+            if len(videos) != 1:
+                raise MediaError('YouTube did not provide a complete video within the configured size limit.')
+            with videos[0].open('rb') as stream:
+                video, probe = save_video(FileStorage(stream, filename=videos[0].name), category)
+            new_files.append(video)
+            result.update(video=video, duration=probe['duration'])
         if thumbnail:
             images = [path for path in folder.iterdir() if path.suffix.lower() in IMAGE_EXTENSIONS]
             if images:
