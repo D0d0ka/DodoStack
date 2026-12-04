@@ -4,8 +4,9 @@ from contextlib import closing
 from pathlib import Path
 
 from dodo.pages import service_name
+from dodo.mail import ANNOUNCEMENTS_ADDRESS
 from dodo.web import (
-    WebApplication, abort, admin_only, current_user, redirect, render_template, request,
+    WebApplication, abort, admin_only, current_user, flash, redirect, render_template, request,
     require_login, send_file, url_for, verify_form_token,
 )
 from .delivery import SUPPORT_ADDRESS
@@ -15,7 +16,7 @@ app.config["MAX_CONTENT_LENGTH"] = 128 * 1024
 LOGO = Path(__file__).resolve().parent / "static" / "dodomail.png"
 FOLDERS = {"inbox": "Inbox", "sent": "Sent", "archive": "Archive", "trash": "Trash"}
 RECEIVED_FOLDERS = FOLDERS.keys() - {"sent"}
-app.admin_tab("Support", "/support", endpoints=("support",), assets=("static",))
+app.admin_tab("DodoMail", "/support", endpoints=("support", "announcements"), assets=("static",))
 USER_MAIL = """SELECT mail.*, sender.dmail_address AS sender_address,
     recipient.dmail_address AS recipient_address FROM user_mail AS mail
     LEFT JOIN users AS sender ON sender.id=mail.sender_id
@@ -23,6 +24,10 @@ USER_MAIL = """SELECT mail.*, sender.dmail_address AS sender_address,
 
 # Inbox rows never need message bodies or invitation payloads.
 USER_MAIL_SUMMARIES = USER_MAIL.replace('mail.*', 'mail.id, mail.subject, mail.created_at, mail.is_read')
+
+
+def sender_name(sender):
+    return ANNOUNCEMENTS_ADDRESS if sender == ANNOUNCEMENTS_ADDRESS else service_name(sender)
 
 
 @app.after_request
@@ -53,7 +58,7 @@ def mailbox(db, folder, message=None, *, personal=False, draft=None, error=""):
         if folder != "sent":
             for row in db.execute("""SELECT id, sender, subject, created_at, is_read FROM mail_messages
                 WHERE recipient_id=? AND folder=?""", (account_id, folder)):
-                messages.append(dict(row) | {"label": service_name(row["sender"])})
+                messages.append(dict(row) | {"label": sender_name(row["sender"])})
         condition, values = ("mail.sender_id=?", (account_id,)) if folder == "sent" else (
             "mail.recipient_id=? AND mail.folder=?", (account_id, folder))
         for row in db.execute(USER_MAIL_SUMMARIES + " WHERE " + condition, values):
@@ -62,7 +67,7 @@ def mailbox(db, folder, message=None, *, personal=False, draft=None, error=""):
                                          "is_read": folder == "sent" or row["is_read"]})
         messages.sort(key=lambda row: (row["created_at"], row["id"]), reverse=True)
     return render_template("mailbox.html", folders=FOLDERS, folder=folder, address=address,
-                           unread=unread, messages=messages, message=message, sender_name=service_name,
+                           unread=unread, messages=messages, message=message, sender_name=sender_name,
                            personal=personal, draft=draft, error=error, support_address=SUPPORT_ADDRESS,
                            calendar_url=(request.identity.service_url("dodocalender")
                                          if "dodocalender" in request.identity.services else None))
@@ -189,7 +194,7 @@ def compose():
                                  (source, current_user.id)).fetchone()
                 if row is None:
                     abort(404)
-                sender = service_name(row["sender"])
+                sender = sender_name(row["sender"])
             else:
                 row = owned_mail(db, source)
                 sender = row["sender_address"] or SUPPORT_ADDRESS
@@ -226,6 +231,29 @@ def support():
             else:
                 return redirect(url_for("support"), 303)
         return render_template("support.html", messages=messages, error=error, draft=draft), 400 if error else 200
+
+
+@app.route("/announcements", methods=("GET", "POST"))
+@admin_only
+def announcements():
+    draft, error = {"subject": "", "body": ""}, ""
+    with closing(request.identity.accounts.connect()) as db, db:
+        if request.method == "POST":
+            verify_form_token()
+            draft = message_fields()
+            try:
+                validate_message(draft)
+            except ValueError as exc:
+                error = str(exc)
+            else:
+                count = db.execute("""INSERT INTO mail_messages(recipient_id, sender, subject, body)
+                    SELECT id, ?, ?, ? FROM users""",
+                    (ANNOUNCEMENTS_ADDRESS, draft["subject"], draft["body"])).rowcount
+                flash(f"Announcement sent to {count} users.")
+                return redirect(url_for("announcements"), 303)
+        count = db.execute("SELECT count(*) FROM users").fetchone()[0]
+        return render_template("announcements.html", draft=draft, error=error,
+                               recipient_count=count, sender_address=ANNOUNCEMENTS_ADDRESS), 400 if error else 200
 
 
 def respond_to_invitation(accounts, message_id, action):

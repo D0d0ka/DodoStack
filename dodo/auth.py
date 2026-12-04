@@ -19,7 +19,7 @@ import unicodedata
 
 from email_validator import EmailNotValidError, validate_email
 
-from .mail import SUPPORT_ADDRESS, initialize as initialize_mail, welcome
+from .mail import RESERVED_ADDRESSES, initialize as initialize_mail, welcome
 
 from .framework import Request, Response, cookie_name, redirect
 from . import pages
@@ -353,7 +353,7 @@ class AccountStore:
         base = name_local_part(clean_name(first_name), clean_name(last_name))
         with closing(self.connect()) as db, db:
             candidate, number = base, 2
-            while candidate + "@dmail" == SUPPORT_ADDRESS or db.execute(
+            while candidate + "@dmail" in RESERVED_ADDRESSES or db.execute(
                 "SELECT 1 FROM users WHERE dmail_address=?", (candidate + "@dmail",),
             ).fetchone():
                 candidate = f"{base}{number}"
@@ -376,7 +376,7 @@ class AccountStore:
         password_hash = self.hash_password(password)
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            if address == SUPPORT_ADDRESS or db.execute(
+            if address in RESERVED_ADDRESSES or db.execute(
                 "SELECT 1 FROM users WHERE dmail_address=?", (address,),
             ).fetchone():
                 raise DmailAddressTaken

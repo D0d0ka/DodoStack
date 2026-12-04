@@ -10,6 +10,7 @@
   {{ admin_navigation }}
   <main class="support">
     <h1>Support</h1>
+    <p><a href="{{ url_for('announcements') }}">Announcements · Send to all users</a></p>
     <p>support@dmail</p>
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     {% for message in messages %}

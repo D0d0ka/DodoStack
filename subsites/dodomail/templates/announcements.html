@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Announcements · DodoMail</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='mail.css') }}">
+</head>
+<body>
+  {{ admin_navigation }}
+  <main class="support">
+    <h1>Announcements</h1>
+    <p><a href="{{ url_for('support') }}">Support inbox</a></p>
+    <p>From <strong>{{ sender_address }}</strong></p>
+    <p>This message will be delivered to all {{ recipient_count }} users, including accounts awaiting approval.</p>
+    {% for message in get_flashed_messages() %}<p role="status">{{ message }}</p>{% endfor %}
+    {% if error %}<p role="alert">{{ error }}</p>{% endif %}
+    <form class="draft" method="post" action="{{ url_for('announcements') }}">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label>Subject <input name="subject" maxlength="200" value="{{ draft.subject }}" required></label>
+      <label>Message <textarea name="body" maxlength="12000" rows="10" required>{{ draft.body }}</textarea></label>
+      <button class="primary">Send to all {{ recipient_count }} users</button>
+    </form>
+  </main>
+</body>
+</html>

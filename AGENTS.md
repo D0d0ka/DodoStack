@@ -1,5 +1,6 @@
 # DodoStack
 
+- DodoMail administration includes `/admin/dodomail/announcements` for DodoMail admins to broadcast plain-text mail to every shared account (including pending accounts) in one transaction. These messages use `mail_messages` with the reserved sender `dodoanouncements@dmail`; the address cannot be selected at signup.
 - Run the workspace and its services with `.venv/bin/python server.py` from the repository root. Install dependencies with `python -m pip install -r requirements.txt`.
 - Use the shared DodoStack identity in `dodo/auth.py`. Require sign-in on service routes, check ownership with the shared account ID, and validate CSRF tokens on state-changing browser requests.
 - Keep each service in `subsites/<package>/` with a `service.json` manifest. `dodo/services.py` scans immediate subdirectories at process startup without importing apps; `server.py` starts each declared `entrypoint`. Names, descriptions, logo paths, search aliases, display order, admin permission labels and optional CLI commands come from manifests. Link workspace cards directly to their services. No central service list needs editing.

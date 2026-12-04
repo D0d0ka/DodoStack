@@ -3,6 +3,8 @@
 from contextlib import closing
 
 SUPPORT_ADDRESS = "support@dmail"
+ANNOUNCEMENTS_ADDRESS = "dodoanouncements@dmail"
+RESERVED_ADDRESSES = {SUPPORT_ADDRESS, ANNOUNCEMENTS_ADDRESS}
 
 
 def initialize(db):
