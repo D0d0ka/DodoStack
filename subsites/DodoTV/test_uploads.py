@@ -1,11 +1,15 @@
 """Isolated upload/playback regressions using real FFmpeg and temporary stores."""
 import array
+import errno
 import io
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
+import time
+import uuid
+from threading import Event
 import unittest
 from unittest.mock import patch
 
@@ -16,7 +20,7 @@ from dodo.auth import AccountStore, Identity
 from subsites.DodoTV.app import create_app
 from subsites.DodoTV.app.config import TestConfig
 from subsites.DodoTV.app.extensions import db
-from subsites.DodoTV.app.models import Episode, Movie, Season, Subtitle, TVShow
+from subsites.DodoTV.app.models import Episode, EpisodeUpload, Movie, Season, Subtitle, TVShow
 from subsites.DodoTV.app.utils.media import probe_video
 
 
@@ -55,6 +59,7 @@ class UploadTests(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        cls.app.state['episode_uploads'].executor.shutdown(wait=True)
         db.session.remove()
         db.engine.dispose()
         cls.temp.cleanup()
@@ -274,7 +279,7 @@ class UploadTests(unittest.TestCase):
                     self.assertEqual(imported.label, 'Estonian')
                     self.assertFalse(imported.is_default)
                 self.assertEqual(len(self.files() - before.keys()), 1)
-                self.assertEqual(list((self.root / 'uploads' / 'temp').iterdir()), [])
+                self.assertEqual(list((self.root / 'uploads' / 'temp').glob('youtube-*')), [])
 
     def test_subtitles_only_validation_and_permissions(self):
         _, endpoint, data = self.subtitle_content('movie')
@@ -308,6 +313,227 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(self.files(), before)
         with self.app.app_context():
             self.assertEqual(len(db.session.get(Movie, owner_id).subtitles), 1)
+
+    def start_transfer(self, number=1, content=None, **changes):
+        content = self.fixtures['ac3.mkv'] if content is None else content
+        page = self.client.get(self.path)
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        data = dict(id=uuid.uuid4().hex, season=1, number=number, title=f'Episode {number}',
+                    filename='episode.mkv', size=len(content), publish=True)
+        data.update(changes)
+        headers = {'X-CSRFToken': token}
+        response = self.client.post(f'/admin/shows/{self.show_id}/uploads', json=data, headers=headers)
+        self.assertIn(response.status_code, (200, 201), response.text)
+        path = f'/admin/shows/{self.show_id}/uploads/{data["id"]}'
+        return path, headers, content, data
+
+    def send_video(self, path, headers, content, offset=0):
+        size = 1024 * 1024
+        while offset < len(content):
+            chunk = content[offset:offset + size]
+            response = self.client.put(path, data=chunk, content_type='application/octet-stream',
+                                       headers=dict(headers, **{'Upload-Offset': str(offset)}))
+            self.assertEqual(response.status_code, 200, response.text)
+            offset = response.json['offset']
+        return offset
+
+    def wait_transfer(self, path):
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, response.text)
+            if response.json['state'] in {'complete', 'failed'}:
+                return response.json
+            time.sleep(.025)
+        self.fail('Background upload did not finish')
+
+    def test_chunk_resume_idempotent_processing_and_audible_playback(self):
+        path, headers, content, data = self.start_transfer()
+        self.send_video(path, headers, content[:200])
+        duplicate = self.client.put(path, data=content[:200],
+                                   headers=dict(headers, **{'Upload-Offset': '0'}))
+        self.assertEqual(duplicate.status_code, 409)
+        self.assertEqual(duplicate.json['offset'], 200)
+        create = self.client.post(f'/admin/shows/{self.show_id}/uploads', json=data, headers=headers)
+        self.assertEqual(create.json['offset'], 200)
+        self.send_video(path, headers, content, offset=200)
+        entered, release = Event(), Event()
+        from subsites.DodoTV.app.utils.media import save_video
+        def slow_processing(*args, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(10))
+            return save_video(*args, **kwargs)
+        try:
+            with patch('subsites.DodoTV.app.utils.episode_uploads.save_video', side_effect=slow_processing) as convert:
+                response = self.client.post(path + '/process', headers=headers)
+                self.assertEqual(response.status_code, 202, response.text)
+                self.assertTrue(entered.wait(5))
+                self.assertEqual(self.client.get(path).status_code, 200)
+                self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
+                release.set()
+                state = self.wait_transfer(path)
+                self.assertEqual(state['state'], 'complete', state)
+                self.assertEqual(convert.call_count, 1)
+        finally:
+            release.set()
+        response = self.client.post(path + '/process', headers=headers)
+        self.assertEqual(response.json['episode_id'], state['episode_id'])
+        with self.app.app_context():
+            episode = Episode.query.filter_by(show_id=self.show_id).one()
+            video = episode.video_path
+            job = db.session.get(EpisodeUpload, data['id'])
+            self.assertFalse(self.app.state['episode_uploads'].input_path(job).exists())
+        self.assert_audible_mp4(video)
+
+    def test_chunk_limit_is_per_file_and_success_survives_another_failure(self):
+        content = self.fixtures['ac3.mkv']
+        with patch.dict(self.app.config, MAX_CONTENT_LENGTH=1024 * 1024):
+            for number in (10, 11):
+                pending, token, _, _ = self.start_transfer(number=number, size=1024 * 1024)
+                self.assertEqual(self.client.delete(pending, headers=token).status_code, 200)
+        with patch.dict(self.app.config, MAX_CONTENT_LENGTH=1024 * 1024):
+            first, headers, _, _ = self.start_transfer()
+            self.send_video(first, headers, content)
+            self.assertEqual(self.client.post(first + '/process', headers=headers).status_code, 202)
+            self.assertEqual(self.wait_transfer(first)['state'], 'complete')
+            second, headers, _, _ = self.start_transfer(number=2, content=b'broken video')
+            self.send_video(second, headers, b'broken video')
+            self.assertEqual(self.client.post(second + '/process', headers=headers).status_code, 202)
+            self.assertEqual(self.wait_transfer(second)['state'], 'failed')
+        with self.app.app_context():
+            self.assertEqual(Episode.query.filter_by(show_id=self.show_id).one().number, 1)
+        self.assertEqual(self.client.get(first).json['state'], 'complete')
+
+    def test_chunk_authorization_csrf_and_validation(self):
+        path, headers, content, _ = self.start_transfer()
+        for method, suffix in [('PUT', ''), ('POST', '/process'), ('DELETE', '')]:
+            self.assertEqual(self.client.open(path + suffix, method=method).status_code, 400)
+        for user, expected in [(None, 403), (dict(self.owner, is_owner=False, admin_permissions=['accounts']), 403),
+                               (dict(self.owner, id=22, username='another-owner'), 404)]:
+            self.user = user
+            for method, suffix in [('GET', ''), ('PUT', ''), ('POST', '/process'), ('DELETE', '')]:
+                response = self.client.open(path + suffix, method=method, data=b'chunk' if method == 'PUT' else None,
+                                           headers=dict(headers, **{'Upload-Offset': '0'}))
+                self.assertEqual(response.status_code, expected)
+        self.user = self.owner
+        self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 409)
+        response = self.client.put(path, data=b'x' * (1024 * 1024 + 1), headers=headers)
+        self.assertEqual(response.status_code, 413)
+        self.assertEqual(self.client.get(path).json['offset'], 0)
+        _, _, _, data = self.start_transfer(number=2)
+        for changes in [dict(id='../private'), dict(season=100), dict(number=0), dict(title=' '),
+                        dict(filename='private.txt'), dict(size=0), dict(size=2**63)]:
+            invalid = dict(data, id=uuid.uuid4().hex)
+            invalid.update(changes)
+            response = self.client.post(f'/admin/shows/{self.show_id}/uploads', json=invalid, headers=headers)
+            self.assertEqual(response.status_code, 400, response.text)
+
+    def test_interrupted_chunk_is_truncated_and_can_resume(self):
+        path, headers, content, _ = self.start_transfer()
+        self.send_video(path, headers, content[:100])
+        response = self.client.open(path, method='PUT', data=content[100:200],
+            headers=dict(headers, **{'Upload-Offset': '100'}), environ_overrides={'CONTENT_LENGTH': '200'})
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(self.client.get(path).json['offset'], 100)
+        self.send_video(path, headers, content, offset=100)
+        response = self.client.delete(path, headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(self.client.get(path).status_code, 404)
+
+    def test_failed_background_processing_can_retry_without_resending_video(self):
+        path, headers, content, _ = self.start_transfer()
+        self.send_video(path, headers, content)
+        with patch('subsites.DodoTV.app.utils.episode_uploads.add_frames_to_db', side_effect=RuntimeError('sensitive fixture detail')):
+            with self.assertLogs(self.app.logger, level='ERROR') as logs:
+                self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
+                state = self.wait_transfer(path)
+                self.assertEqual(state['state'], 'failed')
+            self.assertNotIn('sensitive fixture detail', str(logs.output))
+        self.assertNotIn('sensitive fixture detail', state['error'])
+        self.assertEqual(state['offset'], len(content))
+        with self.app.app_context():
+            self.assertEqual(Episode.query.filter_by(show_id=self.show_id).count(), 0)
+        self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
+        self.assertEqual(self.wait_transfer(path)['state'], 'complete')
+
+    def test_queued_upload_recovers_after_manager_restart(self):
+        path, headers, content, data = self.start_transfer()
+        self.send_video(path, headers, content)
+        old = self.app.state['episode_uploads']
+        with patch.object(old, 'start'):
+            self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
+        old.executor.shutdown(wait=True)
+        from subsites.DodoTV.app.utils.episode_uploads import EpisodeUploadManager
+        manager = EpisodeUploadManager(self.app)
+        self.app.state['episode_uploads'] = manager
+        with self.app.app_context():
+            orphan = self.root / 'uploads' / 'episodes' / 'uploads' / data['id']
+            orphan.mkdir(parents=True, exist_ok=True)
+            (orphan / 'partial.mp4').write_bytes(b'old incomplete conversion')
+            manager.recover()
+        self.assertEqual(self.wait_transfer(path)['state'], 'complete')
+        self.assertFalse((orphan / 'partial.mp4').exists())
+        with self.app.app_context():
+            self.assertEqual(Episode.query.filter_by(show_id=self.show_id).count(), 1)
+
+    def test_disk_full_during_chunk_preserves_offset_and_can_retry(self):
+        path, headers, content, _ = self.start_transfer()
+        with patch('subsites.DodoTV.app.blueprints.uploads.os.fsync',
+                   side_effect=OSError(errno.ENOSPC, 'sensitive storage path')):
+            response = self.client.put(path, data=content[:200],
+                                       headers=dict(headers, **{'Upload-Offset': '0'}))
+        self.assertEqual(response.status_code, 503)
+        self.assertIn('disk space', response.json['error'])
+        self.assertNotIn('sensitive storage path', response.text)
+        self.assertEqual(self.client.get(path).json['offset'], 0)
+        self.send_video(path, headers, content)
+        self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
+        self.assertEqual(self.wait_transfer(path)['state'], 'complete')
+
+    def test_conversion_timeout_and_killed_process_show_safe_specific_errors(self):
+        original_run = subprocess.run
+        for number, failure in enumerate(('timeout', 'killed'), start=1):
+            with self.subTest(failure=failure):
+                path, headers, content, _ = self.start_transfer(number=number)
+                self.send_video(path, headers, content)
+                def fail_conversion(command, **kwargs):
+                    if '-movflags' in command:
+                        if failure == 'timeout':
+                            raise subprocess.TimeoutExpired(command, 1, stderr=b'sensitive tool diagnostics')
+                        return subprocess.CompletedProcess(command, -9, stderr=b'sensitive tool diagnostics')
+                    return original_run(command, **kwargs)
+                with patch('subsites.DodoTV.app.utils.media.subprocess.run', side_effect=fail_conversion):
+                    with self.assertLogs(self.app.logger, level='ERROR'):
+                        self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
+                        state = self.wait_transfer(path)
+                self.assertEqual(state['state'], 'failed')
+                self.assertIn('VIDEO_CONVERSION_TIMEOUT' if failure == 'timeout' else 'memory', state['error'])
+                self.assertNotIn('sensitive', str(state))
+                self.assertEqual(state['offset'], len(content))
+                self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
+                self.assertEqual(self.wait_transfer(path)['state'], 'complete')
+
+    def test_database_full_cannot_leave_status_poll_restarting_failed_work(self):
+        import sqlite3
+        from sqlalchemy.exc import OperationalError
+        path, headers, content, _ = self.start_transfer()
+        self.send_video(path, headers, content)
+        original = sqlite3.OperationalError('private database details')
+        original.sqlite_errorcode = sqlite3.SQLITE_FULL
+        error = OperationalError('private SQL statement', {}, original)
+        manager = self.app.state['episode_uploads']
+        with patch.object(manager, '_process', side_effect=error) as process:
+            with self.assertLogs(self.app.logger, level='ERROR') as logs:
+                self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
+                state = self.wait_transfer(path)
+            self.assertEqual(state['state'], 'failed')
+            self.assertIn('disk space', state['error'])
+            self.assertNotIn('private', str(logs.output))
+            for _ in range(3):
+                self.assertEqual(self.client.get(path).json['state'], 'failed')
+            self.assertEqual(process.call_count, 1)
+        self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
+        self.assertEqual(self.wait_transfer(path)['state'], 'complete')
 
 
 if __name__ == '__main__':

@@ -14,7 +14,7 @@
     <h2>Episode videos</h2>
     <p>Add up to 20 episodes. Enter a season number to use an existing season or create a new one. Season 0 is for specials.</p>
   </div>
-  <form method="post" enctype="multipart/form-data" action="{{ url_for('admin.bulk_upload', show_id=show.id) }}" data-upload-form data-episode-upload>
+  <form method="post" enctype="multipart/form-data" action="{{ url_for('admin.bulk_upload', show_id=show.id) }}" data-upload-form data-episode-upload data-upload-api="{{ url_for('admin.episode_upload_create', show_id=show.id) }}" data-upload-account="{{ request.shared_user.id }}" data-show-url="{{ url_for('admin.show_edit', show_id=show.id) }}">
     {{ form.hidden_tag() }}
     <div data-episode-rows>
       {% for row in rows %}
@@ -35,6 +35,7 @@
           </div>
         </div>
         <button class="mini-btn danger" type="button" data-remove-episode>Remove row</button>
+        <p class="field-hint" data-episode-status role="status"></p>
       </fieldset>
       {% endfor %}
     </div>
@@ -42,7 +43,8 @@
       <button class="btn btn-soft" type="button" data-add-episode>+ Add episode</button>
     </div>
     {{ checkbox(form.publish, 'Publish every uploaded episode.') }}
-    <p class="field-hint">Keep this tab open while videos are uploaded and processed. MKV videos are converted for browser playback. If an upload fails, no episodes from this batch are saved. The series must be published separately.</p>
+    <p class="field-hint">Videos are sent one at a time in small resumable chunks, then processed in the background. Completed episodes are kept if another upload fails. Keep this tab open to send the remaining episodes. After a connection failure, click Upload episodes again to continue. After reloading, reselect the same files and episode details to resume. Unfinished transfers are kept for two days. The series must be published separately.</p>
+    <noscript><p class="field-hint">Without JavaScript, the whole batch is sent in one request. The total batch must fit the upload limit, and a failure rolls back the batch.</p></noscript>
     <div class="form-actions-bar">
       <button class="btn btn-primary" type="submit">Upload episodes</button>
       <a class="btn btn-ghost" href="{{ url_for('admin.show_edit', show_id=show.id) }}">Cancel</a>

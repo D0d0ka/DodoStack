@@ -44,6 +44,7 @@ class Config:
     FFPROBE_BINARY = os.getenv("FFPROBE_BINARY", "ffprobe")
     FFMPEG_TIMEOUT = int(os.getenv("FFMPEG_TIMEOUT", "180"))
     VIDEO_CONVERSION_TIMEOUT = int(os.getenv("VIDEO_CONVERSION_TIMEOUT", "7200"))
+    FFMPEG_THREADS = max(1, min(8, int(os.getenv("FFMPEG_THREADS", "2"))))
 
     # Presentation ---------------------------------------------------------
     SITE_NAME = os.getenv("SITE_NAME", "Dodo TV")

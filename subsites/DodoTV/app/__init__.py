@@ -131,6 +131,8 @@ def create_app(config_object=Config) -> WebApplication:
     db.init_app(app)
     app.before_request(verify_form_token)
     app.profile_loader = load_profile
+    from .utils.episode_uploads import EpisodeUploadManager
+    app.state['episode_uploads'] = EpisodeUploadManager(app)
 
     with app.app_context():
         ensure_upload_dirs()
@@ -212,6 +214,7 @@ def create_app(config_object=Config) -> WebApplication:
         if (
             request.path.startswith("/api/")
             or request.is_json
+            or request.accept_mimetypes.best == "application/json"
             or request.headers.get("X-Requested-With") == "XMLHttpRequest"
         ):
             return jsonify({"ok": False, "error": "Invalid or expired security token."}), 400
@@ -222,9 +225,15 @@ def create_app(config_object=Config) -> WebApplication:
         db.session.rollback()
         if (
             request.path.startswith("/api/")
+            or request.is_json
+            or request.accept_mimetypes.best == "application/json"
             or request.headers.get("X-Requested-With") == "XMLHttpRequest"
         ):
-            return jsonify({"ok": False, "error": "The server could not complete that request."}), 500
+            from .utils.media import media_failure_message
+            message = media_failure_message(error)
+            if message == 'Video processing failed. Retry or check the server diagnostics.':
+                message = 'The server could not complete that request.'
+            return jsonify({"ok": False, "error": message}), 500
         return render_template("errors/500.html"), 500
 
     @app.after_request
@@ -245,6 +254,7 @@ def create_app(config_object=Config) -> WebApplication:
         with app.app_context():
             db.create_all()
             seed_genres()
+            app.state['episode_uploads'].recover()
 
     return app
 

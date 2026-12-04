@@ -68,9 +68,11 @@ from ..utils.media import (
     upload_root,
 )
 from .media import can_view_movie, can_view_show
+from .uploads import register_upload_routes
 from ..utils.youtube import download_youtube
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
+register_upload_routes(admin_bp)
 
 
 def _set_genre_choices(form) -> None:

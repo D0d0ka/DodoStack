@@ -517,3 +517,22 @@ class Setting(db.Model):
             row = Setting(key=key)
             db.session.add(row)
         row.value = value
+
+
+class EpisodeUpload(db.Model):
+    """Durable transfer metadata; shared account IDs scope all job operations."""
+    __tablename__ = 'episode_uploads'
+    id = db.Column(db.String(32), primary_key=True)
+    account_id = db.Column(db.Integer, nullable=False, index=True)
+    show_id = db.Column(db.Integer, db.ForeignKey('tv_shows.id', ondelete='CASCADE'), nullable=False)
+    season_number = db.Column(db.Integer, nullable=False)
+    number = db.Column(db.Integer, nullable=False)
+    title = db.Column(db.String(255), nullable=False)
+    extension = db.Column(db.String(8), nullable=False)
+    size = db.Column(db.BigInteger, nullable=False)
+    published = db.Column(db.Boolean, nullable=False, default=False)
+    state = db.Column(db.String(16), nullable=False, default='receiving')
+    error = db.Column(db.String(255), nullable=False, default='')
+    warning = db.Column(db.String(255), nullable=False, default='')
+    episode_id = db.Column(db.Integer, nullable=True)
+    created_at = db.Column(db.DateTime(timezone=True), nullable=False, default=utcnow)

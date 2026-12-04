@@ -90,14 +90,30 @@
       row.querySelector('[name="number"]').value = Math.min(999, Number(last.querySelector('[name="number"]').value) + 1);
       row.querySelector('[name="title"]').value = "";
       row.querySelector('input[type="file"]').value = "";
+      row.querySelectorAll("input").forEach((input) => { input.disabled = false; });
+      row.querySelector("[data-episode-status]").textContent = "";
+      delete row.dataset.complete;
+      delete row.dataset.uploadId;
       rows.appendChild(row);
       renumber();
       row.querySelector('[name="title"]').focus();
     });
-    rows.addEventListener("click", (event) => {
+    rows.addEventListener("click", async (event) => {
       const button = event.target.closest("[data-remove-episode]");
       if (button && rows.children.length > 1) {
-        button.closest(".bulk-upload-row").remove();
+        const row = button.closest(".bulk-upload-row");
+        if (row.dataset.uploadId) {
+          button.disabled = true;
+          try {
+            await jsonRequest(`${episodeUpload.dataset.uploadApi}/${row.dataset.uploadId}`, { method: "DELETE",
+              headers: { "X-CSRFToken": episodeUpload.querySelector('[name="csrf_token"]').value } });
+          } catch (error) {
+            button.disabled = false;
+            showError(error.message);
+            return;
+          }
+        }
+        row.remove();
         renumber();
       }
     });
@@ -154,11 +170,163 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   };
 
+  /* Resumable bulk uploads: one transfer and one processing job at a time. */
+  const pause = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
+  const jsonRequest = async (url, options = {}) => {
+    let response;
+    try {
+      response = await fetch(url, { credentials: "same-origin", ...options,
+        headers: { Accept: "application/json", ...options.headers } });
+    } catch (_) {
+      throw new Error("Connection interrupted. Keep the files selected and click Upload episodes to resume.");
+    }
+    let data;
+    const reference = response.headers.get("X-Request-ID");
+    const detail = reference ? ` Reference: ${reference}` : "";
+    try { data = await response.json(); } catch (_) {
+      throw Object.assign(new Error(`The server returned HTTP ${response.status}. Check your sign-in and retry.${detail}`), { status: response.status });
+    }
+    if (!response.ok) throw Object.assign(new Error((data.error || `Upload failed (HTTP ${response.status}).`) + detail), { status: response.status });
+    return data;
+  };
+  const sendChunk = (url, blob, offset, csrf, progress) => new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("PUT", url);
+    xhr.timeout = 60000;
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.setRequestHeader("X-CSRFToken", csrf);
+    xhr.setRequestHeader("Upload-Offset", String(offset));
+    xhr.setRequestHeader("Accept", "application/json");
+    xhr.upload.addEventListener("progress", (event) => progress(event.loaded));
+    xhr.addEventListener("load", () => {
+      let data;
+      try { data = JSON.parse(xhr.responseText); } catch (_) { data = {}; }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(data);
+      else {
+        const reference = xhr.getResponseHeader("X-Request-ID");
+        reject(new Error((data.error || `Chunk upload failed (HTTP ${xhr.status}).`) + (reference ? ` Reference: ${reference}` : "")));
+      }
+    });
+    ["error", "timeout", "abort"].forEach((name) => xhr.addEventListener(name, () => reject(new Error("Video transfer interrupted. Retry to resume."))));
+    xhr.send(blob);
+  });
+  const uploadEpisodes = async (form) => {
+    if (form.dataset.uploading === "true") return;
+    if (!form.reportValidity()) return;
+    form.dataset.uploading = "true";
+    const rows = Array.from(form.querySelector("[data-episode-rows]").children);
+    const csrf = form.querySelector('[name="csrf_token"]').value;
+    const publish = form.querySelector('[name="publish"]').checked;
+    const controls = Array.from(form.querySelectorAll("input, button"));
+    controls.forEach((element) => { element.disabled = true; });
+    openOverlay();
+    let failures = 0;
+    const stored = (key) => { try { return sessionStorage.getItem(key); } catch (_) { return null; } };
+    const store = (key, value) => { try { sessionStorage.setItem(key, value); } catch (_) { /* Continue without reload recovery. */ } };
+    try {
+      for (let index = 0; index < rows.length; index += 1) {
+        const row = rows[index];
+        if (row.dataset.complete === "true") continue;
+        const label = row.querySelector("[data-episode-status]");
+        const file = row.querySelector('input[type="file"]').files[0];
+        const details = {
+          season: row.querySelector('[name="season"]').value,
+          number: row.querySelector('[name="number"]').value,
+          title: row.querySelector('[name="title"]').value.trim(),
+          filename: file.name, size: file.size, publish,
+        };
+        const key = `dodo-episode-upload:${form.dataset.uploadAccount}:${form.dataset.uploadApi}:${JSON.stringify(details)}:${file.lastModified}`;
+        let id = stored(key);
+        if (!id) {
+          id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+          store(key, id);
+        }
+        const jobUrl = `${form.dataset.uploadApi}/${id}`;
+        if (titleLabel) titleLabel.textContent = `Episode ${index + 1} of ${rows.length}: ${details.title}`;
+        try {
+          if (row.dataset.uploadId && row.dataset.uploadId !== id) {
+            try {
+              await jsonRequest(`${form.dataset.uploadApi}/${row.dataset.uploadId}`, { method: "DELETE", headers: { "X-CSRFToken": csrf } });
+            } catch (error) {
+              if (error.status !== 404) throw error;
+            }
+          }
+          row.dataset.uploadId = id;
+          label.textContent = "Connecting…";
+          let state = await jsonRequest(form.dataset.uploadApi, { method: "POST",
+            headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+            body: JSON.stringify({ ...details, id }) });
+          let retries = 0;
+          while (state.state === "receiving" && state.offset < file.size) {
+            const offset = state.offset;
+            const chunk = file.slice(offset, offset + state.chunk_size);
+            const progress = (sent) => {
+              const bytes = Math.min(file.size, offset + sent);
+              const percent = Math.floor(bytes / file.size * 100);
+              label.textContent = `Uploading: ${humanSize(bytes)} / ${humanSize(file.size)}`;
+              if (statusLabel) statusLabel.textContent = label.textContent;
+              if (percentLabel) percentLabel.textContent = `${percent}%`;
+              if (bar) bar.style.width = `${percent}%`;
+            };
+            try {
+              state = await sendChunk(jobUrl, chunk, offset, csrf, progress);
+              retries = 0;
+            } catch (error) {
+              if (++retries > 4) throw error;
+              label.textContent = "Connection interrupted. Reconnecting…";
+              await pause(1000 * retries);
+              // The response may have been lost after the chunk was saved.
+              try { state = await jsonRequest(jobUrl); }
+              catch (_) { /* Retry the chunk; an offset conflict will reconcile it. */ }
+            }
+          }
+          if (state.state === "receiving" || state.state === "failed") {
+            state = await jsonRequest(`${jobUrl}/process`, { method: "POST", headers: { "X-CSRFToken": csrf } });
+          }
+          retries = 0;
+          while (state.state === "queued" || state.state === "processing") {
+            label.textContent = state.state === "queued" ? "Waiting for video processing…" : "Processing video on server…";
+            if (statusLabel) statusLabel.textContent = label.textContent;
+            if (percentLabel) percentLabel.textContent = "Please wait";
+            if (bar) bar.style.width = "100%";
+            if (noteLabel) noteLabel.textContent = "Video processing continues on the server. Raspberry Pi conversion can take a long time. Keep this tab open for the next episode.";
+            await pause(2000);
+            try { state = await jsonRequest(jobUrl); retries = 0; }
+            catch (error) { if (++retries > 4) throw error; }
+          }
+          if (state.state !== "complete") throw new Error(state.error || "Video processing failed. Retry to process the saved file again.");
+          row.dataset.complete = "true";
+          label.textContent = state.warning ? `Saved. ${state.warning}` : "Saved successfully.";
+        } catch (error) {
+          failures += 1;
+          label.textContent = error.message;
+        }
+      }
+    } finally {
+      form.dataset.uploading = "false";
+      controls.forEach((element) => { element.disabled = false; });
+      rows.filter((row) => row.dataset.complete === "true").forEach((row) => {
+        row.querySelectorAll("input").forEach((input) => { input.disabled = true; });
+      });
+      const add = form.querySelector("[data-add-episode]");
+      if (add) add.disabled = rows.length >= 20;
+      if (rows.length === 1) rows[0].querySelector("[data-remove-episode]").disabled = true;
+      closeOverlay();
+    }
+    if (failures) showError(`${failures} episode(s) need attention. Completed episodes are saved. Fix the rows and click Upload episodes to continue.`);
+    else window.location.href = form.dataset.showUrl;
+  };
+
   document.addEventListener("submit", (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
     if (!form.matches("[data-upload-form]")) return;
     if (event.defaultPrevented) return;
+    if (form.matches("[data-episode-upload]")) {
+      event.preventDefault();
+      uploadEpisodes(form).catch((error) => showError(error.message));
+      return;
+    }
 
     const fileInputs = Array.from(form.querySelectorAll('input[type="file"]'));
     const files = fileInputs.flatMap((input) => Array.from(input.files || []));

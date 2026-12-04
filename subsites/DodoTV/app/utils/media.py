@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import errno
 import logging
 import os
 import re
@@ -38,6 +39,39 @@ FRAME_PERCENTAGES = (0.08, 0.20, 0.32, 0.44, 0.56, 0.68, 0.80, 0.90)
 
 class MediaError(Exception):
     """Raised for user-facing media problems."""
+
+    def __init__(self, message, *, code="invalid_media"):
+        super().__init__(message)
+        self.code = code
+
+
+def media_failure_message(error) -> str:
+    """Safe upload diagnostics without tool output or filesystem paths."""
+    code = getattr(error, 'code', '')
+    if isinstance(error, OSError):
+        code = 'disk_full' if error.errno in {errno.ENOSPC, errno.EDQUOT} else 'storage'
+    sqlite_code = (getattr(getattr(error, 'orig', None), 'sqlite_errorcode', 0) or 0) & 255
+    if sqlite_code in {13}:
+        code = 'disk_full'
+    elif sqlite_code in {3, 8, 10, 14}:
+        code = 'storage'
+    elif sqlite_code in {5, 6}:
+        code = 'database_busy'
+    return {
+        'disk_full': 'The server has run out of disk space. Free space on the video storage and retry.',
+        'storage': 'Could not write video files. Check free disk space and upload folder permissions.',
+        'database_busy': 'The database is busy. Wait a moment and retry; the uploaded file is kept.',
+        'probe_unavailable': 'FFprobe is unavailable on the server. Install FFmpeg or check FFPROBE_BINARY.',
+        'probe_timeout': 'Video analysis timed out. Check the file or increase FFMPEG_TIMEOUT on the server.',
+        'conversion_unavailable': 'FFmpeg could not start on the server. Check its installation and FFMPEG_BINARY.',
+        'conversion_timeout': 'Video conversion timed out. On a Raspberry Pi it may need a higher VIDEO_CONVERSION_TIMEOUT.',
+        'conversion_resources': 'Video conversion was stopped by the server. Check available memory; the server may have run out.',
+        'conversion_failed': 'FFmpeg could not convert this video. Try exporting it as H.264/AAC MP4 before uploading.',
+        'episode_conflict': 'This episode number is already used. Update the row and upload it again.',
+        'incomplete_upload': 'The upload is incomplete. Resume sending the video first.',
+        'show_removed': 'The series was removed during the upload.',
+        'invalid_media': 'The file could not be read as a valid video. Check it or try exporting it again.',
+    }.get(code, 'Video processing failed. Retry or check the server diagnostics.')
 
 
 # ---------------------------------------------------------------------------
@@ -143,7 +177,7 @@ def probe_video(path: Path) -> dict:
     if not ffprobe_available():
         raise MediaError(
             "FFprobe is not available. Install FFmpeg and make sure ffprobe is on "
-            "your PATH, or configure FFPROBE_BINARY."
+            "your PATH, or configure FFPROBE_BINARY.", code="probe_unavailable"
         )
     try:
         result = subprocess.run(
@@ -162,9 +196,9 @@ def probe_video(path: Path) -> dict:
             timeout=current_app.config.get("FFMPEG_TIMEOUT", 180),
         )
     except subprocess.TimeoutExpired as exc:
-        raise MediaError("Video analysis timed out. The file may be corrupted.") from exc
+        raise MediaError("Video analysis timed out. The file may be corrupted.", code="probe_timeout") from exc
     except OSError as exc:
-        raise MediaError(f"Could not run FFprobe: {exc}") from exc
+        raise MediaError("Could not run FFprobe. Check its installation.", code="probe_unavailable") from exc
 
     if result.returncode != 0:
         detail = (result.stderr or "").strip().splitlines()
@@ -244,6 +278,10 @@ def generate_frames(video_relative_path: str, prefix: str, count: int | None = N
             "error",
             "-ss",
             f"{timestamp:.3f}",
+            "-threads",
+            str(current_app.config.get("FFMPEG_THREADS", 2)),
+            "-filter_threads",
+            str(current_app.config.get("FFMPEG_THREADS", 2)),
             "-i",
             str(video),
             "-frames:v",
@@ -252,6 +290,8 @@ def generate_frames(video_relative_path: str, prefix: str, count: int | None = N
             "scale='min(960,iw)':-2",
             "-q:v",
             "3",
+            "-threads",
+            str(current_app.config.get("FFMPEG_THREADS", 2)),
             "-y",
             str(output),
         ]
@@ -324,7 +364,12 @@ def _save_to_category(file: FileStorage, category: str, extension: str) -> tuple
     relative = f"{category}/{filename}"
     absolute = resolve_path(relative)
     assert absolute is not None
-    file.save(absolute)
+    try:
+        file.save(absolute)
+    except OSError as exc:
+        absolute.unlink(missing_ok=True)
+        error = MediaError(media_failure_message(exc), code='disk_full' if exc.errno in {errno.ENOSPC, errno.EDQUOT} else 'storage')
+        raise error from exc
     return absolute, relative
 
 
@@ -354,21 +399,31 @@ def save_video(file: FileStorage, category: str, label: str = "video") -> tuple[
                 converted = absolute.with_name(unique_name(".mp4"))
             command = [
                 current_app.config.get("FFMPEG_BINARY", "ffmpeg"),
-                "-hide_banner", "-loglevel", "error", "-nostdin", "-i", str(absolute),
+                "-hide_banner", "-loglevel", "error", "-nostdin",
+                "-threads", str(current_app.config.get("FFMPEG_THREADS", 2)),
+                "-filter_threads", str(current_app.config.get("FFMPEG_THREADS", 2)),
+                "-i", str(absolute),
                 "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
                 "-c:v", "copy" if info["codec"] == "h264" else "libx264",
             ]
             if info["codec"] != "h264":
                 command.extend(["-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p"])
-            command.extend(["-c:a", "aac", "-b:a", "192k", "-ac", "2",
+            command.extend(["-threads", str(current_app.config.get("FFMPEG_THREADS", 2)),
+                            "-c:a", "aac", "-b:a", "192k", "-ac", "2",
                             "-movflags", "+faststart", "-y", str(converted)])
             try:
                 result = subprocess.run(command, capture_output=True,
                                         timeout=current_app.config.get("VIDEO_CONVERSION_TIMEOUT", 7200))
+            except subprocess.TimeoutExpired as exc:
+                raise MediaError("Video conversion timed out. Increase VIDEO_CONVERSION_TIMEOUT on the server.", code="conversion_timeout") from exc
             except (OSError, subprocess.SubprocessError) as exc:
-                raise MediaError("Video conversion failed or timed out. Check FFmpeg and try again.") from exc
+                raise MediaError("FFmpeg could not start. Check its installation.", code="conversion_unavailable") from exc
             if result.returncode:
-                raise MediaError("FFmpeg could not convert this video for browser playback.")
+                code = 'conversion_resources' if result.returncode in {-9, 137} else 'conversion_failed'
+                if b'No space left on device' in (result.stderr or b''):
+                    code = 'disk_full'
+                error = MediaError("FFmpeg could not convert this video for browser playback.", code=code)
+                raise MediaError(media_failure_message(error), code=code)
             converted_info = probe_video(converted)
             if info["audio_codec"] and converted_info["audio_codec"] != "aac":
                 raise MediaError("Video conversion did not preserve the audio track.")
