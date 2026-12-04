@@ -3,11 +3,12 @@ from __future__ import annotations
 
 from math import isfinite
 
-from dodo.web import Blueprint, jsonify, request
+from dodo.web import Blueprint, jsonify, redirect, request, url_for
 from dodo.web import current_user, require_login
 
 from ..extensions import db
-from ..models import Episode, Movie, WatchProgress
+from ..models import ContinueDismissal, Episode, Movie, WatchProgress
+from sqlalchemy.dialects.sqlite import insert
 from .media import can_view_episode, can_view_movie
 
 api_bp = Blueprint("api", __name__, url_prefix="/api")
@@ -67,6 +68,8 @@ def save_progress():
     progress.completed = bool(
         progress.duration and progress.position / progress.duration >= 0.95
     )
+    if progress.id is not None:
+        ContinueDismissal.query.filter_by(progress_id=progress.id).delete(synchronize_session=False)
     db.session.commit()
 
     return jsonify(
@@ -77,6 +80,19 @@ def save_progress():
             "completed": progress.completed,
         }
     )
+
+
+@api_bp.post("/progress/<int:progress_id>/dismiss")
+@require_login
+def dismiss_continue(progress_id):
+    progress = WatchProgress.query.filter_by(id=progress_id, user_id=current_user.id).first()
+    if progress is None:
+        return jsonify(error="Playback entry not found."), 404
+    db.session.execute(insert(ContinueDismissal).values(progress_id=progress.id).on_conflict_do_nothing())
+    db.session.commit()
+    if request.accept_mimetypes.best == "application/json":
+        return jsonify(ok=True)
+    return redirect(url_for("main.index", _anchor="row-continue"), 303)
 
 
 @api_bp.get("/progress/<kind>/<int:content_id>")

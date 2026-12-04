@@ -12,6 +12,7 @@
 .player-shell:fullscreen .player-topbar { padding-top: 28px; }
 
 .player-shell.not-started .big-play { opacity: 1; transform: scale(1); }
+.player-shell.captions-over-center .big-play { visibility: hidden; pointer-events: none; }
 
 /* Keep native controls hidden but retain captions rendering */
 .player-shell video::-webkit-media-controls { display: none !important; }
@@ -30,3 +31,14 @@
   .seek-tooltip { display: none; }
   .player-controls { padding-bottom: 6px; }
 }
+
+.player-shell video::cue {
+  color: var(--subtitle-color, #fff);
+  font-size: var(--subtitle-size, 24px);
+}
+.player-menu { max-height: min(45%, 280px); overflow-y: auto; }
+.subtitle-style-controls { border-top: 1px solid var(--line); margin-top: 8px; padding: 10px; display: grid; gap: 8px; }
+.subtitle-style-controls label { display: flex; justify-content: space-between; gap: 12px; font-size: .75rem; }
+.subtitle-size-label { display: flex; justify-content: space-between; gap: 12px; font-size: .75rem; }
+.subtitle-style-controls input[type="range"] { width: 100%; }
+.subtitle-style-controls input[type="color"] { width: 100%; height: 32px; border: 0; cursor: pointer; }

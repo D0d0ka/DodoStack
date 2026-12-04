@@ -65,7 +65,7 @@ def media_failure_message(error) -> str:
         'probe_unavailable': 'FFprobe is unavailable on the server. Install FFmpeg or check FFPROBE_BINARY.',
         'probe_timeout': 'Video analysis timed out. Check the file or increase FFMPEG_TIMEOUT on the server.',
         'conversion_unavailable': 'FFmpeg could not start on the server. Check its installation and FFMPEG_BINARY.',
-        'conversion_timeout': 'Video conversion timed out. On a Raspberry Pi it may need a higher VIDEO_CONVERSION_TIMEOUT.',
+        'conversion_timeout': 'Video conversion timed out. Increase VIDEO_CONVERSION_TIMEOUT if needed.',
         'conversion_resources': 'Video conversion was stopped by the server. Check available memory; the server may have run out.',
         'conversion_failed': 'FFmpeg could not convert this video. Try exporting it as H.264/AAC MP4 before uploading.',
         'episode_conflict': 'This episode number is already used. Update the row and upload it again.',

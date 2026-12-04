@@ -477,6 +477,11 @@ class WatchProgress(db.Model):
         return round(min(self.position_seconds / duration, 1.0) * 100)
 
 
+class ContinueDismissal(db.Model):
+    __tablename__ = "continue_dismissals"
+    progress_id = db.Column(db.Integer, db.ForeignKey("watch_progress.id", ondelete="CASCADE"), primary_key=True)
+
+
 class WatchHistory(db.Model):
     __tablename__ = "watch_history"
 

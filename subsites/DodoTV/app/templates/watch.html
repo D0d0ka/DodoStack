@@ -125,6 +125,13 @@
         {% else %}
           <div style="padding:8px 10px;color:var(--muted);font-size:.75rem">No subtitle tracks available.</div>
         {% endfor %}
+        <div class="subtitle-style-controls">
+          <div class="subtitle-size-label"><label for="subtitle-size">Text size</label><output id="subtitle-size-value">24 px</output></div>
+          <input type="range" id="subtitle-size" min="14" max="48" step="2" value="24">
+          <label for="subtitle-color">Text color</label>
+          <input type="color" id="subtitle-color" value="#ffffff">
+          <button type="button" id="subtitle-style-reset">Reset subtitle style</button>
+        </div>
       </div>
 
       <div class="player-menu" id="speed-menu" aria-label="Playback speed">

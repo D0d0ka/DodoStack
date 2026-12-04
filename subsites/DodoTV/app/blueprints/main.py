@@ -18,6 +18,7 @@ from sqlalchemy import or_
 
 from ..extensions import db
 from ..models import (
+    ContinueDismissal,
     Episode,
     Genre,
     Movie,
@@ -100,6 +101,7 @@ def index():
     if current_user.is_authenticated:
         recent = (
             WatchProgress.query.filter_by(user_id=current_user.id)
+            .filter(~WatchProgress.id.in_(db.select(ContinueDismissal.progress_id)))
             .order_by(WatchProgress.updated_at.desc())
             .limit(30)
             .all()

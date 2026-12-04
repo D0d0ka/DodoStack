@@ -1094,3 +1094,12 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
   .reveal { opacity: 1; transform: none; }
 }
+
+.continue-dismiss { position: absolute; top: 8px; right: 8px; z-index: 4; }
+.continue-dismiss button {
+  width: 32px; height: 32px; display: grid; place-items: center; padding: 0;
+  border: 1px solid rgba(255,255,255,.4); border-radius: 50%;
+  background: rgba(3,7,15,.85); color: #fff; font-size: 24px; cursor: pointer;
+}
+.continue-dismiss button:hover, .continue-dismiss button:focus-visible { background: #254760; }
+.continue-dismiss button:disabled { opacity: .5; cursor: wait; }

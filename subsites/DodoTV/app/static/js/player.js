@@ -337,31 +337,111 @@
   });
 
   /* Subtitles ------------------------------------------------------------ */
-  // Imported WebVTT (especially YouTube captions) can pin cues to the left.
-  // Use one consistent bottom-centred layout, including for existing tracks.
-  const centreSubtitleCues = (cues) => {
-    for (const cue of Array.from(cues || [])) {
-      if (!("align" in cue)) continue;
-      cue.align = "center";
-      cue.position = 50;
-      cue.positionAlign = "center";
-      cue.size = 90;
-      cue.snapToLines = true;
-      cue.line = "auto";
-      cue.lineAlign = "start";
-      cue.vertical = "";
-      if ("region" in cue) cue.region = null;
-    }
+  const subtitleSize = $("#subtitle-size");
+  const subtitleColor = $("#subtitle-color");
+  const sizeValue = $("#subtitle-size-value");
+  let captionSize = 24;
+  let captionColor = "#ffffff";
+  const readStyle = () => {
+    try {
+      const saved = JSON.parse(localStorage.getItem("dodo-subtitle-style") || "null");
+      if (saved && Number.isFinite(saved.size)) captionSize = Math.min(48, Math.max(14, saved.size));
+      if (saved && /^#[0-9a-f]{6}$/i.test(saved.color)) captionColor = saved.color;
+    } catch (_) { /* Use the default style. */ }
   };
+  readStyle();
+  const captionMeasure = document.createElement("canvas").getContext("2d");
+  const captionBox = (cue) => {
+    const width = Math.max(1, video.getBoundingClientRect().width * .9);
+    const paragraphs = (cue.text || "").replace(/<[^>]*>/g, "").split("\n");
+    if (captionMeasure) captionMeasure.font = `${captionSize}px ${getComputedStyle(video).fontFamily}`;
+    const lengths = paragraphs.map((text) => captionMeasure ? captionMeasure.measureText(text).width : text.length * captionSize * .65);
+    return { width: Math.min(width, Math.max(1, ...lengths)),
+      height: lengths.reduce((lines, length) => lines + Math.max(1, Math.ceil(length / width)), 0) * captionSize * 1.5 + 8 };
+  };
+  const captionLine = (captionWidth, height) => {
+    const rect = video.getBoundingClientRect();
+    let bottom = rect.bottom - 12;
+    const left = rect.left + (rect.width - captionWidth) / 2;
+    const right = left + captionWidth;
+    const obstacles = [];
+    const controls = $(".player-controls");
+    if (!shell.classList.contains("idle") || video.paused || (controls && Number(getComputedStyle(controls).opacity) > .05)) obstacles.push(controls);
+    obstacles.push(...Array.from(shell.querySelectorAll(".player-menu, .resume-toast, .up-next")).filter((element) =>
+      element.classList.contains("open") || element.classList.contains("show") || Number(getComputedStyle(element).opacity) > .05));
+    for (const element of obstacles) {
+      if (!element) continue;
+      const box = element.getBoundingClientRect();
+      if (box.height && box.bottom > rect.top && box.top < rect.bottom && box.left < right && box.right > left) bottom = Math.min(bottom, box.top - 14);
+    }
+    // Position the top edge explicitly: WebKit does not reliably honour end alignment.
+    return Math.max(3, Math.min(96, (bottom - height - rect.top) / (rect.height || 1) * 100));
+  };
+  const centreSubtitleCues = (cues) => {
+    let stackHeight = 0;
+    let overlapsPlay = false;
+    const videoBox = video.getBoundingClientRect();
+    const playBox = bigPlay?.getBoundingClientRect();
+    for (const cue of Array.from(cues || []).reverse()) {
+      if (!("align" in cue)) continue;
+      const box = captionBox(cue);
+      stackHeight += box.height;
+      const properties = { align: "center", position: 50, positionAlign: "center", size: 90,
+        snapToLines: false, line: captionLine(box.width, stackHeight), lineAlign: "start", vertical: "" };
+      const top = videoBox.top + videoBox.height * properties.line / 100;
+      const left = videoBox.left + (videoBox.width - box.width) / 2;
+      if (playBox && top < playBox.bottom && top + box.height > playBox.top && left < playBox.right && left + box.width > playBox.left) overlapsPlay = true;
+      for (const [key, value] of Object.entries(properties)) {
+        if (cue[key] !== value) cue[key] = value;
+      }
+      if ("region" in cue && cue.region !== null) cue.region = null;
+    }
+    return overlapsPlay;
+  };
+  let captionFrame = 0;
+  const updateCaptionLayout = () => {
+    cancelAnimationFrame(captionFrame);
+    captionFrame = requestAnimationFrame(() => {
+      let overlapsPlay = false;
+      for (const track of Array.from(video.textTracks)) {
+        if (track.mode === "showing") overlapsPlay = centreSubtitleCues(track.activeCues) || overlapsPlay;
+      }
+      const hidePlay = overlapsPlay && video.paused;
+      if (shell.classList.contains("captions-over-center") !== hidePlay) shell.classList.toggle("captions-over-center", hidePlay);
+    });
+  };
+  const applyCaptionStyle = (persist = false) => {
+    video.style.setProperty("--subtitle-size", `${captionSize}px`);
+    video.style.setProperty("--subtitle-color", captionColor);
+    if (subtitleSize) subtitleSize.value = String(captionSize);
+    if (subtitleColor) subtitleColor.value = captionColor;
+    if (sizeValue) sizeValue.textContent = `${captionSize} px`;
+    if (persist) {
+      try { localStorage.setItem("dodo-subtitle-style", JSON.stringify({size: captionSize, color: captionColor})); } catch (_) { /* Optional preference. */ }
+    }
+    updateCaptionLayout();
+  };
+  subtitleSize?.addEventListener("input", () => { captionSize = Number(subtitleSize.value); applyCaptionStyle(true); });
+  subtitleColor?.addEventListener("input", () => { captionColor = subtitleColor.value; applyCaptionStyle(true); });
+  $("#subtitle-style-reset")?.addEventListener("click", () => { captionSize = 24; captionColor = "#ffffff"; applyCaptionStyle(true); });
+  applyCaptionStyle();
   video.querySelectorAll("track").forEach((element) => {
-    element.addEventListener("load", () => centreSubtitleCues(element.track.cues));
-    element.track.addEventListener("cuechange", () => centreSubtitleCues(element.track.activeCues));
+    element.addEventListener("load", updateCaptionLayout);
+    element.track.addEventListener("cuechange", updateCaptionLayout);
+  });
+  new MutationObserver(updateCaptionLayout).observe(shell, {attributes: true, attributeFilter: ["class"], subtree: true});
+  const captionResize = new ResizeObserver(updateCaptionLayout);
+  [shell, $(".player-controls"), subtitleMenu, speedMenu, resumeToast, upNext].filter(Boolean).forEach((element) => captionResize.observe(element));
+  document.addEventListener("fullscreenchange", updateCaptionLayout);
+  video.addEventListener("loadedmetadata", updateCaptionLayout);
+  shell.addEventListener("transitionend", (event) => {
+    if (event.target.matches(".player-controls, .player-menu, .resume-toast, .up-next")) updateCaptionLayout();
   });
   const setSubtitleMode = (index) => {
     const tracks = video.textTracks;
     for (let i = 0; i < tracks.length; i += 1) {
       tracks[i].mode = i === index ? "showing" : "disabled";
-      if (i === index) centreSubtitleCues(tracks[i].cues);
+      if (i === index) centreSubtitleCues(tracks[i].activeCues);
     }
     currentSubtitle = index;
     if (subtitleToggle) subtitleToggle.classList.toggle("is-active", index >= 0);
@@ -369,6 +449,7 @@
       button.classList.toggle("active", Number(button.dataset.subtitle) === index);
     });
     localStorage.setItem("dodo-subtitle", String(index));
+    updateCaptionLayout();
   };
 
   subtitleMenu?.querySelectorAll("[data-subtitle]").forEach((button) => {
@@ -564,6 +645,7 @@
   document.addEventListener("keydown", (event) => {
     const tag = document.activeElement?.tagName;
     if (["INPUT", "TEXTAREA", "SELECT"].includes(tag)) return;
+    if (document.activeElement?.closest(".player-menu")) return;
     if (event.metaKey || event.ctrlKey || event.altKey) return;
     const key = event.key.toLowerCase();
     if (key === " " || key === "k") {

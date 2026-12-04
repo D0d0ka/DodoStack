@@ -5,6 +5,31 @@
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
+  /* Dismiss a resume card without clearing playback position or history. */
+  document.addEventListener("submit", async (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement) || !form.matches("[data-continue-dismiss]")) return;
+    event.preventDefault();
+    const button = form.querySelector("button");
+    button.disabled = true;
+    try {
+      const response = await fetch(form.action, { method: "POST", credentials: "same-origin",
+        headers: { Accept: "application/json", "X-CSRFToken": form.querySelector('[name="csrf_token"]').value } });
+      if (!response.ok) throw new Error("Could not remove this title. Check your connection and sign-in, then retry.");
+      const card = form.closest(".content-card");
+      const row = card.closest(".content-row");
+      const next = card.nextElementSibling || card.previousElementSibling;
+      card.remove();
+      next?.querySelector(".continue-dismiss button, a")?.focus({preventScroll: true});
+      if (!row.querySelector(".content-card")) row.remove();
+    } catch (error) {
+      button.disabled = false;
+      let message = form.querySelector('[role="alert"]');
+      if (!message) { message = document.createElement("p"); message.setAttribute("role", "alert"); form.appendChild(message); }
+      message.textContent = error.message;
+    }
+  });
+
   /* Header scroll state --------------------------------------------------- */
   const header = $("#site-header");
   const setHeader = () => {

@@ -95,6 +95,12 @@
       <span class="card-vignette"></span>
     </a>
     <span class="card-badge">{{ item.badge }}</span>
+    {% if item.dismiss_url %}
+    <form method="post" action="{{ item.dismiss_url }}" class="continue-dismiss" data-continue-dismiss>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button type="submit" aria-label="Remove {{ item.title }} from Continue watching" title="Remove from Continue watching">×</button>
+    </form>
+    {% endif %}
     <a class="card-play" href="{{ item.watch_href }}" aria-label="Play {{ item.title }}">
       {{ icon_play() }}
     </a>

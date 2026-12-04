@@ -2,6 +2,34 @@
 (() => {
   "use strict";
 
+  /* Restore the studio's own scroll container after POST/redirect or XHR save. */
+  const scrollKey = "dodo-admin-submit-scroll";
+  const pageAddress = () => window.location.pathname + window.location.search;
+  const rememberScroll = () => {
+    const main = document.querySelector(".admin-main");
+    try {
+      sessionStorage.setItem(scrollKey, JSON.stringify({ path: pageAddress(),
+        main: main?.scrollTop || 0, left: main?.scrollLeft || 0,
+        y: window.scrollY, x: window.scrollX, time: Date.now() }));
+    } catch (_) { /* Saving still works when browser storage is unavailable. */ }
+  };
+  document.addEventListener("submit", (event) => {
+    if (event.target instanceof HTMLFormElement && event.target.method.toLowerCase() === "post") rememberScroll();
+  }, true);
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(scrollKey) || "null");
+    sessionStorage.removeItem(scrollKey);
+    if (saved && saved.path === pageAddress() && Date.now() - saved.time < 86400000) {
+      const restore = () => {
+        const main = document.querySelector(".admin-main");
+        if (main) { main.scrollTop = saved.main; main.scrollLeft = saved.left; }
+        window.scrollTo(saved.x, saved.y);
+      };
+      requestAnimationFrame(() => requestAnimationFrame(restore));
+      window.addEventListener("load", restore, { once: true });
+    }
+  } catch (_) { /* Ignore stale or disabled browser storage. */ }
+
   const sidebar = document.getElementById("admin-sidebar");
   const toggle = document.querySelector("[data-admin-toggle]");
   const setSidebarOpen = (open) => {
@@ -289,7 +317,7 @@
             if (statusLabel) statusLabel.textContent = label.textContent;
             if (percentLabel) percentLabel.textContent = "Please wait";
             if (bar) bar.style.width = "100%";
-            if (noteLabel) noteLabel.textContent = "Video processing continues on the server. Raspberry Pi conversion can take a long time. Keep this tab open for the next episode.";
+            if (noteLabel) noteLabel.textContent = "Video processing continues on the server. Video conversion can take a long time. Keep this tab open for the next episode.";
             await pause(2000);
             try { state = await jsonRequest(jobUrl); retries = 0; }
             catch (error) { if (++retries > 4) throw error; }

@@ -171,10 +171,12 @@ def progress_card(progress: WatchProgress) -> dict | None:
     if progress.movie:
         card = movie_card(progress.movie, progress)
         card["resume"] = f"Resume · {format_duration(progress.position_seconds)} left off"
+        card["dismiss_url"] = url_for("api.dismiss_continue", progress_id=progress.id)
         return card
     if progress.episode and progress.episode.show:
         card = episode_card(progress.episode, progress)
         card["badge"] = progress.episode.show.title
+        card["dismiss_url"] = url_for("api.dismiss_continue", progress_id=progress.id)
         card["resume"] = (
             f"{progress.episode.display_code} · {format_duration(progress.position_seconds)}"
         )
