@@ -20,7 +20,7 @@ from dodo.auth import AccountStore, Identity
 from subsites.DodoTV.app import create_app
 from subsites.DodoTV.app.config import TestConfig
 from subsites.DodoTV.app.extensions import db
-from subsites.DodoTV.app.models import Episode, EpisodeUpload, Movie, Season, Subtitle, TVShow
+from subsites.DodoTV.app.models import Episode, EpisodeUpload, Movie, Season, Subtitle, TrailerSubtitle, TVShow
 from subsites.DodoTV.app.utils.media import probe_video
 
 
@@ -534,6 +534,85 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(process.call_count, 1)
         self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
         self.assertEqual(self.wait_transfer(path)['state'], 'complete')
+
+    def test_srt_upload_and_serving_for_movie_episode_and_trailers(self):
+        srt = ('\ufeff1\r\n00:00:00,500 --> 00:00:01,750\r\nTere, õun!\r\nTeine rida.\r\n\r\n'
+               '2\r\n00:00:02,000 --> 00:00:03,250\r\nVeel teksti.\r\n').encode('utf-8')
+        for kind in ('movie', 'episode', 'movie-trailer', 'show-trailer'):
+            with self.subTest(kind=kind):
+                if kind == 'show-trailer':
+                    owner_id = self.show_id
+                    with self.app.app_context():
+                        db.session.get(TVShow, owner_id).trailer_path = 'trailers/fixture.mp4'
+                        db.session.commit()
+                    page = self.client.get(f'/admin/shows/{owner_id}/edit')
+                    token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+                    endpoint = f'/admin/show/{owner_id}/trailer-subtitles/add'
+                else:
+                    owner_kind = kind.split('-')[0]
+                    owner_id, _, values = self.subtitle_content(owner_kind)
+                    token = values['csrf_token']
+                    if kind.endswith('-trailer'):
+                        with self.app.app_context():
+                            db.session.get(Movie, owner_id).trailer_path = 'trailers/fixture.mp4'
+                            db.session.commit()
+                    endpoint = f'/admin/{owner_kind}/{owner_id}/{"trailer-subtitles" if kind.endswith("-trailer") else "subtitles"}/add'
+                response = self.client.post(endpoint, data=dict(csrf_token=token, language='et', label='Eesti',
+                                           file=(io.BytesIO(srt), 'captions.SRT'), is_default='y'))
+                self.assertEqual(response.status_code, 302, response.text)
+                with self.app.app_context():
+                    model = TrailerSubtitle if kind.endswith('-trailer') else Subtitle
+                    field = 'show_id' if kind == 'show-trailer' else ('episode_id' if kind == 'episode' else 'movie_id')
+                    track = model.query.filter_by(**{field: owner_id}, language='et').one()
+                    self.assertTrue(track.is_default)
+                    self.assertTrue(track.file_path.endswith('.vtt'))
+                    subtitle_id = track.id
+                route = 'trailer-subtitles' if kind.endswith('-trailer') else 'subtitles'
+                served = self.client.get(f'/{route}/{subtitle_id}')
+                self.assertEqual(served.status_code, 200)
+                self.assertEqual(served.mimetype, 'text/vtt')
+                self.assertTrue(served.text.startswith('WEBVTT'))
+                self.assertIn('00:00.500 --> 00:01.750', served.text)
+                self.assertIn('Tere, õun!\nTeine rida.', served.text)
+                self.assertIn('Veel teksti.', served.text)
+
+    def test_ass_and_ssa_uploads_convert_dialogue_and_timing(self):
+        from werkzeug.datastructures import FileStorage
+        from subsites.DodoTV.app.utils.media import save_subtitle
+        for extension, version, first_field, first_value in [('.ass', 'v4.00+', 'Layer', '0'),
+                                                             ('.ssa', 'v4.00', 'Marked', 'Marked=0')]:
+            with self.subTest(extension=extension), self.app.app_context():
+                raw = (f'[Script Info]\nScriptType: {version}\n\n[Events]\n'
+                       f'Format: {first_field}, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n'
+                       f'Dialogue: {first_value},0:00:00.50,0:00:01.75,Default,,0,0,0,,Tere, õun!\\NTeine rida.\n')
+                path = save_subtitle(FileStorage(io.BytesIO(raw.encode('utf-8')), filename='captions' + extension))
+                converted = (self.root / 'uploads' / path).read_text()
+                self.assertTrue(converted.startswith('WEBVTT'))
+                self.assertIn('00:00.500 --> 00:01.750', converted)
+                self.assertIn('Tere, õun!\nTeine rida.', converted)
+
+    def test_bad_subtitles_and_conversion_failure_leave_no_files(self):
+        from werkzeug.datastructures import FileStorage
+        from subsites.DodoTV.app.utils.media import MediaError, save_subtitle
+        before = self.files()
+        for filename, contents in [('wrong.srt', b'not subtitles'), ('wrong.ass', b'not subtitles'),
+                                   ('wrong.ssa', b'not subtitles'), ('wrong.vtt', b'not subtitles'),
+                                   ('playlist.srt', b'#EXTM3U\nhttp://127.0.0.1/private'),
+                                   ('wrong.txt', b'WEBVTT\n\n00:00.000 --> 00:01.000\nText'),
+                                   ('encoding.srt', b'1\n00:00:00,000 --> 00:00:01,000\n\xff')]:
+            with self.subTest(filename=filename), self.app.app_context():
+                with self.assertRaises(MediaError):
+                    save_subtitle(FileStorage(io.BytesIO(contents), filename=filename))
+            self.assertEqual(self.files(), before)
+        content = b'1\n00:00:00,000 --> 00:00:01,000\nText\n'
+        for context in [patch.dict(self.app.config, FFMPEG_BINARY='/missing-ffmpeg'),
+                        patch('subsites.DodoTV.app.utils.media.subprocess.run',
+                              side_effect=subprocess.TimeoutExpired('fixture', 1))]:
+            with context, self.app.app_context():
+                with self.assertRaises(MediaError):
+                    save_subtitle(FileStorage(io.BytesIO(content), filename='captions.srt'))
+            self.assertEqual(self.files(), before)
+        self.assertEqual(list((self.root / 'uploads' / 'temp').glob('subtitles-*')), [])
 
 
 if __name__ == '__main__':

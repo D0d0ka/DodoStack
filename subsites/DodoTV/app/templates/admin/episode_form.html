@@ -203,7 +203,7 @@
         {% endfor %}
       </div>
       {% else %}
-      <p class="muted" style="font-size:.78rem">No subtitle tracks yet. Upload a .vtt file below.</p>
+      <p class="muted" style="font-size:.78rem">No subtitle tracks yet. Upload a VTT, SRT, ASS or SSA file below (UTF-8).</p>
       {% endif %}
 
       {% with subtitle_kind='episode', subtitle_owner=episode %}
@@ -217,8 +217,9 @@
           {{ field(subtitle_form.language, placeholder="en") }}
           {{ field(subtitle_form.label, placeholder="English") }}
           <div class="field {% if subtitle_form.file.errors %}has-error{% endif %}">
-            <label class="field-label" for="episode-subtitle-file">WebVTT file</label>
-            <input class="input" id="episode-subtitle-file" type="file" name="file" accept=".vtt,text/vtt">
+            <label class="field-label" for="episode-subtitle-file">Subtitle file (VTT, SRT, ASS, SSA)</label>
+            <input class="input" id="episode-subtitle-file" type="file" name="file" accept=".vtt,.srt,.ass,.ssa,text/vtt,application/x-subrip,text/plain">
+            <p class="field-hint">UTF-8 text. SRT, ASS and SSA are converted automatically; advanced subtitle effects may not be preserved.</p>
             {% for error in subtitle_form.file.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
           </div>
           <div>

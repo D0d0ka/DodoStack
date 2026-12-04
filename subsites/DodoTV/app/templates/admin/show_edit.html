@@ -186,7 +186,7 @@
       {% endfor %}
     </div>
     {% else %}
-    <p class="muted" style="font-size:.78rem">No trailer subtitle tracks yet. Upload a .vtt file below.</p>
+    <p class="muted" style="font-size:.78rem">No trailer subtitle tracks yet. Upload a VTT, SRT, ASS or SSA file below (UTF-8).</p>
     {% endif %}
 
     <form class="subtitle-add" method="post" enctype="multipart/form-data" action="{{ url_for('admin.trailer_subtitle_add', kind='show', content_id=show.id) }}">
@@ -196,8 +196,9 @@
         {{ field(trailer_subtitle_form.language, placeholder="en") }}
         {{ field(trailer_subtitle_form.label, placeholder="English") }}
         <div class="field {% if trailer_subtitle_form.file.errors %}has-error{% endif %}">
-          <label class="field-label" for="show-trailer-subtitle-file">WebVTT file</label>
-          <input class="input" id="show-trailer-subtitle-file" type="file" name="file" accept=".vtt,text/vtt">
+          <label class="field-label" for="show-trailer-subtitle-file">Subtitle file (VTT, SRT, ASS, SSA)</label>
+          <input class="input" id="show-trailer-subtitle-file" type="file" name="file" accept=".vtt,.srt,.ass,.ssa,text/vtt,application/x-subrip,text/plain">
+          <p class="field-hint">UTF-8 text. SRT, ASS and SSA are converted automatically; advanced subtitle effects may not be preserved.</p>
           {% for error in trailer_subtitle_form.file.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
         </div>
         <div>

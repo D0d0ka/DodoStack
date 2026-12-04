@@ -631,7 +631,7 @@ def subtitle_add(kind: str, content_id: int):
                 flash(error, "error")
         return redirect(url_for(redirect_endpoint, **redirect_kwargs))
     if not form.file.data or not form.file.data.filename:
-        flash("Choose a .vtt subtitle file to upload.", "error")
+        flash("Choose a VTT, SRT, ASS or SSA subtitle file to upload.", "error")
         return redirect(url_for(redirect_endpoint, **redirect_kwargs))
     try:
         relative = save_subtitle(form.file.data)
@@ -729,7 +729,7 @@ def trailer_subtitle_add(kind: str, content_id: int):
                 flash(error, "error")
         return redirect(url_for(endpoint, **kwargs))
     if not form.file.data or not form.file.data.filename:
-        flash("Choose a .vtt subtitle file to upload.", "error")
+        flash("Choose a VTT, SRT, ASS or SSA subtitle file to upload.", "error")
         return redirect(url_for(endpoint, **kwargs))
     try:
         relative = save_subtitle(form.file.data)

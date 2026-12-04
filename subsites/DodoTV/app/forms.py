@@ -197,7 +197,7 @@ class SubtitleForm(WebForm):
         ],
     )
     label = StringField("Display name", validators=[DataRequired(), Length(max=96)])
-    file = FileField("WebVTT file")
+    file = FileField("Subtitle file (VTT, SRT, ASS, SSA)")
     is_default = BooleanField("Default subtitle track")
 
 

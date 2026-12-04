@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import uuid
+from tempfile import TemporaryDirectory
 from pathlib import Path
 from typing import Iterable
 
@@ -23,7 +24,7 @@ log = logging.getLogger(__name__)
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".ogv", ".avi"}
-SUBTITLE_EXTENSIONS = {".vtt"}
+SUBTITLE_EXTENSIONS = {".vtt", ".srt", ".ass", ".ssa"}
 UPLOAD_CATEGORIES = (
     "movies",
     "shows",
@@ -466,18 +467,52 @@ def save_image(file: FileStorage, category: str = "thumbnails", label: str = "im
     return relative
 
 
+def _subtitle_to_vtt(text: str, extension: str) -> str:
+    """Force the declared text demuxer; never auto-detect arbitrary input media."""
+    ensure_upload_dirs()
+    try:
+        with TemporaryDirectory(prefix="subtitles-", dir=upload_root() / "temp") as folder:
+            source = Path(folder) / f"input{extension}"
+            output = Path(folder) / "output.vtt"
+            source.write_text(text, encoding="utf-8")
+            command = [
+                current_app.config.get("FFMPEG_BINARY", "ffmpeg"),
+                "-nostdin", "-hide_banner", "-loglevel", "error",
+                "-protocol_whitelist", "file,pipe",
+                "-f", "srt" if extension == ".srt" else "ass", "-i", str(source),
+                "-map", "0:s:0", "-c:s", "webvtt", "-f", "webvtt", str(output),
+            ]
+            try:
+                result = subprocess.run(command, capture_output=True,
+                                        timeout=min(current_app.config.get("FFMPEG_TIMEOUT", 180), 60))
+            except subprocess.TimeoutExpired as exc:
+                raise MediaError("Subtitle conversion timed out. Check the subtitle file.") from exc
+            except OSError as exc:
+                raise MediaError("Converting SRT/ASS/SSA subtitles requires FFmpeg. Check its installation on the server.") from exc
+            if result.returncode or not output.is_file():
+                raise MediaError("Could not convert this subtitle file. Check that its contents match its SRT/ASS/SSA extension.")
+            if output.stat().st_size > current_app.config["MAX_SUBTITLE_MB"] * 1024 * 1024:
+                raise MediaError("The converted subtitle file exceeds the subtitle size limit.")
+            return output.read_text(encoding="utf-8-sig")
+    except OSError as exc:
+        raise MediaError(media_failure_message(exc), code="storage") from exc
+
+
 def save_subtitle(file: FileStorage, label: str = "subtitle") -> str:
     if not file or not file.filename:
         raise MediaError(f"No {label} file was provided.")
-    if _extension(file.filename) != ".vtt":
-        raise MediaError("Subtitles must be uploaded as .vtt (WebVTT) files.")
+    extension = _extension(file.filename)
+    if extension not in SUBTITLE_EXTENSIONS:
+        raise MediaError("Subtitles must be .vtt, .srt, .ass or .ssa files.")
     _check_size(file, current_app.config["MAX_SUBTITLE_MB"], "subtitle file")
     raw = file.read()
     file.stream.seek(0)
     try:
         text = raw.decode("utf-8-sig")
     except UnicodeDecodeError as exc:
-        raise MediaError("Subtitle files must be UTF-8 encoded WebVTT files.") from exc
+        raise MediaError("Subtitle files must use UTF-8 text encoding.") from exc
+    if extension != ".vtt":
+        text = _subtitle_to_vtt(text, extension)
     if not text.lstrip().startswith("WEBVTT"):
         raise MediaError("This file is not a valid WebVTT file: it must start with 'WEBVTT'.")
     if "-->" not in text:
@@ -486,7 +521,11 @@ def save_subtitle(file: FileStorage, label: str = "subtitle") -> str:
     relative = f"subtitles/{unique_name('.vtt')}"
     absolute = resolve_path(relative)
     assert absolute is not None
-    absolute.write_text(text, encoding="utf-8")
+    try:
+        absolute.write_text(text, encoding="utf-8")
+    except OSError as exc:
+        absolute.unlink(missing_ok=True)
+        raise MediaError(media_failure_message(exc), code="storage") from exc
     return relative
 
 
