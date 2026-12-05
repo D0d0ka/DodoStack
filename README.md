@@ -129,7 +129,21 @@ Run `.venv/bin/python cleanup.py` from the repository root to preview cleanup
 for all services. Stop the workspace and standalone services, then run
 `.venv/bin/python cleanup.py --apply` to remove old unreferenced uploads and
 expired upload metadata, and reclaim unused SQLite space. Individual services
-also provide `cleanup.py`. See [CLEANUP.md](CLEANUP.md) for retention rules.
+also provide `cleanup.py`. Unreferenced files have a 48-hour grace period;
+database-referenced media and active DodoTV jobs are preserved.
+
+Each service displays progress bars for its cleanup phases, and the root
+runner displays the number of services completed. File checks show counts
+and percentages. SQLite `VACUUM` shows an animated activity bar and elapsed
+time, since SQLite does not provide a reliable completion percentage for it.
+Progress is written to stderr; redirected output receives periodic lines.
+
+Use `Ctrl+C` to interrupt cleanup. SQLite rolls back interrupted database
+operations; files already collected remain deleted. The root runner forwards
+the interruption to its child and stops before starting another service.
+An interrupted run returns exit code 130 and can be run again. Leave SQLite's
+`-journal`, `-wal` and `-shm` files alone so it can recover normally. Already
+running cleanup processes pick up these progress indicators on the next run.
 
 ## DodoMail and calendar invitations
 

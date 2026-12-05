@@ -1,11 +1,12 @@
 """Cleanup regression checks; all files/databases live in temporary directories."""
-from contextlib import closing, redirect_stdout
+from contextlib import closing, redirect_stdout, redirect_stderr
 from datetime import datetime, timezone
 import io
 import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -43,7 +44,7 @@ class CleanupTests(unittest.TestCase):
         return path
 
     def run_quietly(self, callback, context, **kwargs):
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             callback(context, **kwargs)
 
     def test_book_preserves_all_reference_types_and_fresh_files(self):
@@ -180,10 +181,10 @@ class CleanupTests(unittest.TestCase):
             db.executemany('INSERT INTO records VALUES (?)', [('x' * 10000,)] * 100)
             db.execute('DELETE FROM records WHERE rowid > 1')
         before = path.read_bytes()
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             compact_only(path, Cleanup())
         self.assertEqual(before, path.read_bytes())
-        with redirect_stdout(io.StringIO()):
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
             compact_only(path, Cleanup(apply=True))
         self.assertLess(path.stat().st_size, len(before))
         with closing(sqlite3.connect(path)) as db:
@@ -216,6 +217,7 @@ class CleanupTests(unittest.TestCase):
                                     cwd=self.base, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.count('Database absent'), 7)
+            self.assertIn('7/7 (100%)', result.stderr)
             self.assertFalse(list(self.base.rglob('*.db')))
             self.assertFalse(list(self.base.rglob('*.sqlite3')))
 
@@ -247,6 +249,9 @@ class CleanupTests(unittest.TestCase):
         result = subprocess.run([sys.executable, str(self.base / 'cleanup.py'), '--apply'],
                                 cwd=self.base, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('Checking upload files', result.stderr)
+        self.assertIn('Reading file references', result.stderr)
+        self.assertIn('SQLite space check', result.stderr)
         self.assertFalse(book_orphan.exists())
         self.assertFalse(tv_orphan.exists())
         self.assertTrue(root_video.exists())
@@ -280,6 +285,90 @@ class CleanupTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn('Additional service checked', result.stdout)
+
+    def test_interrupted_real_vacuum_keeps_database_intact(self):
+        from dodo.cleanup import database
+
+        path = self.base / 'vacuum.db'
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('CREATE TABLE records (id INTEGER PRIMARY KEY, data BLOB)')
+            db.executemany('INSERT INTO records (data) VALUES (?)', [(b'x' * 10000,)] * 300)
+            db.execute('DELETE FROM records WHERE id > 150')
+        context = Cleanup(apply=True)
+        calls = 0
+
+        def interrupt():
+            nonlocal calls
+            calls += 1
+            if calls >= 100:
+                context.cancelled.set()
+                return 1
+            return 0
+
+        with redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()) as output:
+            with self.assertRaisesRegex(sqlite3.OperationalError, 'interrupted'):
+                with database(path, context) as db:
+                    db.set_progress_handler(interrupt, 1)
+        self.assertIn('SQLite VACUUM', output.getvalue())
+        self.assertIn('interrupted', output.getvalue())
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+            self.assertEqual(db.execute('SELECT count(*) FROM records').fetchone()[0], 150)
+
+    def test_root_ctrl_c_interrupts_sqlite_and_stops_remaining_services(self):
+        self.runner_workspace()
+        # A long SQLite statement exercises SIGINT delivery during native code.
+        script = self.base / 'subsites/dodomail/cleanup.py'
+        script.write_text('''from pathlib import Path
+import sys
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
+from dodo.cleanup import database, main
+def cleanup(context):
+    with database(ROOT / 'interrupt.db', context) as db:
+        with context.progress('Long SQLite operation'):
+            print('READY', flush=True)
+            db.execute('WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<1000000000) SELECT sum(x) FROM n').fetchone()
+raise SystemExit(main(cleanup, 'Interrupt check'))
+''')
+        path = self.base / 'interrupt.db'
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute('CREATE TABLE records (data TEXT)')
+            db.execute("INSERT INTO records VALUES ('keep')")
+        with subprocess.Popen([sys.executable, '-u', str(self.base / 'cleanup.py'), '--apply'],
+                              cwd=self.base, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True, start_new_session=True) as process:
+            try:
+                # Bound readiness waiting as well as cancellation, even on a broken child.
+                import selectors
+                ready = False
+                received = b''
+                with selectors.DefaultSelector() as selector:
+                    selector.register(process.stdout, selectors.EVENT_READ)
+                    for _ in range(10):
+                        if not selector.select(timeout=1):
+                            continue
+                        chunk = os.read(process.stdout.fileno(), 65536)
+                        received += chunk
+                        if b'\nREADY\n' in received:
+                            ready = True
+                            break
+                        if not chunk:
+                            break
+                self.assertTrue(ready, 'Child did not start its SQLite operation')
+                process.send_signal(signal.SIGINT)
+                stdout, stderr = process.communicate(timeout=10)
+            finally:
+                if process.poll() is None:
+                    os.killpg(process.pid, signal.SIGKILL)
+                    process.wait()
+        self.assertEqual(process.returncode, 130, stdout + stderr)
+        self.assertIn('Cleanup interrupted', stdout)
+        self.assertNotIn('Traceback', stderr)
+        self.assertNotIn('Database absent', stdout)
+        with closing(sqlite3.connect(path)) as db:
+            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+            self.assertEqual(db.execute('SELECT data FROM records').fetchall(), [('keep',)])
 
 
 if __name__ == '__main__':

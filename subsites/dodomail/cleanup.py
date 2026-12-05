@@ -16,11 +16,12 @@ def cleanup(context):
     with database(ROOT / 'instance' / 'accounts.sqlite3', context) as db:
         if db is None:
             return
-        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='redeemed_tickets'").fetchone():
-            context.rows += db.execute('SELECT count(*) FROM redeemed_tickets WHERE expires < ?',
-                                       (int(context.now),)).fetchone()[0]
-            if context.apply:
-                db.execute('DELETE FROM redeemed_tickets WHERE expires < ?', (int(context.now),))
+        with context.progress('Expired sign-in tickets'):
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='redeemed_tickets'").fetchone():
+                context.rows += db.execute('SELECT count(*) FROM redeemed_tickets WHERE expires < ?',
+                                           (int(context.now),)).fetchone()[0]
+                if context.apply:
+                    db.execute('DELETE FROM redeemed_tickets WHERE expires < ?', (int(context.now),))
 
 
 if __name__ == '__main__':

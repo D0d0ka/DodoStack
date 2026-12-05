@@ -44,11 +44,13 @@ def cleanup(context, *, db_path=None, upload=None):
     with database(db_path, context) as db:
         if db is None:
             return
-        keep = references(db, FIELDS)
-        jobs = list(db.execute('SELECT id, extension, state, created_at FROM episode_uploads'))
+        keep = references(db, FIELDS, context)
+        with context.progress('Reading upload jobs'):
+            jobs = list(db.execute('SELECT id, extension, state, created_at FROM episode_uploads'))
         protected = []
         expired = []
         for job in jobs:
+            context.check_cancel()
             job_id, extension = job['id'], job['extension']
             if not re.fullmatch(r'[a-f0-9]{32}', job_id) or not re.fullmatch(r'\.[a-z0-9]{1,7}', extension):
                 raise ValueError('Unsupported upload metadata; no cleanup performed')
@@ -81,6 +83,7 @@ def cleanup(context, *, db_path=None, upload=None):
         context.sweep(upload, keep, ('movies', 'shows', 'episodes', 'trailers',
                       'thumbnails', 'generated_frames', 'subtitles', 'temp'), protected)
         for job in expired:
+            context.check_cancel()
             source = Path(upload) / 'temp' / 'episode_uploads' / (job['id'] + job['extension'])
             # Retain metadata if a recent file was deliberately left for the grace period.
             if source.exists() and source.absolute() not in context.removed:

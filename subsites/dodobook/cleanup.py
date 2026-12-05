@@ -18,7 +18,7 @@ def cleanup(context, base=BASE):
     with database(base / 'instance' / 'dodobook.db', context) as db:
         if db is None:
             return
-        keep = references(db, FIELDS)
+        keep = references(db, FIELDS, context)
         # Stored paths are relative to static/, including their uploads/ prefix.
         context.sweep(base / 'static', keep, [f'uploads/{category}' for category in (
             'usericons', 'chaticons', 'postpictures', 'postmedia', 'postfiles', 'chatfiles')])
