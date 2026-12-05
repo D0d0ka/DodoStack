@@ -123,6 +123,14 @@ To reset local data, stop the server and remove the application databases listed
 | DodoKey | `subsites/dodokey/instance/vaults.sqlite3` |
 | Dodo Calender | `subsites/dodocalender/instance/calendar.sqlite3` |
 
+## Cleanup
+
+Run `.venv/bin/python cleanup.py` from the repository root to preview cleanup
+for all services. Stop the workspace and standalone services, then run
+`.venv/bin/python cleanup.py --apply` to remove old unreferenced uploads and
+expired upload metadata, and reclaim unused SQLite space. Individual services
+also provide `cleanup.py`. See [CLEANUP.md](CLEANUP.md) for retention rules.
+
 ## DodoMail and calendar invitations
 
 Use **Compose** to send plain-text mail to another DodoMail address. **Sent** shows your outgoing mail. Open a personal message to reply or forward it. Send questions to `support@dmail`. Administrators can read and reply to those messages from the workspace’s **Support** tab.
