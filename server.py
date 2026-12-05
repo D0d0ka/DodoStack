@@ -160,7 +160,7 @@ def host_routes(config):
 HOST_ROUTES = host_routes(os.environ.get("DODO_WORKSPACE_HOSTS", ""))
 CONTROL_PATHS = {
     "/admin", "/admin/role", "/admin/password", "/admin/approve", "/admin/pending",
-    "/admin/delete", "/account/password", "/account/email",
+    "/admin/terms", "/admin/delete", "/account/password", "/account/email",
 }
 
 
@@ -170,7 +170,7 @@ def control_panel(request, identity):
     admin = path.startswith("/admin")
     if not user:
         return redirect("/login")
-    if admin and (destination := identity.account_destination(user)):
+    if destination := identity.account_destination(user):
         return redirect(destination)
     if admin and not user["is_admin"]:
         return Response.text("Administrator access required.", 403)
@@ -181,6 +181,8 @@ def control_panel(request, identity):
         return Response.text("Owner access required.", 403)
     if admin and path != "/admin/role" and not can_admin(user, "accounts"):
         return Response.text("Account administration permission required.", 403)
+    if path == "/admin/terms":
+        return identity.terms_page(request, user, admin=True)
     token = identity.form_token(request)
     message = ""
     if path in {"/admin/pending", "/admin/delete"} and request.method != "POST":

@@ -84,6 +84,30 @@ a.service-card:hover { border-color: #779665; }
 .auth-card form { display: grid; gap: 7px; margin-top: 18px; }
 .auth-card label { font-size: .9rem; font-weight: 650; margin-top: 9px; }
 .auth-card input { width: 100%; min-height: 44px; border: 1px solid var(--line); background: var(--paper); border-radius: 9px; padding: 10px; color: var(--ink); }
+.terms-agreement,
+.auth-card label.terms-agreement {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin: 14px 0 4px;
+  font-size: .875rem;
+  font-weight: 400;
+  line-height: 1.5;
+  color: var(--muted);
+  cursor: pointer;
+}
+.terms-agreement input[type="checkbox"] {
+  flex: 0 0 18px;
+  width: 18px;
+  height: 18px;
+  min-height: 0;
+  margin: 2px 0 0;
+  padding: 0;
+  accent-color: var(--green);
+  cursor: pointer;
+}
+.terms-agreement span { min-width: 0; }
+.terms-agreement a { font-weight: 600; text-underline-offset: 3px; }
 .auth-card form button { margin-top: 12px; }
 .auth-card .auth-switch { margin-top: 20px; font-size: .9rem; }
 .error { padding: 10px 12px; border-radius: 8px; background: #fcece6; color: #842e1c; }
@@ -139,3 +163,25 @@ a.service-card:hover { border-color: #779665; }
     opacity: .65;
     cursor: default;
 }
+
+.terms-page {
+  width: min(800px, calc(100% - 32px));
+  margin: 32px auto 64px;
+  padding: clamp(20px, 4vw, 40px);
+  background: var(--white);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+}
+.terms-content { line-height: 1.75; overflow-wrap: anywhere; }
+.terms-content h1 { font-size: clamp(1.6rem, 4vw, 2rem); }
+.terms-content h2 { font-size: 1.3rem; margin: 1.75em 0 .6em; }
+.terms-content h3 { font-size: 1.1rem; margin: 1.5em 0 .5em; }
+.terms-content p, .terms-content ul, .terms-content ol { margin: 1em 0; }
+.terms-content li + li { margin-top: .4em; }
+.terms-content blockquote { margin-inline: 0; padding-left: 18px; border-left: 3px solid var(--line); color: var(--muted); }
+.terms-content pre { padding: 16px; background: var(--paper); overflow-x: auto; }
+.terms-content img { max-width: 100%; height: auto; }
+.terms-content table { display: block; overflow-x: auto; border-collapse: collapse; }
+.terms-content th, .terms-content td { padding: 8px 12px; border: 1px solid var(--line); }
+.terms-page form { margin-top: 24px; }
+.terms-page textarea { font: inherit; padding: 12px; }

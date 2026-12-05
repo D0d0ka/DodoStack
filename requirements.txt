@@ -11,3 +11,4 @@ Pillow>=11,<13
 email-validator>=2,<3
 yt-dlp>=2026.10.26
 holidays>=0.108,<1
+mistune>=3.2.1,<4

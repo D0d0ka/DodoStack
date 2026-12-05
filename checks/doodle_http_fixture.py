@@ -1,3 +1,5 @@
+import re
+from urllib.parse import urlencode
 import http.client
 import threading
 import time
@@ -32,6 +34,18 @@ try:
     for name in ['first', 'second']:
         users.append(server.accounts.register(name, 'strongfixturepassword', name + '@example.com', birth_date='2000-01-01',
                      first_name='Test', last_name='Fixture', dmail_local=name, approved=True))
+    for user in users:
+        cookie = session(user, 'server')
+        assert call('localhost', '/', cookie=cookie)[2]['Location'] == '/terms/accept'
+        assert call('doodle.localhost', '/api/search?q=dodo', cookie=session(user, 'doodle'))[0] == 401
+        status, body, _ = call('localhost', '/terms/accept', cookie=cookie)
+        assert status == 200
+        csrf = re.search(rb'name="csrf" value="([^"]+)"', body).group(1).decode()
+        version = server.accounts.current_terms()['id']
+        status, _, headers = call('localhost', '/terms/accept', cookie=cookie, method='POST',
+            body=urlencode(dict(csrf=csrf, terms_version=version, accept_terms='yes')),
+            headers={'Content-Type': 'application/x-www-form-urlencoded', 'Origin': 'http://localhost'})
+        assert status == 303 and headers['Location'] == '/', (status, headers)
     database.upsert_page('https://visible.example/dodo', 'dodo', 'dodo public unique')
     database.upsert_page('https://sub.hidden.example/dodo', 'dodo', 'dodo hidden unique')
     database.add_hidden_domain('hidden.example')
@@ -49,6 +63,17 @@ try:
     assert status == 200 and b'hidden.example' in body
     status, _, _ = call('localhost', '/admin/doodle/api/queue', method='DELETE', body='{}', cookie=owner_cookie, headers={'Content-Type': 'application/json'})
     assert status == 400, status
+    assert call('localhost', '/admin/terms', cookie=session(users[1], 'server'))[0] == 403
+    status, body, _ = call('localhost', '/admin/terms', cookie=owner_cookie)
+    assert status == 200 and b'Publish terms' in body
+    csrf = re.search(rb'name="csrf" value="([^"]+)"', body).group(1).decode()
+    payload = urlencode(dict(csrf=csrf, terms_version=server.accounts.current_terms()['id'], body='Updated terms <script>alert(1)</script>'))
+    assert call('localhost', '/admin/terms', cookie=owner_cookie, method='POST', body=payload,
+                headers={'Content-Type': 'application/x-www-form-urlencoded'})[0] == 303
+    for user in users:
+        assert call('localhost', '/', cookie=session(user, 'server'))[2]['Location'] == '/terms/accept'
+        assert call('doodle.localhost', '/api/search?q=dodo', cookie=session(user, 'doodle'))[0] == 401
+    assert b'<script>alert(1)</script>' not in call('localhost', '/terms')[1]
     print('Normal HTTP routes passed: workspace, signed-out access, two accounts, hidden domains, owner permissions, CSRF, query limit')
 finally:
     httpd.shutdown()

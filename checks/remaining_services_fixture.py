@@ -31,6 +31,8 @@ class ServiceChecks(unittest.TestCase):
         cls.users = [server.accounts.register(name, 'fixturepassword', name + '@example.com',
                     birth_date='2000-01-01', first_name='Test', last_name='Fixture',
                     dmail_local=name, approved=True) for name in ('alice', 'bob', 'outsider')]
+        for user in cls.users:
+            server.accounts.accept_terms(user["id"], server.accounts.current_terms()["id"])
         cls.cookies = {}
         with book.app.app_context():
             cls.profiles = []

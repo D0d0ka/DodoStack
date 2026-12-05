@@ -1,6 +1,7 @@
 """English-language pages for the DodoStack workspace and shared sign-in."""
 from http import HTTPStatus
 import json
+import mistune
 from urllib.parse import urlencode
 
 from .diagnostics import request_id
@@ -179,7 +180,7 @@ def nav_link(label, url, current):
 
 
 def auth_page(mode, error=None, service=None, target="/", *, private=False,
-              min_password_length=8, fields=None, token="", state=""):
+              min_password_length=8, fields=None, token="", state="", terms_version=""):
     fields = fields or {}
     signup = mode == "signup"
     title = "Create your account" if signup else "Sign in"
@@ -238,6 +239,7 @@ def auth_page(mode, error=None, service=None, target="/", *, private=False,
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="{password_type}" {password_limits} required>
       {confirmation}
+      {terms_agreement(terms_version) if signup else ''}
       <button class="button primary" type="submit">{title}</button>
     </form>
     <p class="auth-switch">{'Already have an account?' if signup else 'New to Dodo?'}
@@ -263,6 +265,8 @@ def sign_in_problem(service, message, service_url, origin):
 
 def admin_navigation(tabs, selected="", *, accounts=True):
     links = [nav_link("Accounts", "/admin", selected == "accounts")] if accounts else []
+    if accounts:
+        links.append(nav_link("Terms and Conditions", "/admin/terms", selected == "terms"))
     links.extend(nav_link(safe(label), url, selected == key) for key, (label, url) in tabs.items())
     return f"""
 <link rel="stylesheet" href="/static/admin-navigation.css">
@@ -414,3 +418,20 @@ def pending_page(token, username):
     <a class="button primary" href="/account/pending">Check approval status</a>
   </section>
 </main>""")
+
+
+def terms_agreement(version):
+    return f"""<input type="hidden" name="terms_version" value="{safe(str(version))}">
+<label class="terms-agreement"><input type="checkbox" name="accept_terms" value="yes" required>
+<span>I have read and agree to the <a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a>.</span></label>"""
+
+
+def terms_page(terms, token, *, accepting=False, admin=False, error=""):
+    body = safe(terms["body"])
+    content = '<article class="terms-content">' + mistune.create_markdown(escape=True, plugins=["table", "strikethrough"])(terms["body"]) + "</article>"
+    form = ""
+    if accepting or admin:
+        fields = (f'<input type="hidden" name="terms_version" value="{terms["id"]}"><label for="terms-body">Terms (Markdown)</label><textarea id="terms-body" name="body" rows="30" maxlength="100000" required style="width:100%">{body}</textarea><p>Publishing changed terms requires every account, including yours, to accept again.</p>'
+                  if admin else terms_agreement(terms["id"]))
+        form = f'<form method="post"><input type="hidden" name="csrf" value="{safe(token)}">{fields}<button class="button primary">{"Publish terms" if admin else "Agree and continue"}</button></form>'
+    return document("Terms and Conditions", header() + f'<main class="terms-page"><h1>Terms and Conditions</h1><p>Version {terms["id"]}</p><p role="alert">{safe(error)}</p>{"<p>Please accept the current terms before continuing to DodoStack.</p>" if accepting else ""}{"" if admin else content}{form}<p><a href="/">DodoStack</a></p></main>')

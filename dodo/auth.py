@@ -142,7 +142,52 @@ class AccountStore:
                 db.execute("UPDATE users SET is_owner=1 WHERE id=(SELECT id FROM users "
                            "WHERE is_admin=1 AND approved=1 ORDER BY id LIMIT 1)")
             db.execute("CREATE INDEX IF NOT EXISTS users_email_lower ON users(lower(email))")
+            db.execute("""CREATE TABLE IF NOT EXISTS terms_versions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,
+                created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP, author_id INTEGER)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS terms_acceptances (
+                user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                version_id INTEGER NOT NULL REFERENCES terms_versions(id),
+                accepted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                PRIMARY KEY(user_id, version_id))""")
+            if not db.execute("SELECT 1 FROM terms_versions").fetchone():
+                body = (Path(__file__).resolve().parent.parent / ".md/termsandcontitions.md").read_text(encoding="utf-8")
+                db.execute("INSERT INTO terms_versions(body) VALUES (?)", (body,))
             initialize_mail(db)
+
+    def current_terms(self):
+        with closing(self.connect()) as db:
+            return dict(db.execute("SELECT * FROM terms_versions ORDER BY id DESC LIMIT 1").fetchone())
+
+    def needs_terms(self, user_id):
+        with closing(self.connect()) as db:
+            return not db.execute("SELECT 1 FROM terms_acceptances WHERE user_id=? AND version_id=(SELECT max(id) FROM terms_versions)", (user_id,)).fetchone()
+
+    @staticmethod
+    def record_acceptance(db, user_id, version):
+        current = db.execute("SELECT max(id) FROM terms_versions").fetchone()[0]
+        if str(current) != str(version):
+            raise ValueError("The terms have changed. Please read and accept the current version.")
+        db.execute("INSERT OR IGNORE INTO terms_acceptances(user_id,version_id) VALUES (?,?)", (user_id, current))
+
+    def accept_terms(self, user_id, version):
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.record_acceptance(db, user_id, version)
+
+    def publish_terms(self, actor_id, body, version):
+        if not body.strip() or len(body) > 100000:
+            raise ValueError("Enter terms between 1 and 100,000 characters.")
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            actor = db.execute("SELECT * FROM users WHERE id=?", (actor_id,)).fetchone()
+            if not actor or not can_admin(self.account_roles(actor), "accounts"):
+                raise PermissionError
+            current = db.execute("SELECT * FROM terms_versions ORDER BY id DESC LIMIT 1").fetchone()
+            if str(current["id"]) != str(version):
+                raise ValueError("The terms have changed. Reload before editing.")
+            if body != current["body"]:
+                db.execute("INSERT INTO terms_versions(body,author_id) VALUES (?,?)", (body, actor_id))
 
     def redeem_ticket(self, nonce, expires):
         with closing(self.connect()) as db, db:
@@ -360,7 +405,7 @@ class AccountStore:
                 number += 1
         return candidate
 
-    def register(self, username, password, email, *, birth_date, first_name, last_name, dmail_local, approved):
+    def register(self, username, password, email, *, birth_date, first_name, last_name, dmail_local, approved, terms_version=None):
         self.validate_password(password)
         email = normalized_email(email)
         real_name = f"{clean_name(first_name)} {clean_name(last_name)}"
@@ -385,6 +430,8 @@ class AccountStore:
                     approved,session_version) VALUES (?,?,?,?,?,?,?,?)""",
                 (username, password_hash, email, birth_date, real_name, address, approved, secrets.randbits(52)),
             )
+            if terms_version is not None:
+                self.record_acceptance(db, cursor.lastrowid, terms_version)
             welcome(db, cursor.lastrowid)
             return {"id": cursor.lastrowid, "username": username, "email": email, "approved": approved}
 
@@ -469,10 +516,11 @@ class Identity:
     def get_service_user(self, service: str, token: str | None):
         return self.session_user(token, service)
 
-    @staticmethod
-    def account_destination(user):
+    def account_destination(self, user):
         if not user["approved"]:
             return "/account/pending"
+        if self.accounts.needs_terms(user["id"]):
+            return "/terms/accept"
         return None
 
     def session_user(self, token: str | None, audience: str):
@@ -585,6 +633,8 @@ class Identity:
     def handle_main(self, request: Request, *, api=False):
         user = self.main_user(request)
         path = request.path
+        if path in {"/terms", "/terms/accept"}:
+            return self.terms_page(request, user)
         if path in {"/signup", "/login"} and request.method not in {"GET", "HEAD", "POST"}:
             return Response(b"", 405, {"Allow": "GET, HEAD, POST"})
         if path == "/logout" and request.method != "POST":
@@ -650,7 +700,9 @@ class Identity:
                 username, password = fields["username"].strip(), fields["password"]
                 if mode == "signup":
                     confirmation = fields["password_confirmation"]
-                    if not re.fullmatch(r"[A-Za-z0-9_]{3,24}", username):
+                    if request.form.get("accept_terms", [""])[0] != "yes":
+                        error = "You must agree to the Terms and Conditions."
+                    elif not re.fullmatch(r"[A-Za-z0-9_]{3,24}", username):
                         error = "Choose a username with 3–24 letters, numbers, or underscores."
                     elif password != confirmation:
                         error = "Your passwords do not match."
@@ -660,8 +712,9 @@ class Identity:
                                 username, password, fields["email"], approved=not self.private,
                                 birth_date=fields["birth_date"], first_name=fields["first_name"],
                                 last_name=fields["last_name"],
-                                dmail_local=fields["dmail_local"],
+                                dmail_local=fields["dmail_local"], terms_version=request.form.get("terms_version", [""])[0],
                             )
+                            user = self.accounts.account(user["id"])
                             error = None
                         except DmailAddressTaken:
                             fields["dmail_local"] = self.accounts.suggest_dmail(fields["first_name"], fields["last_name"])
@@ -709,10 +762,44 @@ class Identity:
             return response
         return Response.text("Not found", 404)
 
+    def terms_page(self, request, user, *, admin=False):
+        if request.method not in {"GET", "HEAD", "POST"}:
+            return Response(b"", 405, {"Allow": "GET, HEAD, POST"})
+        accepting = request.path == "/terms/accept"
+        if (accepting or admin) and not user:
+            return redirect("/login")
+        if admin and not can_admin(user, "accounts"):
+            return Response.text("Account administration permission required.", 403)
+        if accepting and not user["approved"]:
+            return redirect("/account/pending")
+        token = self.form_token(request)
+        error = ""
+        if request.method == "POST":
+            if not accepting and not admin:
+                return Response(b"", 405, {"Allow": "GET, HEAD"})
+            if not self.valid_form(request, token):
+                return Response.text("Invalid security token.", 403)
+            try:
+                if admin:
+                    self.accounts.publish_terms(user["id"], request.value("body"), request.value("terms_version"))
+                    return redirect("/terms/accept")
+                if request.form.get("accept_terms", [""])[0] != "yes":
+                    raise ValueError("You must agree to the Terms and Conditions.")
+                self.accounts.accept_terms(user["id"], request.value("terms_version"))
+                return redirect("/")
+            except ValueError as exc:
+                error = str(exc)
+            except PermissionError:
+                return Response.text("Administrator access required.", 403)
+        terms = self.accounts.current_terms()
+        response = Response.html(pages.terms_page(terms, token, accepting=accepting, admin=admin, error=error))
+        response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "strict-origin"})
+        return response
+
     def auth_form(self, mode, service, target, **values):
         response = Response.html(pages.auth_page(
             mode, service=service, target=target, private=self.private,
-            min_password_length=self.accounts.min_password_length, **values,
+            min_password_length=self.accounts.min_password_length, terms_version=self.accounts.current_terms()["id"], **values,
         ))
         response.headers["Cache-Control"] = "no-store"
         return response
