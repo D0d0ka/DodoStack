@@ -298,6 +298,9 @@
           <p>WebVTT tracks appear in the player's subtitle menu.</p>
         </div>
       </div>
+      {% with timing_kind='movie', timing_owner=movie %}
+        {% include 'admin/_subtitle_timing.html' %}
+      {% endwith %}
       {% if movie.subtitles %}
       <div class="subtitle-list">
         {% for subtitle in movie.subtitles|sort(attribute='label') %}

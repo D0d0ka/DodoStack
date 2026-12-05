@@ -132,6 +132,17 @@
           <input type="color" id="subtitle-color" value="#ffffff">
           <button type="button" id="subtitle-style-reset">Reset subtitle style</button>
         </div>
+        <div class="subtitle-style-controls">
+          <label for="subtitle-offset">Timing (seconds)</label>
+          <input class="input" type="number" id="subtitle-offset" min="-3600" max="3600" step="0.1" value="{{ config.subtitleOffset }}">
+          <div class="subtitle-timing-buttons">
+            <button type="button" data-subtitle-shift="-0.5">−0.5 s · Earlier</button>
+            <button type="button" data-subtitle-shift="0.5">+0.5 s · Later</button>
+          </div>
+          <p class="field-hint">Positive: later. Negative: earlier. Video default: {{ '+' if config.subtitleOffset >= 0 else '' }}{{ config.subtitleOffset }} s.</p>
+          <button type="button" id="subtitle-timing-reset">Use video default</button>
+          <p class="field-hint" id="subtitle-timing-status" role="status" aria-live="polite"></p>
+        </div>
       </div>
 
       <div class="player-menu" id="speed-menu" aria-label="Playback speed">
@@ -237,5 +248,6 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/subtitle-timing.js') }}" defer></script>
 <script src="{{ url_for('static', filename='js/player.js') }}" defer></script>
 {% endblock %}

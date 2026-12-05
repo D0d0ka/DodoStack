@@ -1,5 +1,6 @@
 """Isolated viewing-list ownership and progress preservation regressions."""
 import re
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -12,7 +13,7 @@ from dodo.auth import AccountStore, Identity
 from subsites.DodoTV.app import create_app
 from subsites.DodoTV.app.config import TestConfig
 from subsites.DodoTV.app.extensions import db
-from subsites.DodoTV.app.models import ContinueDismissal, Episode, Movie, Season, TVShow, WatchHistory, WatchProgress
+from subsites.DodoTV.app.models import ContinueDismissal, Episode, Movie, Season, Subtitle, SubtitleTiming, TVShow, WatchHistory, WatchProgress
 
 
 class ViewingTests(unittest.TestCase):
@@ -39,10 +40,11 @@ class ViewingTests(unittest.TestCase):
         cls.temp.cleanup()
 
     def setUp(self):
+        self.admin = False
         self.user = dict(id=101, username='viewer', approved=True, is_owner=False, is_admin=False, admin_permissions=[])
         def wsgi(environ, start_response):
             return self.app.serve(environ, start_response, path=environ['PATH_INFO'],
-                                  identity=self.identity, user=self.user, service='dodotv', admin=False)
+                                  identity=self.identity, user=self.user, service='dodotv', admin=self.admin)
         self.client = Client(wsgi, Response)
         self.token = self.csrf()
         with self.app.app_context():
@@ -114,6 +116,68 @@ class ViewingTests(unittest.TestCase):
         response = self.client.post(f'/api/progress/{progress_id}/dismiss', data={'csrf_token': self.token})
         self.assertEqual(response.status_code, 303)
         self.assertTrue(response.location.endswith('/#row-continue'))
+
+    def timing_admin(self, kind, content_id):
+        self.admin = True
+        self.user = dict(self.user, is_owner=True)
+        edit = f'/admin/{"movies" if kind == "movie" else "episodes"}/{content_id}/edit'
+        response = self.client.get(edit)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn('Save subtitle timing', response.text)
+        token = re.search(r'name="csrf-token" content="([^"]+)"', response.text).group(1)
+        return f'/admin/{kind}/{content_id}/subtitles/timing', token
+
+    def playback_config(self, kind, content_id):
+        self.admin = False
+        response = self.client.get(f'/watch/{kind}/{content_id}')
+        self.assertEqual(response.status_code, 200, response.text)
+        return json.loads(re.search(r'<script type="application/json" id="player-config">(.*?)</script>', response.text, re.S).group(1))
+
+    def test_video_timing_default_is_per_movie_or_episode_and_preserves_subtitle_files(self):
+        with self.app.app_context():
+            root = Path(self.app.config['UPLOAD_FOLDER'])
+            source = root / 'subtitles' / 'timing.vtt'
+            original = 'WEBVTT\n\n00:01.000 --> 00:02.000\nOriginal caption\n'
+            source.write_text(original)
+            db.session.add(Subtitle(movie_id=self.movie_id, language='et', label='Eesti', file_path='subtitles/timing.vtt', is_default=True))
+            db.session.commit()
+        for kind, content_id, offset in [('movie', self.movie_id, 2.5), ('episode', self.episode_id, -1.25)]:
+            self.assertEqual(self.playback_config(kind, content_id)['subtitleOffset'], 0)
+            endpoint, token = self.timing_admin(kind, content_id)
+            response = self.client.post(endpoint, data={'csrf_token': token, 'seconds': str(offset)})
+            self.assertEqual(response.status_code, 302)
+            config = self.playback_config(kind, content_id)
+            self.assertEqual(config['subtitleOffset'], offset)
+            self.assertEqual(config['subtitlePreferenceScope'], 101)
+        self.assertEqual(self.playback_config('movie', self.movie_id)['subtitleOffset'], 2.5)
+        self.assertEqual(source.read_text(), original)
+        self.user = dict(self.user, id=202, username='other-viewer', is_owner=False)
+        self.assertEqual(self.playback_config('movie', self.movie_id)['subtitleOffset'], 2.5)
+        self.assertEqual(self.playback_config('movie', self.movie_id)['subtitlePreferenceScope'], 202)
+        with self.app.app_context():
+            movie = db.session.get(Movie, self.movie_id)
+            db.session.delete(movie)
+            db.session.commit()
+            self.assertIsNone(SubtitleTiming.query.filter_by(movie_id=self.movie_id).first())
+            self.assertEqual(SubtitleTiming.offset_for('episode', self.episode_id), -1.25)
+
+    def test_timing_validation_zero_and_admin_permission(self):
+        endpoint, token = self.timing_admin('movie', self.movie_id)
+        for value in ('2.5', '0', '-0.5'):
+            self.assertEqual(self.client.post(endpoint, data={'csrf_token': token, 'seconds': value}).status_code, 302)
+            with self.app.app_context():
+                self.assertEqual(SubtitleTiming.offset_for('movie', self.movie_id), float(value))
+        for value in ('', 'nan', 'inf', '-inf', '3600.1', '-3600.1', 'invalid'):
+            response = self.client.post(endpoint, data={'csrf_token': token, 'seconds': value})
+            self.assertEqual(response.status_code, 302, response.text)
+            with self.app.app_context():
+                self.assertEqual(SubtitleTiming.offset_for('movie', self.movie_id), -.5)
+        self.assertEqual(self.client.post(endpoint, data={'seconds': '1'}).status_code, 400)
+        for user in [None, dict(self.user, is_owner=False, is_admin=True, admin_permissions=['accounts'])]:
+            self.user = user
+            self.assertEqual(self.client.post(endpoint, data={'csrf_token': token, 'seconds': '100'}).status_code, 403)
+        with self.app.app_context():
+            self.assertEqual(SubtitleTiming.offset_for('movie', self.movie_id), -.5)
 
 
 if __name__ == '__main__':

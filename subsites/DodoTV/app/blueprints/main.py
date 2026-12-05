@@ -19,6 +19,7 @@ from sqlalchemy import or_
 from ..extensions import db
 from ..models import (
     ContinueDismissal,
+    SubtitleTiming,
     Episode,
     Genre,
     Movie,
@@ -499,6 +500,8 @@ def watch_movie(movie_id: int):
 
     config = {
         "type": "movie",
+        "subtitleOffset": SubtitleTiming.offset_for("movie", movie.id),
+        "subtitlePreferenceScope": request.shared_user["id"] if request.shared_user else "guest",
         "id": movie.id,
         "title": movie.title,
         "videoUrl": url_for("media.stream_movie", content_id=movie.id),
@@ -583,6 +586,8 @@ def watch_episode(episode_id: int):
 
     config = {
         "type": "episode",
+        "subtitleOffset": SubtitleTiming.offset_for("episode", episode.id),
+        "subtitlePreferenceScope": request.shared_user["id"] if request.shared_user else "guest",
         "id": episode.id,
         "title": episode.title,
         "videoUrl": url_for("media.stream_episode", content_id=episode.id),

@@ -477,6 +477,24 @@ class WatchProgress(db.Model):
         return round(min(self.position_seconds / duration, 1.0) * 100)
 
 
+class SubtitleTiming(db.Model):
+    __tablename__ = "subtitle_timing"
+    __table_args__ = (
+        db.CheckConstraint("(movie_id IS NOT NULL AND episode_id IS NULL) OR (movie_id IS NULL AND episode_id IS NOT NULL)"),
+        db.CheckConstraint("seconds >= -3600 AND seconds <= 3600"),
+    )
+    id = db.Column(db.Integer, primary_key=True)
+    movie_id = db.Column(db.Integer, db.ForeignKey("movies.id", ondelete="CASCADE"), unique=True)
+    episode_id = db.Column(db.Integer, db.ForeignKey("episodes.id", ondelete="CASCADE"), unique=True)
+    seconds = db.Column(db.Float, nullable=False, default=0)
+
+    @classmethod
+    def offset_for(cls, kind, content_id):
+        field = {"movie": "movie_id", "episode": "episode_id"}[kind]
+        record = cls.query.filter_by(**{field: content_id}).first()
+        return record.seconds if record is not None else 0
+
+
 class ContinueDismissal(db.Model):
     __tablename__ = "continue_dismissals"
     progress_id = db.Column(db.Integer, db.ForeignKey("watch_progress.id", ondelete="CASCADE"), primary_key=True)

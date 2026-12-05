@@ -1,0 +1,11 @@
+<form class="subtitle-add" method="post" action="{{ url_for('admin.subtitle_timing', kind=timing_kind, content_id=timing_owner.id) }}">
+  {{ subtitle_timing_form.hidden_tag() }}
+  <h3>Default subtitle timing</h3>
+  <p>Apply a timing correction to every subtitle track on this video. Viewers can adjust it for themselves in the player.</p>
+  <div class="field">
+    {{ subtitle_timing_form.seconds.label(class_='field-label') }}
+    {{ subtitle_timing_form.seconds(class_='input', min='-3600', max='3600', step='0.1', required=true) }}
+  </div>
+  <p class="field-hint">Seconds: positive values show subtitles later; negative values show them earlier. Use 0 for the original timing.</p>
+  <button class="btn btn-soft btn-sm" type="submit">Save subtitle timing</button>
+</form>

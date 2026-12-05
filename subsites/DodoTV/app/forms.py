@@ -2,11 +2,13 @@
 from __future__ import annotations
 
 from datetime import datetime
+from math import isfinite
 
 from dodo.web import WebForm
 from wtforms import FileField
 from wtforms import (
     BooleanField,
+    FloatField,
     IntegerField,
     RadioField,
     SelectField,
@@ -16,6 +18,7 @@ from wtforms import (
 )
 from wtforms.validators import (
     DataRequired,
+    InputRequired,
     Length,
     NumberRange,
     Optional,
@@ -185,6 +188,15 @@ class BulkApplyForm(WebForm):
     description = TextAreaField("Show description", validators=[Optional(), Length(max=8000)])
     age_rating = SelectField("Age rating", choices=AGE_RATINGS, default="TV-14")
     published = BooleanField("Published")
+
+
+class SubtitleTimingForm(WebForm):
+    seconds = FloatField("Default subtitle timing (seconds)", default=0,
+                         validators=[InputRequired(), NumberRange(min=-3600, max=3600)])
+
+    def validate_seconds(self, field):
+        if field.data is None or not isfinite(field.data):
+            raise ValidationError("Enter a finite number of seconds between -3600 and 3600.")
 
 
 class SubtitleForm(WebForm):

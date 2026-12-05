@@ -30,6 +30,7 @@ from ..forms import (
     SettingsForm,
     ShowForm,
     SubtitleForm,
+    SubtitleTimingForm,
     YouTubeSubtitlesForm,
 )
 from ..models import (
@@ -40,6 +41,7 @@ from ..models import (
     Season,
     Setting,
     Subtitle,
+    SubtitleTiming,
     TrailerSubtitle,
     TVShow,
     User,
@@ -91,6 +93,12 @@ def _runtime_minutes(seconds: int | None) -> int | None:
     if not seconds or seconds < 60:
         return None
     return max(1, round(seconds / 60))
+
+
+def _subtitle_timing_form(kind, content_id):
+    form = SubtitleTimingForm()
+    form.seconds.data = SubtitleTiming.offset_for(kind, content_id)
+    return form
 
 
 def _genres_from_ids(ids: list[int]) -> list[Genre]:
@@ -431,6 +439,7 @@ def movie_edit(movie_id: int):
         form=form,
         movie=movie,
         subtitle_form=subtitle_form,
+        subtitle_timing_form=_subtitle_timing_form("movie", movie.id),
         youtube_subtitle_form=YouTubeSubtitlesForm(),
         trailer_subtitle_form=SubtitleForm(),
         frames=[asset for asset in movie.media_assets if asset.kind == "frame"],
@@ -566,6 +575,36 @@ def _owner_for_subtitles(kind: str, content_id: int):
     if kind == "movie":
         return db.session.get(Movie, content_id), "movie_id"
     return db.session.get(Episode, content_id), "episode_id"
+
+
+@admin_bp.post("/<kind>/<int:content_id>/subtitles/timing")
+@admin_only
+def subtitle_timing(kind: str, content_id: int):
+    if kind not in {"movie", "episode"}:
+        abort(404)
+    owner, field = _owner_for_subtitles(kind, content_id)
+    if owner is None:
+        abort(404)
+    form = SubtitleTimingForm()
+    if form.validate_on_submit():
+        try:
+            timing = SubtitleTiming.query.filter_by(**{field: content_id}).first()
+            if timing is None:
+                timing = SubtitleTiming(**{field: content_id})
+                db.session.add(timing)
+            timing.seconds = form.seconds.data
+            db.session.commit()
+            flash("Default subtitle timing saved for this video.", "success")
+        except IntegrityError:
+            db.session.rollback()
+            flash("The timing changed in another request. Try saving again.", "error")
+    else:
+        for errors in form.errors.values():
+            for error in errors:
+                flash(error, "error")
+    endpoint = "admin.movie_edit" if kind == "movie" else "admin.episode_edit"
+    kwargs = {"movie_id": content_id} if kind == "movie" else {"episode_id": content_id}
+    return redirect(url_for(endpoint, **kwargs))
 
 
 @admin_bp.post("/<kind>/<int:content_id>/subtitles/youtube")
@@ -1272,6 +1311,7 @@ def episode_edit(episode_id: int):
         show=show,
         episode=episode,
         subtitle_form=subtitle_form,
+        subtitle_timing_form=_subtitle_timing_form("episode", episode.id),
         youtube_subtitle_form=YouTubeSubtitlesForm(),
         frames=[asset for asset in episode.media_assets if asset.kind == "frame"],
     )

@@ -337,6 +337,46 @@
   });
 
   /* Subtitles ------------------------------------------------------------ */
+  const timingEngine = new window.DodoSubtitleTiming();
+  const defaultOffset = Number.isFinite(config.subtitleOffset) && Math.abs(config.subtitleOffset) <= 3600 ? config.subtitleOffset : 0;
+  const timingKey = `dodo-subtitle-timing:${config.subtitlePreferenceScope}:${config.type}:${config.id}`;
+  const offsetInput = $("#subtitle-offset");
+  const timingStatus = $("#subtitle-timing-status");
+  let subtitleOffset = defaultOffset;
+  let ownTiming = false;
+  try {
+    const saved = JSON.parse(localStorage.getItem(timingKey) || "null");
+    if (Number.isFinite(saved) && Math.abs(saved) <= 3600) { subtitleOffset = saved; ownTiming = true; }
+  } catch (_) { /* Use the administrator's video default. */ }
+  const applyTrackTiming = (track) => timingEngine.apply(track.cues, subtitleOffset);
+  const applySubtitleTiming = () => {
+    for (const track of Array.from(video.textTracks)) applyTrackTiming(track);
+    if (offsetInput) offsetInput.value = String(subtitleOffset);
+    if (timingStatus) timingStatus.textContent = `${ownTiming ? "Your timing" : "Video default"}: ${subtitleOffset >= 0 ? "+" : ""}${Number(subtitleOffset.toFixed(3))} s`;
+    updateCaptionLayout();
+  };
+  const setSubtitleOffset = (value) => {
+    if (!Number.isFinite(value) || Math.abs(value) > 3600) {
+      if (timingStatus) timingStatus.textContent = "Enter a timing between −3600 and +3600 seconds.";
+      return;
+    }
+    subtitleOffset = Math.round(value * 1000) / 1000;
+    ownTiming = true;
+    try { localStorage.setItem(timingKey, JSON.stringify(subtitleOffset)); } catch (_) { /* Applies for this playback even without storage. */ }
+    applySubtitleTiming();
+  };
+  offsetInput?.addEventListener("input", () => {
+    if (offsetInput.value !== "") setSubtitleOffset(Number(offsetInput.value));
+  });
+  shell.querySelectorAll("[data-subtitle-shift]").forEach((button) => {
+    button.addEventListener("click", () => setSubtitleOffset(subtitleOffset + Number(button.dataset.subtitleShift)));
+  });
+  $("#subtitle-timing-reset")?.addEventListener("click", () => {
+    subtitleOffset = defaultOffset;
+    ownTiming = false;
+    try { localStorage.removeItem(timingKey); } catch (_) { /* Optional preference. */ }
+    applySubtitleTiming();
+  });
   const subtitleSize = $("#subtitle-size");
   const subtitleColor = $("#subtitle-color");
   const sizeValue = $("#subtitle-size-value");
@@ -425,8 +465,9 @@
   subtitleColor?.addEventListener("input", () => { captionColor = subtitleColor.value; applyCaptionStyle(true); });
   $("#subtitle-style-reset")?.addEventListener("click", () => { captionSize = 24; captionColor = "#ffffff"; applyCaptionStyle(true); });
   applyCaptionStyle();
+  applySubtitleTiming();
   video.querySelectorAll("track").forEach((element) => {
-    element.addEventListener("load", updateCaptionLayout);
+    element.addEventListener("load", () => { applyTrackTiming(element.track); updateCaptionLayout(); });
     element.track.addEventListener("cuechange", updateCaptionLayout);
   });
   new MutationObserver(updateCaptionLayout).observe(shell, {attributes: true, attributeFilter: ["class"], subtree: true});
@@ -441,6 +482,7 @@
     const tracks = video.textTracks;
     for (let i = 0; i < tracks.length; i += 1) {
       tracks[i].mode = i === index ? "showing" : "disabled";
+      if (i === index) applyTrackTiming(tracks[i]);
       if (i === index) centreSubtitleCues(tracks[i].activeCues);
     }
     currentSubtitle = index;

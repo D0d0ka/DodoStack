@@ -178,6 +178,9 @@
           <p>WebVTT tracks available in the player.</p>
         </div>
       </div>
+      {% with timing_kind='episode', timing_owner=episode %}
+        {% include 'admin/_subtitle_timing.html' %}
+      {% endwith %}
       {% if episode.subtitles %}
       <div class="subtitle-list">
         {% for subtitle in episode.subtitles|sort(attribute='label') %}
