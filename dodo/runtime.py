@@ -1,0 +1,207 @@
+"""Keep the listening socket and a maintenance page alive across worker restarts.
+
+This module deliberately uses no service/framework imports: it must still work
+while dependencies are being installed or the new application is starting.
+"""
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import logging
+import os
+import select
+import signal
+import socket
+import ssl
+import subprocess
+import sys
+from threading import BoundedSemaphore, Thread
+import time
+
+RESTART_EXIT = 75
+log = logging.getLogger("dodo.runtime")
+
+
+def maintenance_content(api=False):
+    headers = {"Cache-Control": "no-store", "Retry-After": "10"}
+    if api:
+        headers["Content-Type"] = "application/json"
+        return json.dumps({"error": "DodoStack is being updated. Please try again shortly.",
+                           "status": 503}).encode(), headers
+    headers["Content-Type"] = "text/html; charset=utf-8"
+    return b'''<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Maintenance break - DodoStack</title>
+<style>body{margin:0;min-height:100vh;display:grid;place-items:center;
+background:#f7f6ee;color:#26372b;font:18px/1.6 system-ui,sans-serif}
+main{max-width:34rem;margin:2rem;padding:2.5rem;background:white;
+border:1px solid #dfe5d6;border-radius:20px}h1{line-height:1.2}
+a{color:#365d39}.brand{font-weight:700;color:#537247}</style></head>
+<body><main><p class="brand">DodoStack</p><h1>Maintenance break</h1>
+<p>We are updating DodoStack. Please try again shortly.</p>
+<p>This page checks again automatically. <a href="">Try again</a></p>
+</main></body></html>''', headers
+
+
+def inherited_listener(server, descriptor):
+    server.socket.close()
+    server.socket = socket.socket(fileno=descriptor)
+    server.server_address = server.socket.getsockname()
+    host, server.server_port = server.server_address[:2]
+    server.server_name = socket.getfqdn(host)
+
+
+class MaintenanceHandler(BaseHTTPRequestHandler):
+    server_version = "DodoStack"
+    sys_version = ""
+
+    def handle_one_request(self):
+        self.connection.settimeout(15)
+        super().handle_one_request()
+
+    def respond(self):
+        api = (self.path.split("?", 1)[0].startswith("/api")
+               or "application/json" in self.headers.get("Accept", "").lower()
+               or self.headers.get("X-Requested-With", "").lower() == "xmlhttprequest")
+        body, headers = maintenance_content(api)
+        self.send_response(503)
+        for key, value in headers.items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Connection", "close")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("Referrer-Policy", "strict-origin")
+        if self.command in {"GET", "HEAD"} and not api:
+            self.send_header("Refresh", "5")
+        self.end_headers()
+        self.close_connection = True
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = respond
+
+    def log_message(self, *args):
+        pass
+
+
+class MaintenanceServer(ThreadingHTTPServer):
+    daemon_threads = True
+    request_queue_size = 64
+
+    def __init__(self, *args, **kwargs):
+        self.slots = BoundedSemaphore(64)
+        super().__init__(*args, **kwargs)
+
+    def process_request(self, connection, address):
+        if not self.slots.acquire(blocking=False):
+            self.shutdown_request(connection)
+            return
+        try:
+            super().process_request(connection, address)
+        except BaseException:
+            self.slots.release()
+            raise
+
+    def process_request_thread(self, connection, address):
+        try:
+            connection.settimeout(15)
+            if self.tls:
+                connection = self.tls.wrap_socket(connection, server_side=True)
+            super().process_request_thread(connection, address)
+        except OSError:
+            self.shutdown_request(connection)
+        finally:
+            self.slots.release()
+
+    def handle_error(self, *args):
+        log.debug("Maintenance connection closed")
+
+
+def supervise(root):
+    """The stable parent owns the port; only an explicit update restarts a worker."""
+    from dotenv import load_dotenv
+    from .diagnostics import configure_logging
+    load_dotenv(root / ".env")
+    configure_logging(os.environ.get("DODO_DEBUG", "false").lower() in {"true", "1", "yes", "on"})
+    address = (os.environ.get("DODO_HOST", "127.0.0.1"), int(os.environ.get("DODO_PORT", "8000")))
+    tls = None
+    if os.environ.get("DODO_HTTPS", "false").lower() in {"true", "1", "yes", "on"}:
+        certificate = os.environ.get("DODO_TLS_CERT_FILE", "").strip()
+        key = os.environ.get("DODO_TLS_KEY_FILE", "").strip()
+        if not certificate or not key:
+            raise SystemExit("DODO_HTTPS=true requires DODO_TLS_CERT_FILE and DODO_TLS_KEY_FILE.")
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.set_alpn_protocols(["http/1.1"])
+        tls.load_cert_chain(root / certificate, root / key, password="")
+    listener = socket.socket()
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(address)
+    listener.listen(64)
+    worker = None
+    maintenance = None
+    restarting = False
+    def terminate(signum, frame):
+        raise KeyboardInterrupt
+    previous_term = signal.signal(signal.SIGTERM, terminate)
+    try:
+        while True:
+            maintenance = MaintenanceServer(address, MaintenanceHandler, bind_and_activate=False)
+            inherited_listener(maintenance, os.dup(listener.fileno()))
+            maintenance.tls = tls
+            thread = Thread(target=maintenance.serve_forever, daemon=True)
+            thread.start()
+            ready, notify = os.pipe()
+            env = {**os.environ, "_DODO_WORKER_FD": str(listener.fileno()), "_DODO_READY_FD": str(notify)}
+            try:
+                worker = subprocess.Popen([sys.executable, str(root / "server.py")], cwd=root, env=env,
+                                          pass_fds=(listener.fileno(), notify))
+            finally:
+                os.close(notify)
+            try:
+                deadline = time.monotonic() + 180
+                booted = False
+                while worker.poll() is None and time.monotonic() < deadline:
+                    if select.select([ready], [], [], .2)[0]:
+                        booted = os.read(ready, 1) == b"1"
+                        break
+            finally:
+                os.close(ready)
+            if not booted:
+                if worker.poll() is None:
+                    worker.terminate()
+                worker.wait()
+                if restarting:
+                    log.error("Updated application could not start; maintenance remains active. Repair the installation and restart DodoStack.")
+                    while True:
+                        time.sleep(1)
+                return worker.returncode or 1
+            maintenance.shutdown()
+            maintenance.server_close()
+            maintenance = None
+            thread.join()
+            result = worker.wait()
+            if result != RESTART_EXIT:
+                return result
+            restarting = True
+            log.info("Restarting DodoStack after update; maintenance remains available")
+    except KeyboardInterrupt:
+        if worker and worker.poll() is None:
+            try:
+                worker.send_signal(signal.SIGINT)
+            except ProcessLookupError:
+                pass
+            try:
+                worker.wait(timeout=20)
+            except subprocess.TimeoutExpired:
+                worker.kill()
+                worker.wait()
+        return 0
+    finally:
+        if maintenance:
+            maintenance.shutdown()
+            maintenance.server_close()
+        if worker and worker.poll() is None:
+            worker.terminate()
+            worker.wait()
+        listener.close()
+        signal.signal(signal.SIGTERM, previous_term)

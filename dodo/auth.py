@@ -481,7 +481,10 @@ class Identity:
         self.form_session = cookie_name("dodo_form", secure)
 
     def allowed_admin_tabs(self, user):
-        return {key: value for key, value in self.admin_tabs.items() if can_admin(user, key)}
+        tabs = {key: value for key, value in self.admin_tabs.items() if can_admin(user, key)}
+        if user and user.get("approved") and user.get("is_owner"):
+            tabs["updates"] = ("Updates", "/admin/updates")
+        return tabs
 
     def form_token(self, request):
         session = request.cookies.get(self.main_session)

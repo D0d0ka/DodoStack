@@ -344,6 +344,37 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
 </main>""")
 
 
+def admin_updates(state, tabs, token, *, username, message=""):
+    disabled = ' disabled' if state["busy"] else ''
+    install_disabled = (' disabled' if state["busy"] or not state["available"] or state["blocked"]
+                        or not state["can_update"] else '')
+    alert = f'<p role="alert">{safe(message)}</p>' if message else ''
+    blocked = f'<p role="alert">{safe(state["blocked"])}</p>' if state["blocked"] else ''
+    return document("Updates", f"""
+{header(account_menu(username, token))} {admin_navigation(tabs, "updates")}
+<main class="workspace">
+  <h1>DodoStack updates</h1>
+  <section class="service-detail">
+    {alert}<p role="status">{safe(state["message"])}</p>{blocked}
+    <dl class="update-versions"><dt>Current version</dt><dd><code>{safe(state["current"])}</code></dd>
+    <dt>Latest version</dt><dd><code>{safe(state["latest"] or 'Not checked')}</code></dd>
+    <dt>Last check (UTC)</dt><dd>{safe(state["checked"])}</dd>
+    <dt>Automatic check interval</dt><dd>{state["interval"]} seconds</dd></dl>
+    <form method="post" action="/admin/updates/check">
+      <input type="hidden" name="csrf" value="{safe(token)}">
+      <button class="button" type="submit"{disabled}>Check for updates</button>
+    </form>
+    <p>Installing updates briefly makes all services unavailable. Visitors see a maintenance page
+    until DodoStack restarts. Local code changes must be committed or moved first.</p>
+    <form method="post" action="/admin/updates/install">
+      <input type="hidden" name="csrf" value="{safe(token)}">
+      <input type="hidden" name="version" value="{safe(state["latest"])}">
+      <button class="button primary" type="submit"{install_disabled}>Install update and restart</button>
+    </form>
+  </section>
+</main>""")
+
+
 def password_page(token, message="", *, username, min_password_length=8):
     alert = f'<p role="status">{safe(message)}</p>' if message else ""
     return document("Change password", f"""

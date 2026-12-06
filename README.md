@@ -107,6 +107,49 @@ After a database reset, start the workspace with `.venv/bin/python server.py` an
 
 The workspace **Admin** tabs manage shared accounts, Doodle, DodoBook, and Dodo TV. In DodoBook, open **Moderation** from the user menu. DodoBook administrators can manage other members' DodoBook roles and delete posts and comments. Moderators can delete posts and comments they can see. DodoBook roles apply within DodoBook. DodoBook uses the shared email address and keeps its username, bio, and picture in the service profile.
 
+## Updates
+
+Set `SOURCE=https://github.com/D0d0ka/DodoStack.git` in the root `.env`.
+The escaped spelling `https\://` is also accepted. DodoStack logs its current
+Git commit on startup, checks SOURCE's default branch immediately, and checks
+again every hour. `DODO_UPDATE_CHECK_SECONDS` changes this interval (minimum
+60 seconds). Checks fetch Git metadata without changing the running code;
+network failures do not prevent startup.
+
+Owners can open **Admin → Updates** (`/admin/updates`) to see the running
+commit, latest commit and last check, check again, or **Install update and
+restart**. Installation rechecks the selected commit and only permits a
+fast-forward from a clean Git checkout. Commit or move local code changes
+first; divergent histories require manual reconciliation. The updater protects
+ignored configuration, local data and `.venv`. `.env`, keys, databases and
+uploads remain local.
+
+Start with `.venv/bin/python server.py` to enable updates with automatic
+restart. The parent process retains the listening socket while the application
+restarts, including when TLS is enabled. During installation and startup,
+workspace and service requests receive a self-contained **Maintenance break**
+page with HTTP 503 and `Retry-After`; API requests receive JSON. Browser pages
+retry automatically. Existing requests are allowed up to five minutes to finish
+before installation; a timeout cancels the update. Changed `requirements.txt`
+is installed with the running Python environment before restart. Git, access
+to SOURCE and package downloads, and write access to the checkout and `.venv`
+are required.
+
+Failed installation attempts are logged without raw Git/pip output. Source
+changes are rolled back when possible. A failed dependency installation can
+still require repairing the Python environment. If the updated application
+cannot start, the parent keeps the maintenance page available and logs the
+failure; repair the installation from the terminal and restart DodoStack.
+Dependency installation failures also keep maintenance enabled because pip may
+have changed part of the environment before failing.
+Updates never publish changed terms automatically to an initialized account
+database; use **Admin → Terms and Conditions** for that.
+
+Run the isolated update and restart checks with
+`.venv/bin/python -m unittest discover -s checks -p test_updates.py -v`.
+They use temporary Git repositories and local HTTP listeners, without GitHub
+requests or personal databases.
+
 ## Local databases
 
 DodoStack creates databases from the current schema. The shared account, DodoBook, Doodle, and Dodo TV databases are initialized on startup. Todo, DodoKey, and Dodo Calender initialize their databases on first use. DodoMail shares the account database so registration and delivery of the welcome message commit together.

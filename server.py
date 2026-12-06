@@ -16,12 +16,19 @@ import sys
 from threading import BoundedSemaphore
 from time import perf_counter
 
+# Keep the supervisor independent of service imports and their databases.
+if __name__ == "__main__" and len(sys.argv) == 1 and "_DODO_WORKER_FD" not in os.environ:
+    from dodo.runtime import supervise
+    raise SystemExit(supervise(Path(__file__).resolve().parent))
+
 from dodo.auth import AccountStore, AuthRateLimit, Identity, can_admin, ADMIN_PERMISSIONS
 from dodo import pages
 from dodo.services import SERVICES
 from dodo.diagnostics import configure_logging, request_id
 from dodo.framework import Application, Response, redirect, request_from_handler, same_origin
 from dodo.web import WebApplication
+from dodo.updates import UpdateManager, UpdateError
+from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content
 from dotenv import load_dotenv
 from werkzeug.exceptions import BadRequest, HTTPException
 
@@ -58,6 +65,8 @@ accounts = AccountStore(
     min_password_length=int(os.environ.get("DODO_MIN_PASSWORD_LENGTH", "8")),
 )
 auth_rate_limit = AuthRateLimit()
+updates = UpdateManager(BASE_DIR, os.environ.get("SOURCE", ""),
+                        int(os.environ.get("DODO_UPDATE_CHECK_SECONDS", "3600")))
 workspace = Application("workspace", static_dir=BASE_DIR / "static")
 BRAND_FILES = {"stack": BASE_DIR / "assets/server-icon.png",
                **{key: service.logo for key, service in SERVICES.items()}}
@@ -161,6 +170,7 @@ HOST_ROUTES = host_routes(os.environ.get("DODO_WORKSPACE_HOSTS", ""))
 CONTROL_PATHS = {
     "/admin", "/admin/role", "/admin/password", "/admin/approve", "/admin/pending",
     "/admin/terms", "/admin/delete", "/account/password", "/account/email",
+    "/admin/updates", "/admin/updates/check", "/admin/updates/install",
 }
 
 
@@ -174,6 +184,32 @@ def control_panel(request, identity):
         return redirect(destination)
     if admin and not user["is_admin"]:
         return Response.text("Administrator access required.", 403)
+    if path.startswith("/admin/updates"):
+        if not user["is_owner"]:
+            return Response.text("Owner access required.", 403)
+        if path != "/admin/updates" and request.method != "POST":
+            return Response(b"", 405, {"Allow": "POST"})
+        if path == "/admin/updates" and request.method not in {"GET", "HEAD"}:
+            return Response(b"", 405, {"Allow": "GET, HEAD"})
+        token = identity.form_token(request)
+        message = ""
+        if request.method == "POST":
+            if not identity.valid_form(request, token):
+                return Response.text("Invalid security token.", 403)
+            try:
+                if path == "/admin/updates/check":
+                    updates.start_check()
+                else:
+                    updates.start_update(request.value("version"))
+                return redirect("/admin/updates")
+            except UpdateError as error:
+                message = str(error)
+        response = Response.html(pages.admin_updates(updates.snapshot(), identity.allowed_admin_tabs(user),
+                                                     token, username=user["username"], message=message))
+        response.headers["Cache-Control"] = "no-store"
+        if updates.snapshot()["busy"]:
+            response.headers["Refresh"] = "3"
+        return response
     if admin and path == "/admin" and not can_admin(user, "accounts"):
         tabs = identity.allowed_admin_tabs(user)
         return redirect(next(iter(tabs.values()))[1]) if tabs else Response.text("No administration permissions assigned.", 403)
@@ -253,7 +289,19 @@ class DodoHandler(BaseHTTPRequestHandler):
         self.route_name = "http"
         started = perf_counter()
         try:
-            handler()
+            with updates.request_slot() as allowed:
+                if allowed:
+                    handler()
+                else:
+                    self.api = (self.path.split("?", 1)[0].startswith("/api")
+                                or "application/json" in self.headers.get("Accept", "").lower()
+                                or self.headers.get("X-Requested-With", "").lower() == "xmlhttprequest")
+                    body, headers = maintenance_content(self.api)
+                    if self.command in {"GET", "HEAD"} and not self.api:
+                        headers["Refresh"] = "5"
+                    self.close_connection = True
+                    headers["Connection"] = "close"
+                    self.send_result(Response(body, 503, headers))
         except (BrokenPipeError, ConnectionResetError, TimeoutError) as error:
             log.debug("Client connection interrupted type=%s", type(error).__name__)
             self.close_connection = True
@@ -492,7 +540,10 @@ class DodoServer(ThreadingHTTPServer):
     def __init__(self, address, tls):
         self.tls = tls
         self.slots = BoundedSemaphore(64)
-        super().__init__(address, DodoHandler)
+        descriptor = os.environ.get("_DODO_WORKER_FD") if __name__ == "__main__" else None
+        super().__init__(address, DodoHandler, bind_and_activate=descriptor is None)
+        if descriptor is not None:
+            inherited_listener(self, int(descriptor))
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
@@ -570,17 +621,33 @@ def main():
             parser.error(str(error))
         return
     server = DodoServer((os.environ.get("DODO_HOST", "127.0.0.1"), PORT), tls_context())
+    restarting = False
+
+    def restart():
+        nonlocal restarting
+        restarting = True
+        server.shutdown()
+
+    # Only the supervised entrypoint can restart while retaining the listener.
+    updates.start(restart if "_DODO_WORKER_FD" in os.environ else None)
     for host, (identity, service) in HOST_ROUTES.items():
         if service is None and host == identity.workspace_host:
             print(f"DodoStack is running at {identity.workspace_url}")
             for name in identity.services:
                 print(f"  {name.title()}: {identity.service_url(name)}")
     try:
+        descriptor = os.environ.pop("_DODO_READY_FD", None)
+        if descriptor is not None:
+            os.write(int(descriptor), b"1")
+            os.close(int(descriptor))
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping DodoStack...")
+    finally:
+        updates.stopped.set()
         server.server_close()
+    return RESTART_EXIT if restarting else 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

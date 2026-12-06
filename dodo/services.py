@@ -60,8 +60,8 @@ def discover_services(root: Path) -> dict[str, Service]:
             if not isinstance(data[key], str) or not data[key].strip():
                 fail(f'{key} must be a nonempty string')
         service_id = data['id']
-        if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', service_id) or service_id in {'stack', 'accounts'}:
-            fail('id must be a lowercase DNS label other than stack or accounts')
+        if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', service_id) or service_id in {'stack', 'accounts', 'updates'}:
+            fail('id must be a lowercase DNS label other than stack, accounts or updates')
         if service_id in services:
             fail(f'duplicate service id: {service_id}')
         if not directory.name.isidentifier():
