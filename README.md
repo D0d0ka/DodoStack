@@ -166,6 +166,69 @@ To reset local data, stop the server and remove the application databases listed
 | DodoKey | `subsites/dodokey/instance/vaults.sqlite3` |
 | Dodo Calender | `subsites/dodocalender/instance/calendar.sqlite3` |
 
+## Backup and restore
+
+Stop the workspace and every standalone service before backing up or restoring.
+Run these commands from the repository root using `.venv`:
+
+```bash
+# Create backup.bak with ZIP DEFLATE compression level 9 (the defaults).
+.venv/bin/python create_backup.py
+
+# Choose another output file and compression level (0–9).
+.venv/bin/python create_backup.py --ziplevel 5 --output /path/to/dodostack.bak
+
+# Restore backup.bak, or specify another backup file.
+.venv/bin/python restore_backup.py
+.venv/bin/python restore_backup.py /path/to/dodostack.bak
+```
+
+The `.bak` file is a ZIP archive containing the data declared in each service's
+`service.json`: databases, uploaded media and attachments, local configuration,
+and signing keys. Shared `instance/`, the root `.env`, and configured TLS
+certificate/key files are included centrally. DodoMail data is included through
+the shared account database. DodoTV backups also include incomplete upload
+staging files and honor `DATABASE_URL` and `UPLOAD_FOLDER`. Source code and the
+Python environment are not included; prepare the checkout and install its
+dependencies before restoring onto another installation.
+
+SQLite databases are saved as standalone snapshots, including committed WAL
+data, without copying SQLite sidecars. Keep the output archive outside all
+backed-up data directories. A failed backup leaves the previous output archive
+unchanged. Backups contain secrets and are not encrypted; the output file is
+created with owner-only permissions (`0600`). Symbolic links and special files
+are rejected.
+
+Restore validates the archive and stages its contents before replacing data.
+Each data root present in the backup replaces its current contents, including
+removing files added there since the backup; absent roots remain unchanged.
+Stale SQLite sidecars are removed when replacing an individual database.
+Replacement errors trigger rollback. Use a trusted backup and restart the
+workspace after a successful restore.
+
+Restore uses the installation's configured destinations. When using custom
+DodoTV or TLS paths, configure those destinations before restoring. If the
+archived `.env` files would redirect the application elsewhere, restore stops;
+set the relevant environment variables explicitly and keep them configured
+when starting the workspace.
+
+Every discovered service must declare a `backup` object for the backup commands
+to run. Its `description` explains what is retained; `paths` lists files or
+directories relative to the **workspace root**, with `kind` set to `file`,
+`directory`, or `sqlite`. An optional `env` names a path override; for `sqlite`,
+the override is a file-based SQLite URL. For example:
+
+```json
+"backup": {
+  "description": "User records, local configuration and uploaded files.",
+  "paths": [
+    {"path": "subsites/example/instance", "kind": "directory"},
+    {"path": "subsites/example/uploads", "kind": "directory"},
+    {"path": "subsites/example/.env", "kind": "file"}
+  ]
+}
+```
+
 ## Cleanup
 
 Run `.venv/bin/python cleanup.py` from the repository root to preview cleanup
@@ -211,7 +274,14 @@ For `subsites/example/app.py`, use a manifest such as:
   "logo": "static/logo.png",
   "search_aliases": ["example service"],
   "admin_label": "Example",
-  "order": 100
+  "order": 100,
+  "backup": {
+    "description": "User records and local configuration.",
+    "paths": [
+      {"path": "subsites/example/instance", "kind": "directory"},
+      {"path": "subsites/example/.env", "kind": "file"}
+    ]
+  }
 }
 ```
 

@@ -1,0 +1,243 @@
+"""Offline, manifest-driven DodoStack data backup. No application is imported.
+
+Stop the workspace and every standalone service before running either tool.
+The ZIP contains data/configuration, not source code or the Python environment.
+"""
+import argparse
+from contextlib import closing
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import sqlite3
+import stat
+import sys
+import tempfile
+import zipfile
+
+from dotenv import load_dotenv
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import ArgumentError
+
+from dodo.services import discover_services
+
+ROOT = Path(__file__).resolve().parent
+INDEX = '__dodostack_backup__.json'
+FORMAT = 'dodostack-data-backup'
+SQLITE_HEADER = b'SQLite format 3\x00'
+SHARED_PATHS = [
+    {'path': '.env', 'kind': 'file'},
+    {'path': 'instance', 'kind': 'directory'},
+]
+TLS_PATHS = [
+    {'path': '__tls__/certificate.pem', 'kind': 'file', 'env': 'DODO_TLS_CERT_FILE'},
+    {'path': '__tls__/private-key.pem', 'kind': 'file', 'env': 'DODO_TLS_KEY_FILE'},
+]
+
+
+def absolute_path(path):
+    path = Path(os.path.abspath(path))
+    # macOS exposes standard temporary paths through system-owned aliases.
+    if sys.platform == 'darwin':
+        for alias in (Path('/tmp'), Path('/var'), Path('/etc')):
+            if path.is_relative_to(alias) and alias.is_symlink() and alias.resolve() == Path('/private') / alias.name:
+                return alias.resolve() / path.relative_to(alias)
+    return path
+
+
+def configuration(root, env_files=None):
+    """Use exactly the same environment precedence as workspace/TV startup."""
+    original = dict(os.environ)
+    try:
+        for path in (env_files if env_files is not None else
+                     [root / '.env', root / 'subsites' / 'DodoTV' / '.env']):
+            load_dotenv(path)
+        return dict(os.environ)
+    finally:
+        os.environ.clear()
+        os.environ.update(original)
+
+
+def specifications(root):
+    specs = {item['path']: dict(item) for item in SHARED_PATHS + TLS_PATHS}
+    for service in discover_services(root / 'subsites').values():
+        if service.backup is None:
+            raise ValueError(f'{service.id}: service.json has no backup description')
+        for item in service.backup['paths']:
+            previous = specs.setdefault(item['path'], dict(item))
+            if previous != item:
+                raise ValueError(f'Conflicting backup definitions: {item["path"]}')
+    names = sorted(specs)
+    for index, name in enumerate(names):
+        if any(other.startswith(name + '/') for other in names[index + 1:]):
+            raise ValueError(f'Overlapping backup paths: {name}')
+    return specs
+
+
+def destination(root, spec, config):
+    value = config.get(spec.get('env', ''), '')
+    if spec['path'].startswith('__tls__/') and not value:
+        return None
+    if not value:
+        return root / spec['path']
+    if spec['kind'] == 'sqlite':
+        try:
+            url = make_url(value)
+        except ArgumentError:
+            raise ValueError(f'{spec["env"]} is not a valid SQLite URL') from None
+        if (url.drivername not in {'sqlite', 'sqlite+pysqlite'} or not url.database
+                or url.database == ':memory:' or url.query):
+            raise ValueError(f'{spec["env"]} must use a file-based SQLite database without URI options')
+        # Relative SQLAlchemy SQLite names are relative to the service instance.
+        return absolute_path(root / Path(spec['path']).parent / url.database)
+    # UPLOAD_FOLDER and TLS paths are relative to the command's working directory.
+    return absolute_path(value)
+
+
+def reject_symlinks(path):
+    """Never traverse a symlink, including in a parent of a declared root."""
+    for parent in (path, *path.parents):
+        if parent.is_symlink():
+            raise ValueError(f'Symbolic links are not supported: {path}')
+
+
+def resolved_paths(root, specs, config):
+    result = {}
+    for name, spec in specs.items():
+        target = destination(root, spec, config)
+        if target is not None:
+            target = absolute_path(target)
+            reject_symlinks(target)
+            if target == root or root.is_relative_to(target):
+                raise ValueError(f'Backup path must not contain the workspace: {name}')
+        result[name] = target
+    populated = [(name, path) for name, path in result.items() if path is not None]
+    # TLS files already covered by a declared data directory need no second copy.
+    for name, path in populated:
+        if name.startswith('__tls__/') and any(
+                other_name != name and specs[other_name]['kind'] == 'directory'
+                and path.is_relative_to(other) for other_name, other in populated):
+            result[name] = None
+    populated = [(name, path) for name, path in result.items() if path is not None]
+    for index, (name, path) in enumerate(populated):
+        for other_name, other in populated[index + 1:]:
+            if path == other or path.is_relative_to(other) or other.is_relative_to(path):
+                raise ValueError(f'Configured backup paths overlap: {name}, {other_name}')
+    return result
+
+
+def is_sqlite(path):
+    with path.open('rb') as source:
+        return source.read(16) == SQLITE_HEADER
+
+
+def is_sidecar(path):
+    for suffix in ('-wal', '-shm', '-journal'):
+        if path.name.endswith(suffix):
+            database = path.with_name(path.name[:-len(suffix)])
+            if database.is_file() and is_sqlite(database):
+                return True
+    return False
+
+
+def members(path, name):
+    """Stream regular files and empty directories; reject special file types."""
+    reject_symlinks(path)
+    if '\\' in name or ':' in name or '\x00' in name:
+        raise ValueError(f'Unsupported backup filename: {name}')
+    mode = path.stat().st_mode
+    if stat.S_ISDIR(mode):
+        yield path, name + '/', True
+        for child in sorted(path.iterdir()):
+            yield from members(child, name + '/' + child.name)
+    elif stat.S_ISREG(mode):
+        if not is_sidecar(path):
+            yield path, name, False
+    else:
+        raise ValueError(f'Backup path is not a regular file or directory: {path}')
+
+
+def add_file(archive, path, name, kind, temporary):
+    if not is_sqlite(path):
+        if kind == 'sqlite':
+            raise ValueError(f'Not a SQLite database: {name}')
+        archive.write(path, name)
+        return
+    snapshot = temporary / 'snapshot.sqlite3'
+    # SQLite's backup API includes committed WAL data without copying sidecars.
+    with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as source:
+        with closing(sqlite3.connect(snapshot)) as target:
+            source.backup(target)
+            if target.execute('PRAGMA quick_check').fetchone() != ('ok',):
+                raise ValueError(f'SQLite integrity check failed: {name}')
+    snapshot.chmod(stat.S_IMODE(path.stat().st_mode) & 0o777)
+    archive.write(snapshot, name)
+    snapshot.unlink()
+
+
+def create_backup(root, output, ziplevel=9, config=None):
+    root = Path(root).resolve()
+    output = absolute_path(output)
+    if type(ziplevel) is not int or not 0 <= ziplevel <= 9:
+        raise ValueError('ZIP compression level must be between 0 and 9')
+    specs = specifications(root)
+    targets = resolved_paths(root, specs, configuration(root) if config is None else config)
+    reject_symlinks(output)
+    for path in targets.values():
+        if path is not None and (output == path or output.is_relative_to(path)):
+            raise ValueError('The output archive must be outside all backed-up paths')
+    output.parent.mkdir(parents=True, exist_ok=True)
+    index = {'format': FORMAT, 'version': 1,
+             'created_at': datetime.now(timezone.utc).isoformat(), 'roots': []}
+    # Same-filesystem replacement leaves an existing backup intact on failure.
+    with tempfile.TemporaryDirectory(prefix='.dodo-backup-', dir=output.parent) as temp:
+        temporary = Path(temp)
+        candidate = temporary / 'backup.zip'
+        with zipfile.ZipFile(candidate, 'w', compression=zipfile.ZIP_DEFLATED,
+                             compresslevel=ziplevel, allowZip64=True) as archive:
+            count = 0
+            for name, spec in specs.items():
+                path = targets[name]
+                present = path is not None and path.exists()
+                index['roots'].append({'path': name, 'kind': spec['kind'], 'present': present})
+                if not present:
+                    continue
+                if (spec['kind'] == 'directory') != path.is_dir():
+                    raise ValueError(f'Wrong backup path type: {name}')
+                for source, member, directory in members(path, name):
+                    if directory:
+                        archive.write(source, member)
+                    else:
+                        add_file(archive, source, member, spec['kind'], temporary)
+                        count += 1
+            archive.writestr(INDEX, json.dumps(index, ensure_ascii=False, indent=2))
+        candidate.chmod(0o600)
+        os.replace(candidate, output)
+    return count
+
+
+def main():
+    parser = argparse.ArgumentParser(description=(
+        'Back up DodoStack data, configuration and keys as ZIP. '
+        'STOP the workspace and all standalone services first. '
+        'The backup contains secrets and is not encrypted.'))
+    parser.add_argument('--ziplevel', type=int, choices=range(10), default=9,
+                        help='ZIP DEFLATE compression level, 0–9 (default: 9).')
+    parser.add_argument('--output', type=Path, default=Path('backup.bak'),
+                        help='Output archive (default: backup.bak).')
+    args = parser.parse_args()
+    print('Offline backup: the workspace and all services must be stopped.', flush=True)
+    try:
+        count = create_backup(ROOT, args.output, args.ziplevel)
+    except KeyboardInterrupt:
+        print('\nBackup interrupted; the previous archive is unchanged.', file=sys.stderr)
+        return 130
+    except (OSError, ValueError, sqlite3.Error, zipfile.BadZipFile) as exc:
+        print(f'Backup failed: {exc}', file=sys.stderr)
+        return 1
+    print(f'Backup created: {args.output} ({count} files, ZIP level {args.ziplevel}).')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

@@ -10,5 +10,18 @@
     "ülesanded"
   ],
   "admin_label": null,
-  "order": 20
+  "order": 20,
+  "backup": {
+    "description": "Tasks, projects, sections, labels, recurrence settings and local configuration.",
+    "paths": [
+      {
+        "path": "subsites/todo/instance",
+        "kind": "directory"
+      },
+      {
+        "path": "subsites/todo/.env",
+        "kind": "file"
+      }
+    ]
+  }
 }

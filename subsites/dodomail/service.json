@@ -10,5 +10,18 @@
     "e-post"
   ],
   "admin_label": "DodoMail Support and Announcements",
-  "order": 10
+  "order": 10,
+  "backup": {
+    "description": "All mail, Support messages and announcements live in the shared account database; include workspace accounts, keys and local configuration.",
+    "paths": [
+      {
+        "path": "subsites/dodomail/.env",
+        "kind": "file"
+      },
+      {
+        "path": "instance",
+        "kind": "directory"
+      }
+    ]
+  }
 }

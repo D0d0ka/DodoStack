@@ -10,5 +10,18 @@
     "otsing"
   ],
   "admin_label": "Doodle",
-  "order": 30
+  "order": 30,
+  "backup": {
+    "description": "Indexed pages and media, hidden domains, crawler state, settings and local configuration.",
+    "paths": [
+      {
+        "path": "subsites/doodle/doodle.db",
+        "kind": "sqlite"
+      },
+      {
+        "path": "subsites/doodle/.env",
+        "kind": "file"
+      }
+    ]
+  }
 }

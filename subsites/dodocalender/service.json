@@ -11,5 +11,18 @@
     "Dodo Kalender"
   ],
   "admin_label": "Dodo Calender",
-  "order": 70
+  "order": 70,
+  "backup": {
+    "description": "Events, invitations, calendar settings and local configuration. Shared invitation mail is included with workspace accounts.",
+    "paths": [
+      {
+        "path": "subsites/dodocalender/instance",
+        "kind": "directory"
+      },
+      {
+        "path": "subsites/dodocalender/.env",
+        "kind": "file"
+      }
+    ]
+  }
 }

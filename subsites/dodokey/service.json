@@ -9,5 +9,18 @@
     "paroolihaldur"
   ],
   "admin_label": null,
-  "order": 60
+  "order": 60,
+  "backup": {
+    "description": "Encrypted vaults, revisions and local configuration; vault passwords and decrypted entries are never stored.",
+    "paths": [
+      {
+        "path": "subsites/dodokey/instance",
+        "kind": "directory"
+      },
+      {
+        "path": "subsites/dodokey/.env",
+        "kind": "file"
+      }
+    ]
+  }
 }

@@ -9,5 +9,22 @@
     "sotsiaalvõrgustik"
   ],
   "admin_label": "DodoBook",
-  "order": 40
+  "order": 40,
+  "backup": {
+    "description": "Profiles, posts, chats, relationships, local configuration and every uploaded avatar and attachment.",
+    "paths": [
+      {
+        "path": "subsites/dodobook/instance",
+        "kind": "directory"
+      },
+      {
+        "path": "subsites/dodobook/static/uploads",
+        "kind": "directory"
+      },
+      {
+        "path": "subsites/dodobook/.env",
+        "kind": "file"
+      }
+    ]
+  }
 }

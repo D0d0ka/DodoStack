@@ -16,5 +16,28 @@
       "handler": "app.demo:seed_demo_command",
       "help": "Generate the Dodo TV demo catalog"
     }
+  },
+  "backup": {
+    "description": "Catalog, watch history, upload jobs, signing key, local configuration and all uploaded media including staging files. DATABASE_URL and UPLOAD_FOLDER overrides are honored.",
+    "paths": [
+      {
+        "path": "subsites/DodoTV/instance/dodotv.db",
+        "kind": "sqlite",
+        "env": "DATABASE_URL"
+      },
+      {
+        "path": "subsites/DodoTV/instance/.secret_key",
+        "kind": "file"
+      },
+      {
+        "path": "subsites/DodoTV/uploads",
+        "kind": "directory",
+        "env": "UPLOAD_FOLDER"
+      },
+      {
+        "path": "subsites/DodoTV/.env",
+        "kind": "file"
+      }
+    ]
   }
 }

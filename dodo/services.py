@@ -22,6 +22,7 @@ class Service:
     admin_label: str | None
     order: int
     commands: dict
+    backup: dict | None = None
 
     def import_target(self, target):
         module, attribute = target.split(':')
@@ -53,9 +54,9 @@ def discover_services(root: Path) -> dict[str, Service]:
         except (OSError, ValueError):
             fail('could not read a valid JSON object')
         required = {'id', 'name', 'description', 'entrypoint', 'logo'}
-        allowed = required | {'search_aliases', 'admin_label', 'order', 'commands'}
+        allowed = required | {'search_aliases', 'admin_label', 'order', 'commands', 'backup'}
         if not isinstance(data, dict) or required - data.keys() or data.keys() - allowed:
-            fail('expected id, name, description, entrypoint, logo; optional search_aliases, admin_label, order, commands')
+            fail('expected id, name, description, entrypoint, logo; optional search_aliases, admin_label, order, commands, backup')
         for key in required:
             if not isinstance(data[key], str) or not data[key].strip():
                 fail(f'{key} must be a nonempty string')
@@ -88,6 +89,26 @@ def discover_services(root: Path) -> dict[str, Service]:
         order = data.get('order', 100)
         if type(order) is not int:
             fail('order must be an integer')
+        backup = data.get('backup')
+        if backup is not None:
+            if (not isinstance(backup, dict) or set(backup) != {'description', 'paths'}
+                    or not isinstance(backup['description'], str) or not backup['description'].strip()
+                    or not isinstance(backup['paths'], list)):
+                fail('backup requires a description string and paths list')
+            for item in backup['paths']:
+                if (not isinstance(item, dict) or set(item) - {'path', 'kind', 'env'}
+                        or not {'path', 'kind'} <= item.keys()
+                        or not isinstance(item['kind'], str)
+                        or item['kind'] not in {'file', 'directory', 'sqlite'}):
+                    fail('backup paths require path and kind (file, directory or sqlite), with optional env')
+                path = item['path']
+                if (not isinstance(path, str) or not path or '\\' in path
+                        or path.startswith('/') or any(p in {'', '.', '..'} for p in path.split('/'))
+                        or ':' in path or '\x00' in path):
+                    fail('backup paths must be normalized paths relative to the workspace root')
+                if 'env' in item and (not isinstance(item['env'], str)
+                                      or not re.fullmatch(r'[A-Z][A-Z0-9_]*', item['env'])):
+                    fail('backup env must be an uppercase environment variable name')
         service_commands = data.get('commands', {})
         if not isinstance(service_commands, dict):
             fail('commands must be an object')
@@ -101,7 +122,7 @@ def discover_services(root: Path) -> dict[str, Service]:
             commands.add(command)
         services[service_id] = Service(
             service_id, directory, data['name'], data['description'], data['entrypoint'],
-            logo, tuple(aliases), admin_label, order, service_commands,
+            logo, tuple(aliases), admin_label, order, service_commands, backup,
         )
     return dict(sorted(services.items(), key=lambda pair: (pair[1].order, pair[0])))
 

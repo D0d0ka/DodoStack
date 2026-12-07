@@ -1,0 +1,216 @@
+"""Validate and restore an offline DodoStack ZIP backup without starting apps."""
+import argparse
+from contextlib import closing
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import sqlite3
+import stat
+import sys
+import tempfile
+import zipfile
+import zlib
+
+from create_backup import (ROOT, INDEX, FORMAT, configuration, specifications,
+                           resolved_paths, reject_symlinks, is_sqlite, is_sidecar, absolute_path)
+
+
+def validate_archive(archive, specs):
+    """Validate the entire namespace before creating or replacing any data."""
+    members = {}
+    for member in archive.infolist():
+        name = member.filename
+        clean = name[:-1] if member.is_dir() else name
+        if (not clean or '\\' in name or ':' in name or '\x00' in name
+                or PurePosixPath(clean).is_absolute()
+                or any(part in {'', '.', '..'} for part in clean.split('/'))
+                or clean in members):
+            raise ValueError('Unsafe or duplicate path in backup')
+        mode = member.external_attr >> 16
+        kind = stat.S_IFMT(mode)
+        if (kind not in {0, stat.S_IFREG, stat.S_IFDIR}
+                or (kind == stat.S_IFDIR and not member.is_dir())
+                or (kind == stat.S_IFREG and member.is_dir()) or member.flag_bits & 1):
+            raise ValueError('Backup contains a link, special file or encrypted entry')
+        members[clean] = member
+    index = members.get(INDEX)
+    if index is None or index.is_dir() or index.file_size > 1024 * 1024:
+        raise ValueError('Not a DodoStack backup: missing or invalid index')
+    try:
+        metadata = json.loads(archive.read(index))
+    except (ValueError, UnicodeError):
+        raise ValueError('Invalid backup index') from None
+    if (not isinstance(metadata, dict) or metadata.get('format') != FORMAT
+            or type(metadata.get('version')) is not int or metadata['version'] != 1
+            or not isinstance(metadata.get('roots'), list)):
+        raise ValueError('Unsupported backup format')
+    roots = {}
+    for entry in metadata['roots']:
+        if (not isinstance(entry, dict) or set(entry) != {'path', 'kind', 'present'}
+                or not isinstance(entry['path'], str) or entry['path'] in roots
+                or type(entry['present']) is not bool):
+            raise ValueError('Invalid backup root')
+        name = entry['path']
+        if name not in specs or entry['kind'] != specs[name]['kind']:
+            raise ValueError(f'Backup path is not declared by this installation: {name}')
+        roots[name] = entry
+    grouped = {name: [] for name, entry in roots.items() if entry['present']}
+    for name, member in members.items():
+        if name == INDEX:
+            continue
+        owner = next((root for root in grouped if name == root or name.startswith(root + '/')), None)
+        if owner is None:
+            raise ValueError(f'Undeclared file in backup: {name}')
+        directory = roots[owner]['kind'] == 'directory'
+        if (not directory and (name != owner or member.is_dir())
+                or directory and name == owner and not member.is_dir()):
+            raise ValueError(f'Backup root has the wrong type: {owner}')
+        grouped[owner].append(member)
+        for parent in PurePosixPath(name).parents:
+            if str(parent) in members and not members[str(parent)].is_dir():
+                raise ValueError('Backup file is also used as a directory')
+    for name, entries in grouped.items():
+        if not entries:
+            raise ValueError(f'Backup is missing its declared data: {name}')
+    return grouped
+
+
+def stage_root(archive, name, entries, spec, target):
+    reject_symlinks(target)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    temporary = Path(tempfile.mkdtemp(prefix='.dodo-restore-', dir=target.parent))
+    payload = temporary / 'data'
+    try:
+        if spec['kind'] == 'directory':
+            payload.mkdir(mode=0o700)
+        directories = []
+        files = []
+        for member in entries:
+            clean = member.filename.rstrip('/')
+            relative = clean[len(name):].lstrip('/')
+            output = payload / relative if relative else payload
+            mode = (member.external_attr >> 16) & 0o777
+            if member.is_dir():
+                output.mkdir(parents=True, exist_ok=True, mode=0o700)
+                directories.append((output, mode))
+            else:
+                output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                with archive.open(member) as source, output.open('xb') as sink:
+                    # Streaming reads check each member's CRC before any replacement.
+                    shutil.copyfileobj(source, sink, length=1024 * 1024)
+                output.chmod(mode or 0o600)
+                files.append(output)
+        if any(is_sidecar(path) for path in files):
+            raise ValueError('Backup contains SQLite sidecars instead of a standalone snapshot')
+        for output in files:
+            if spec['kind'] == 'sqlite' or is_sqlite(output):
+                if not is_sqlite(output):
+                    raise ValueError(f'Backup database is not SQLite: {name}')
+                with closing(sqlite3.connect(output.as_uri() + '?mode=ro', uri=True)) as db:
+                    if db.execute('PRAGMA quick_check').fetchone() != ('ok',):
+                        raise ValueError(f'Backup database failed its integrity check: {name}')
+        # Keep directories writable until extraction is finished.
+        for folder, mode in sorted(directories, key=lambda item: len(item[0].parts), reverse=True):
+            folder.chmod(mode or 0o700)
+        return temporary, payload
+    except BaseException:
+        shutil.rmtree(temporary)
+        raise
+
+
+def restore_backup(root, source, config=None):
+    root = Path(root).resolve()
+    source = absolute_path(source)
+    specs = specifications(root)
+    check_configuration = config is None
+    config = configuration(root) if config is None else config
+    targets = resolved_paths(root, specs, config)
+    stages = {}
+    changes = []
+    retain_recovery = False
+    try:
+        with zipfile.ZipFile(source, 'r') as archive:
+            grouped = validate_archive(archive, specs)
+            for name in grouped:
+                target = targets[name]
+                if target is None:
+                    raise ValueError(f'Configure {specs[name]["env"]} before restoring its file')
+                if source == target or source.is_relative_to(target):
+                    raise ValueError('The backup archive must be outside all restored paths')
+                if target.exists() and (specs[name]['kind'] == 'directory') != target.is_dir():
+                    raise ValueError(f'Restore destination has the wrong type: {name}')
+                stages[name] = stage_root(archive, name, grouped[name], specs[name], target)
+        if check_configuration:
+            # Restoring .env must not silently redirect the app away from restored data.
+            env_names = ['.env', 'subsites/DodoTV/.env']
+            files = [stages[name][1] if name in stages else root / name for name in env_names]
+            archived_config = configuration(root, files)
+            restored_targets = resolved_paths(root, specs, archived_config)
+            for name in grouped:
+                if restored_targets[name] != targets[name]:
+                    raise ValueError(f'Archived settings change the destination of {name}; '
+                                     f'set {specs[name].get("env", "its configuration")} explicitly before restoring')
+        try:
+            for name, (temporary, payload) in stages.items():
+                target = targets[name]
+                reject_symlinks(target)
+                previous = temporary / 'previous'
+                if target.exists():
+                    os.replace(target, previous)
+                    changes.append((previous, target))
+                # Old WAL/journal files must never be replayed onto a restored DB.
+                if payload.is_file() and is_sqlite(payload):
+                    for suffix in ('-wal', '-shm', '-journal'):
+                        sidecar = target.with_name(target.name + suffix)
+                        reject_symlinks(sidecar)
+                        if sidecar.exists():
+                            if not sidecar.is_file():
+                                raise ValueError(f'Invalid SQLite sidecar: {sidecar}')
+                            saved = temporary / ('previous' + suffix)
+                            os.replace(sidecar, saved)
+                            changes.append((saved, sidecar))
+                os.replace(payload, target)
+                changes.append((target, payload))
+        except BaseException:
+            # Reverse every completed rename, including removals of stale sidecars.
+            try:
+                for current, original in reversed(changes):
+                    os.replace(current, original)
+            except OSError as exc:
+                retain_recovery = True
+                locations = ', '.join(str(item[0]) for item in stages.values())
+                raise ValueError(f'Restore rollback failed; recovery files retained at: {locations}') from exc
+            raise
+    except (zlib.error, EOFError, NotImplementedError) as exc:
+        raise ValueError('Backup contains corrupt or unsupported compressed data') from exc
+    finally:
+        if not retain_recovery:
+            for temporary, _ in stages.values():
+                shutil.rmtree(temporary)
+    return len(stages)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=(
+        'Restore DodoStack data from a ZIP backup. STOP the workspace and every '
+        'standalone service first. Present backup roots replace their current contents. '
+        'Missing roots are left unchanged. Only restore trusted backups.'))
+    parser.add_argument('backup', nargs='?', type=Path, default=Path('backup.bak'),
+                        help='Backup file (default: backup.bak).')
+    args = parser.parse_args()
+    print('Offline restore: the workspace and all services must be stopped.', flush=True)
+    try:
+        count = restore_backup(ROOT, args.backup)
+    except KeyboardInterrupt:
+        print('\nRestore interrupted; completed replacements were rolled back.', file=sys.stderr)
+        return 130
+    except (OSError, ValueError, sqlite3.Error, zipfile.BadZipFile, RuntimeError) as exc:
+        print(f'Restore failed: {exc}', file=sys.stderr)
+        return 1
+    print(f'Restored {count} data locations from {args.backup}.')
+    return 0
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
