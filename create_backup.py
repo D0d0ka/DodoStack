@@ -20,6 +20,7 @@ from sqlalchemy.engine import make_url
 from sqlalchemy.exc import ArgumentError
 
 from dodo.services import discover_services
+from dodo.cleanup import Progress
 
 ROOT = Path(__file__).resolve().parent
 INDEX = '__dodostack_backup__.json'
@@ -33,6 +34,56 @@ TLS_PATHS = [
     {'path': '__tls__/certificate.pem', 'kind': 'file', 'env': 'DODO_TLS_CERT_FILE'},
     {'path': '__tls__/private-key.pem', 'kind': 'file', 'env': 'DODO_TLS_KEY_FILE'},
 ]
+
+
+class FileProgress(Progress):
+    """One bar for file counts, with byte progress for the active file."""
+
+    def __init__(self, label, total):
+        super().__init__(label, total, heartbeat=False)
+        self.phase = label
+        self.file_size = None
+        self.file_bytes = 0
+
+    def render(self, status=None, force=False):
+        self.label = self.phase
+        if self.file_size is not None:
+            fraction = min(self.file_bytes / self.file_size, 1) if self.file_size else 1
+            self.label += (f' | file {self.done + 1}/{self.total}: '
+                           f'{self.file_bytes / 1048576:.1f}/{self.file_size / 1048576:.1f} MiB '
+                           f'({fraction:.0%})')
+        super().render(status, force)
+
+    def begin_file(self, size):
+        self.file_size, self.file_bytes = size, 0
+        self.render()
+
+    def advance_bytes(self, amount):
+        self.file_bytes += amount
+        self.render()
+
+    def finish_file(self):
+        self.file_size = None
+        self.advance()
+        self.render()
+
+
+def copy_stream(source, sink, progress):
+    while chunk := source.read(1024 * 1024):
+        sink.write(chunk)
+        if progress is not None:
+            progress.advance_bytes(len(chunk))
+
+
+def write_file(archive, path, name, progress):
+    info = zipfile.ZipInfo.from_file(path, name)
+    info.compress_type = archive.compression
+    # ZipInfo's per-member compression setting (also used by ZipFile.write).
+    info._compresslevel = archive.compresslevel
+    progress.begin_file(info.file_size)
+    with path.open('rb') as source, archive.open(info, 'w', force_zip64=True) as sink:
+        copy_stream(source, sink, progress)
+    progress.finish_file()
 
 
 def absolute_path(path):
@@ -164,21 +215,27 @@ def members(path, name):
         raise ValueError(f'Backup path is not a regular file or directory: {path}')
 
 
-def add_file(archive, path, name, kind, temporary):
+def add_file(archive, path, name, kind, temporary, progress):
     if not is_sqlite(path):
         if kind == 'sqlite':
             raise ValueError(f'Not a SQLite database: {name}')
-        archive.write(path, name)
+        write_file(archive, path, name, progress)
         return
     snapshot = temporary / 'snapshot.sqlite3'
     # SQLite's backup API includes committed WAL data without copying sidecars.
     with closing(sqlite3.connect(path.as_uri() + '?mode=ro', uri=True)) as source:
         with closing(sqlite3.connect(snapshot)) as target:
-            source.backup(target)
-            if target.execute('PRAGMA quick_check').fetchone() != ('ok',):
-                raise ValueError(f'SQLite integrity check failed: {name}')
+            with Progress('SQLite snapshot', heartbeat=False) as database_progress:
+                def copied(status, remaining, total):
+                    database_progress.total = total if total > 0 else None
+                    database_progress.done = max(0, total - remaining)
+                    database_progress.render()
+                source.backup(target, pages=256, progress=copied)
+            with Progress('Checking SQLite snapshot'):
+                if target.execute('PRAGMA quick_check').fetchone() != ('ok',):
+                    raise ValueError(f'SQLite integrity check failed: {name}')
     snapshot.chmod(stat.S_IMODE(path.stat().st_mode) & 0o777)
-    archive.write(snapshot, name)
+    write_file(archive, snapshot, name, progress)
     snapshot.unlink()
 
 
@@ -196,31 +253,38 @@ def create_backup(root, output, ziplevel=9, config=None):
     output.parent.mkdir(parents=True, exist_ok=True)
     index = {'format': FORMAT, 'version': 2,
              'created_at': datetime.now(timezone.utc).isoformat(), 'roots': [], 'services': {}}
+    selected = []
+    with Progress('Scanning backup files') as scanning:
+        for name, spec in specs.items():
+            path = targets[name]
+            present = path is not None and path.exists()
+            entry = {'kind': spec['kind'], 'present': present}
+            if 'service' in spec:
+                index['services'].setdefault(spec['service'], {})[spec['relative']] = entry
+            else:
+                index['roots'].append(dict(entry, path=name))
+            if not present:
+                continue
+            if (spec['kind'] == 'directory') != path.is_dir():
+                raise ValueError(f'Wrong backup path type: {name}')
+            for source, member, directory in members(path, name):
+                selected.append((source, member, directory, spec['kind']))
+                if not directory:
+                    scanning.advance()
+                    scanning.label = f'Scanning backup files: {scanning.done} found'
+    count = sum(not directory for _, _, directory, _ in selected)
     # Same-filesystem replacement leaves an existing backup intact on failure.
     with tempfile.TemporaryDirectory(prefix='.dodo-backup-', dir=output.parent) as temp:
         temporary = Path(temp)
         candidate = temporary / 'backup.zip'
         with zipfile.ZipFile(candidate, 'w', compression=zipfile.ZIP_DEFLATED,
                              compresslevel=ziplevel, allowZip64=True) as archive:
-            count = 0
-            for name, spec in specs.items():
-                path = targets[name]
-                present = path is not None and path.exists()
-                entry = {'kind': spec['kind'], 'present': present}
-                if 'service' in spec:
-                    index['services'].setdefault(spec['service'], {})[spec['relative']] = entry
-                else:
-                    index['roots'].append(dict(entry, path=name))
-                if not present:
-                    continue
-                if (spec['kind'] == 'directory') != path.is_dir():
-                    raise ValueError(f'Wrong backup path type: {name}')
-                for source, member, directory in members(path, name):
+            with FileProgress('Packing files', count) as progress:
+                for source, member, directory, kind in selected:
                     if directory:
                         archive.write(source, member)
                     else:
-                        add_file(archive, source, member, spec['kind'], temporary)
-                        count += 1
+                        add_file(archive, source, member, kind, temporary, progress)
             archive.writestr(INDEX, json.dumps(index, ensure_ascii=False, indent=2))
         candidate.chmod(0o600)
         os.replace(candidate, output)

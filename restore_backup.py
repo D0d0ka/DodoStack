@@ -13,7 +13,8 @@ import zipfile
 import zlib
 
 from create_backup import (ROOT, INDEX, FORMAT, configuration, specifications,
-                           resolved_paths, reject_symlinks, is_sqlite, is_sidecar, absolute_path, destination)
+                           resolved_paths, reject_symlinks, is_sqlite, is_sidecar, absolute_path, destination,
+                           Progress, FileProgress, copy_stream)
 
 
 def validate_archive(archive, specs):
@@ -98,7 +99,7 @@ def validate_archive(archive, specs):
     return grouped, specs
 
 
-def stage_root(archive, name, entries, spec, target):
+def stage_root(archive, name, entries, spec, target, progress=None):
     reject_symlinks(target)
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = Path(tempfile.mkdtemp(prefix='.dodo-restore-', dir=target.parent))
@@ -118,9 +119,13 @@ def stage_root(archive, name, entries, spec, target):
                 directories.append((output, mode))
             else:
                 output.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                if progress is not None:
+                    progress.begin_file(member.file_size)
                 with archive.open(member) as source, output.open('xb') as sink:
                     # Streaming reads check each member's CRC before any replacement.
-                    shutil.copyfileobj(source, sink, length=1024 * 1024)
+                    copy_stream(source, sink, progress)
+                if progress is not None:
+                    progress.finish_file()
                 output.chmod(mode or 0o600)
                 files.append(output)
         if any(is_sidecar(path) for path in files):
@@ -129,7 +134,8 @@ def stage_root(archive, name, entries, spec, target):
             if spec['kind'] == 'sqlite' or is_sqlite(output):
                 if not is_sqlite(output):
                     raise ValueError(f'Backup database is not SQLite: {name}')
-                with closing(sqlite3.connect(output.as_uri() + '?mode=ro', uri=True)) as db:
+                with Progress('Checking restored database'), closing(
+                        sqlite3.connect(output.as_uri() + '?mode=ro', uri=True)) as db:
                     if db.execute('PRAGMA quick_check').fetchone() != ('ok',):
                         raise ValueError(f'Backup database failed its integrity check: {name}')
         # Keep directories writable until extraction is finished.
@@ -152,17 +158,20 @@ def restore_backup(root, source, config=None):
     retain_recovery = False
     try:
         with zipfile.ZipFile(source, 'r') as archive:
-            grouped, specs = validate_archive(archive, specs)
+            with Progress('Validating backup index'):
+                grouped, specs = validate_archive(archive, specs)
             targets = resolved_paths(root, specs, config)
-            for name in grouped:
-                target = targets[name]
-                if target is None:
-                    raise ValueError(f'Configure {specs[name]["env"]} before restoring its file')
-                if source == target or source.is_relative_to(target):
-                    raise ValueError('The backup archive must be outside all restored paths')
-                if target.exists() and (specs[name]['kind'] == 'directory') != target.is_dir():
-                    raise ValueError(f'Restore destination has the wrong type: {name}')
-                stages[name] = stage_root(archive, name, grouped[name], specs[name], target)
+            file_count = sum(not entry.is_dir() for entries in grouped.values() for entry in entries)
+            with FileProgress('Extracting files', file_count) as progress:
+                for name in grouped:
+                    target = targets[name]
+                    if target is None:
+                        raise ValueError(f'Configure {specs[name]["env"]} before restoring its file')
+                    if source == target or source.is_relative_to(target):
+                        raise ValueError('The backup archive must be outside all restored paths')
+                    if target.exists() and (specs[name]['kind'] == 'directory') != target.is_dir():
+                        raise ValueError(f'Restore destination has the wrong type: {name}')
+                    stages[name] = stage_root(archive, name, grouped[name], specs[name], target, progress)
         if check_configuration:
             # Restoring .env must not silently redirect the app away from restored data.
             env_names = ['.env'] + [name for name, spec in specs.items()
@@ -176,31 +185,37 @@ def restore_backup(root, source, config=None):
                     raise ValueError(f'Archived settings change the destination of {name}; '
                                      f'set {specs[name].get("env", "its configuration")} explicitly before restoring')
         try:
-            for name, (temporary, payload) in stages.items():
-                target = targets[name]
-                reject_symlinks(target)
-                previous = temporary / 'previous'
-                if target.exists():
-                    os.replace(target, previous)
-                    changes.append((previous, target))
-                # Old WAL/journal files must never be replayed onto a restored DB.
-                if payload.is_file() and is_sqlite(payload):
-                    for suffix in ('-wal', '-shm', '-journal'):
-                        sidecar = target.with_name(target.name + suffix)
-                        reject_symlinks(sidecar)
-                        if sidecar.exists():
-                            if not sidecar.is_file():
-                                raise ValueError(f'Invalid SQLite sidecar: {sidecar}')
-                            saved = temporary / ('previous' + suffix)
-                            os.replace(sidecar, saved)
-                            changes.append((saved, sidecar))
-                os.replace(payload, target)
-                changes.append((target, payload))
+            with Progress('Installing data roots', len(stages), heartbeat=False) as installing:
+                for name, (temporary, payload) in stages.items():
+                    target = targets[name]
+                    reject_symlinks(target)
+                    previous = temporary / 'previous'
+                    if target.exists():
+                        os.replace(target, previous)
+                        changes.append((previous, target))
+                    # Old WAL/journal files must never be replayed onto a restored DB.
+                    if payload.is_file() and is_sqlite(payload):
+                        for suffix in ('-wal', '-shm', '-journal'):
+                            sidecar = target.with_name(target.name + suffix)
+                            reject_symlinks(sidecar)
+                            if sidecar.exists():
+                                if not sidecar.is_file():
+                                    raise ValueError(f'Invalid SQLite sidecar: {sidecar}')
+                                saved = temporary / ('previous' + suffix)
+                                os.replace(sidecar, saved)
+                                changes.append((saved, sidecar))
+                    os.replace(payload, target)
+                    changes.append((target, payload))
+                    installing.advance()
+                    installing.render()
         except BaseException:
             # Reverse every completed rename, including removals of stale sidecars.
             try:
-                for current, original in reversed(changes):
-                    os.replace(current, original)
+                with Progress('Rolling back data roots', len(changes), heartbeat=False) as rollback:
+                    for current, original in reversed(changes):
+                        os.replace(current, original)
+                        rollback.advance()
+                        rollback.render()
             except OSError as exc:
                 retain_recovery = True
                 locations = ', '.join(str(item[0]) for item in stages.values())

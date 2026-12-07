@@ -183,6 +183,13 @@ Run these commands from the repository root using `.venv`:
 .venv/bin/python restore_backup.py /path/to/dodostack.bak
 ```
 
+Both commands show progress on stderr. Packing and extraction display file
+counts and the active file's transferred MiB and percentage. Scanning and
+database checks show activity and elapsed time; SQLite snapshot copies show
+page progress when SQLite reports a total. Restore also shows data-root
+installation and rollback progress. Terminals update the current line;
+redirected output receives periodic progress lines.
+
 The `.bak` file is a ZIP archive containing the data declared in each service's
 `service.json`: databases, uploaded media and attachments, local configuration,
 and signing keys. Shared `instance/`, the root `.env`, and configured TLS

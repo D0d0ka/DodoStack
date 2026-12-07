@@ -1,5 +1,7 @@
 # DodoStack
 
+- Backup/restore CLI progress reuses `dodo.cleanup.Progress` and `create_backup.FileProgress`. Count completed files and stream ZIP transfers in 1 MiB chunks to show the active file's MiB/percentage without buffering media. Report SQLite snapshot pages through the backup callback; use activity/elapsed indicators for scanning and integrity checks. Restore displays installation/rollback counts. Progress goes to stderr, updates in place on a terminal and emits periodic lines when redirected; preserve ZIP levels, modes, validation and rollback behavior when changing progress.
+
 - English usage terms live in `.md/termsandcontitions.md`. They describe best-effort privacy without an absolute security guarantee and limit liability only as permitted by law, preserving mandatory rights and access to courts or supervisory authorities.
 - DodoMail administration includes `/admin/dodomail/announcements` for DodoMail admins to broadcast plain-text mail to every shared account (including pending accounts) in one transaction. These messages use `mail_messages` with the reserved sender `dodoanouncements@dmail`; the address cannot be selected at signup.
 - Run the workspace and its services with `.venv/bin/python server.py` from the repository root. Install dependencies with `python -m pip install -r requirements.txt`.
