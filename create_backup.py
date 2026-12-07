@@ -49,8 +49,10 @@ def configuration(root, env_files=None):
     """Use exactly the same environment precedence as workspace/TV startup."""
     original = dict(os.environ)
     try:
-        for path in (env_files if env_files is not None else
-                     [root / '.env', root / 'subsites' / 'DodoTV' / '.env']):
+        if env_files is None:
+            tv = discover_services(root / 'subsites').get('dodotv')
+            env_files = [root / '.env'] + ([tv.directory / '.env'] if tv else [])
+        for path in env_files:
             load_dotenv(path)
         return dict(os.environ)
     finally:
@@ -64,9 +66,13 @@ def specifications(root):
         if service.backup is None:
             raise ValueError(f'{service.id}: service.json has no backup description')
         for item in service.backup['paths']:
-            previous = specs.setdefault(item['path'], dict(item))
-            if previous != item:
-                raise ValueError(f'Conflicting backup definitions: {item["path"]}')
+            relative = item['path'].removeprefix('/')
+            name = f'services/{service.id}/{relative}'
+            spec = dict(item, path=name, service=service.id, relative='/' + relative,
+                        target_path=(service.directory.relative_to(root) / relative).as_posix())
+            previous = specs.setdefault(name, spec)
+            if previous != spec:
+                raise ValueError(f'Conflicting backup definitions: {name}')
     names = sorted(specs)
     for index, name in enumerate(names):
         if any(other.startswith(name + '/') for other in names[index + 1:]):
@@ -75,11 +81,12 @@ def specifications(root):
 
 
 def destination(root, spec, config):
+    local_path = root / spec.get('target_path', spec['path'])
     value = config.get(spec.get('env', ''), '')
     if spec['path'].startswith('__tls__/') and not value:
         return None
     if not value:
-        return root / spec['path']
+        return local_path
     if spec['kind'] == 'sqlite':
         try:
             url = make_url(value)
@@ -89,7 +96,7 @@ def destination(root, spec, config):
                 or url.database == ':memory:' or url.query):
             raise ValueError(f'{spec["env"]} must use a file-based SQLite database without URI options')
         # Relative SQLAlchemy SQLite names are relative to the service instance.
-        return absolute_path(root / Path(spec['path']).parent / url.database)
+        return absolute_path(local_path.parent / url.database)
     # UPLOAD_FOLDER and TLS paths are relative to the command's working directory.
     return absolute_path(value)
 
@@ -187,8 +194,8 @@ def create_backup(root, output, ziplevel=9, config=None):
         if path is not None and (output == path or output.is_relative_to(path)):
             raise ValueError('The output archive must be outside all backed-up paths')
     output.parent.mkdir(parents=True, exist_ok=True)
-    index = {'format': FORMAT, 'version': 1,
-             'created_at': datetime.now(timezone.utc).isoformat(), 'roots': []}
+    index = {'format': FORMAT, 'version': 2,
+             'created_at': datetime.now(timezone.utc).isoformat(), 'roots': [], 'services': {}}
     # Same-filesystem replacement leaves an existing backup intact on failure.
     with tempfile.TemporaryDirectory(prefix='.dodo-backup-', dir=output.parent) as temp:
         temporary = Path(temp)
@@ -199,7 +206,11 @@ def create_backup(root, output, ziplevel=9, config=None):
             for name, spec in specs.items():
                 path = targets[name]
                 present = path is not None and path.exists()
-                index['roots'].append({'path': name, 'kind': spec['kind'], 'present': present})
+                entry = {'kind': spec['kind'], 'present': present}
+                if 'service' in spec:
+                    index['services'].setdefault(spec['service'], {})[spec['relative']] = entry
+                else:
+                    index['roots'].append(dict(entry, path=name))
                 if not present:
                     continue
                 if (spec['kind'] == 'directory') != path.is_dir():

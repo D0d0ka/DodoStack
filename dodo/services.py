@@ -48,7 +48,6 @@ def discover_services(root: Path) -> dict[str, Service]:
             continue
         def fail(message):
             raise ServiceConfigError(f'{manifest}: {message}')
-
         try:
             data = json.loads(manifest.read_text(encoding='utf-8'))
         except (OSError, ValueError):
@@ -102,10 +101,12 @@ def discover_services(root: Path) -> dict[str, Service]:
                         or item['kind'] not in {'file', 'directory', 'sqlite'}):
                     fail('backup paths require path and kind (file, directory or sqlite), with optional env')
                 path = item['path']
-                if (not isinstance(path, str) or not path or '\\' in path
-                        or path.startswith('/') or any(p in {'', '.', '..'} for p in path.split('/'))
-                        or ':' in path or '\x00' in path):
-                    fail('backup paths must be normalized paths relative to the workspace root')
+                # A single leading slash denotes the service root, not the OS root.
+                relative = path.removeprefix('/') if isinstance(path, str) else ''
+                if (not relative or '\\' in relative
+                        or any(p in {'', '.', '..'} for p in relative.split('/'))
+                        or ':' in relative or '\x00' in relative):
+                    fail('backup paths must be normalized paths relative to the service directory; a single leading / is allowed')
                 if 'env' in item and (not isinstance(item['env'], str)
                                       or not re.fullmatch(r'[A-Z][A-Z0-9_]*', item['env'])):
                     fail('backup env must be an uppercase environment variable name')

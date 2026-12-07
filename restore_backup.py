@@ -13,7 +13,7 @@ import zipfile
 import zlib
 
 from create_backup import (ROOT, INDEX, FORMAT, configuration, specifications,
-                           resolved_paths, reject_symlinks, is_sqlite, is_sidecar, absolute_path)
+                           resolved_paths, reject_symlinks, is_sqlite, is_sidecar, absolute_path, destination)
 
 
 def validate_archive(archive, specs):
@@ -42,11 +42,33 @@ def validate_archive(archive, specs):
     except (ValueError, UnicodeError):
         raise ValueError('Invalid backup index') from None
     if (not isinstance(metadata, dict) or metadata.get('format') != FORMAT
-            or type(metadata.get('version')) is not int or metadata['version'] != 1
+            or type(metadata.get('version')) is not int or metadata['version'] not in {1, 2}
             or not isinstance(metadata.get('roots'), list)):
         raise ValueError('Unsupported backup format')
+    entries = list(metadata['roots'])
+    if metadata['version'] == 1:
+        # Legacy ZIPs used workspace-relative member names.
+        specs = {spec.get('target_path', name): spec for name, spec in specs.items()}
+    else:
+        services = metadata.get('services')
+        if not isinstance(services, dict):
+            raise ValueError('Invalid backup services')
+        known_services = {spec['service'] for spec in specs.values() if 'service' in spec}
+        if any(not isinstance(entry, dict) or not isinstance(entry.get('path'), str)
+               or entry['path'] not in specs
+               or 'service' in specs[entry['path']] for entry in entries):
+            raise ValueError('Service data must be grouped by service ID')
+        for service_id, paths in services.items():
+            if service_id not in known_services or not isinstance(paths, dict):
+                raise ValueError(f'Unknown or invalid backup service: {service_id}')
+            for relative, settings in paths.items():
+                name = f'services/{service_id}/{relative.removeprefix("/")}'
+                if (name not in specs or specs[name].get('relative') != relative
+                        or not isinstance(settings, dict) or set(settings) != {'kind', 'present'}):
+                    raise ValueError(f'Invalid backup path for service {service_id}')
+                entries.append(dict(settings, path=name))
     roots = {}
-    for entry in metadata['roots']:
+    for entry in entries:
         if (not isinstance(entry, dict) or set(entry) != {'path', 'kind', 'present'}
                 or not isinstance(entry['path'], str) or entry['path'] in roots
                 or type(entry['present']) is not bool):
@@ -73,7 +95,7 @@ def validate_archive(archive, specs):
     for name, entries in grouped.items():
         if not entries:
             raise ValueError(f'Backup is missing its declared data: {name}')
-    return grouped
+    return grouped, specs
 
 
 def stage_root(archive, name, entries, spec, target):
@@ -125,13 +147,13 @@ def restore_backup(root, source, config=None):
     specs = specifications(root)
     check_configuration = config is None
     config = configuration(root) if config is None else config
-    targets = resolved_paths(root, specs, config)
     stages = {}
     changes = []
     retain_recovery = False
     try:
         with zipfile.ZipFile(source, 'r') as archive:
-            grouped = validate_archive(archive, specs)
+            grouped, specs = validate_archive(archive, specs)
+            targets = resolved_paths(root, specs, config)
             for name in grouped:
                 target = targets[name]
                 if target is None:
@@ -143,8 +165,10 @@ def restore_backup(root, source, config=None):
                 stages[name] = stage_root(archive, name, grouped[name], specs[name], target)
         if check_configuration:
             # Restoring .env must not silently redirect the app away from restored data.
-            env_names = ['.env', 'subsites/DodoTV/.env']
-            files = [stages[name][1] if name in stages else root / name for name in env_names]
+            env_names = ['.env'] + [name for name, spec in specs.items()
+                                   if spec.get('service') == 'dodotv' and spec['relative'] == '/.env']
+            files = [stages[name][1] if name in stages else destination(root, specs[name], {})
+                     for name in env_names]
             archived_config = configuration(root, files)
             restored_targets = resolved_paths(root, specs, archived_config)
             for name in grouped:

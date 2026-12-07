@@ -192,6 +192,27 @@ staging files and honor `DATABASE_URL` and `UPLOAD_FOLDER`. Source code and the
 Python environment are not included; prepare the checkout and install its
 dependencies before restoring onto another installation.
 
+The ZIP's `__dodostack_backup__.json` index uses format version 2. Shared
+workspace paths stay in `roots`; service data is grouped under `services` by
+the manifest's stable `id`, with paths relative to that service. For example,
+the service portion of the index contains entries like:
+
+```json
+"services": {
+  "dodocalender": {
+    "/.env": {"kind": "file", "present": true},
+    "/instance": {"kind": "directory", "present": true}
+  }
+}
+```
+
+Service ZIP members use `services/<id>/...`, independently of the installation's
+directory layout. Restore maps each ID to the currently discovered service
+directory and checks its declared backup paths. Renaming a service package
+directory therefore does not change where its archived data belongs, provided
+its manifest ID stays the same. Legacy version 1 archives are also accepted
+when their workspace-relative paths match the current installation.
+
 SQLite databases are saved as standalone snapshots, including committed WAL
 data, without copying SQLite sidecars. Keep the output archive outside all
 backed-up data directories. A failed backup leaves the previous output archive
@@ -214,17 +235,21 @@ when starting the workspace.
 
 Every discovered service must declare a `backup` object for the backup commands
 to run. Its `description` explains what is retained; `paths` lists files or
-directories relative to the **workspace root**, with `kind` set to `file`,
+directories relative to the **service directory**, with `kind` set to `file`,
 `directory`, or `sqlite`. An optional `env` names a path override; for `sqlite`,
-the override is a file-based SQLite URL. For example:
+the override is a file-based SQLite URL. A single leading `/` denotes the service
+root: `/.env` in `subsites/doodle/service.json` means `subsites/doodle/.env`,
+not the operating system's `/.env`. Paths without the leading slash are also
+service-relative; `..` and empty path segments are rejected. Shared workspace
+data is included centrally and does not need a service-local path. For example:
 
 ```json
 "backup": {
   "description": "User records, local configuration and uploaded files.",
   "paths": [
-    {"path": "subsites/example/instance", "kind": "directory"},
-    {"path": "subsites/example/uploads", "kind": "directory"},
-    {"path": "subsites/example/.env", "kind": "file"}
+    {"path": "/instance", "kind": "directory"},
+    {"path": "/uploads", "kind": "directory"},
+    {"path": "/.env", "kind": "file"}
   ]
 }
 ```
@@ -278,8 +303,8 @@ For `subsites/example/app.py`, use a manifest such as:
   "backup": {
     "description": "User records and local configuration.",
     "paths": [
-      {"path": "subsites/example/instance", "kind": "directory"},
-      {"path": "subsites/example/.env", "kind": "file"}
+      {"path": "/instance", "kind": "directory"},
+      {"path": "/.env", "kind": "file"}
     ]
   }
 }

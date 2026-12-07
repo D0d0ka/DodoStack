@@ -15,11 +15,11 @@
     "description": "Tasks, projects, sections, labels, recurrence settings and local configuration.",
     "paths": [
       {
-        "path": "subsites/todo/instance",
+        "path": "/instance",
         "kind": "directory"
       },
       {
-        "path": "subsites/todo/.env",
+        "path": "/.env",
         "kind": "file"
       }
     ]

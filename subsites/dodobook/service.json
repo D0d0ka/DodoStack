@@ -14,15 +14,15 @@
     "description": "Profiles, posts, chats, relationships, local configuration and every uploaded avatar and attachment.",
     "paths": [
       {
-        "path": "subsites/dodobook/instance",
+        "path": "/instance",
         "kind": "directory"
       },
       {
-        "path": "subsites/dodobook/static/uploads",
+        "path": "/static/uploads",
         "kind": "directory"
       },
       {
-        "path": "subsites/dodobook/.env",
+        "path": "/.env",
         "kind": "file"
       }
     ]

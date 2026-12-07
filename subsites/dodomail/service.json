@@ -15,12 +15,8 @@
     "description": "All mail, Support messages and announcements live in the shared account database; include workspace accounts, keys and local configuration.",
     "paths": [
       {
-        "path": "subsites/dodomail/.env",
+        "path": "/.env",
         "kind": "file"
-      },
-      {
-        "path": "instance",
-        "kind": "directory"
       }
     ]
   }

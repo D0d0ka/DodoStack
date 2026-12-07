@@ -16,11 +16,11 @@
     "description": "Events, invitations, calendar settings and local configuration. Shared invitation mail is included with workspace accounts.",
     "paths": [
       {
-        "path": "subsites/dodocalender/instance",
+        "path": "/instance",
         "kind": "directory"
       },
       {
-        "path": "subsites/dodocalender/.env",
+        "path": "/.env",
         "kind": "file"
       }
     ]

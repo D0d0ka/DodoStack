@@ -14,11 +14,11 @@
     "description": "Encrypted vaults, revisions and local configuration; vault passwords and decrypted entries are never stored.",
     "paths": [
       {
-        "path": "subsites/dodokey/instance",
+        "path": "/instance",
         "kind": "directory"
       },
       {
-        "path": "subsites/dodokey/.env",
+        "path": "/.env",
         "kind": "file"
       }
     ]

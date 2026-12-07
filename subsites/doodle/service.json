@@ -15,11 +15,11 @@
     "description": "Indexed pages and media, hidden domains, crawler state, settings and local configuration.",
     "paths": [
       {
-        "path": "subsites/doodle/doodle.db",
+        "path": "/doodle.db",
         "kind": "sqlite"
       },
       {
-        "path": "subsites/doodle/.env",
+        "path": "/.env",
         "kind": "file"
       }
     ]

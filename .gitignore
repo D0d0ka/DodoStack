@@ -1,19 +1,18 @@
+# Python virtual environment and cache
 .venv/
 __pycache__/
 
-instance/
-
+# sensitive files
 .db*
 .key*
 .env
 *.pem
+instance/
 
+# macOS system files
 .DS_Store
 
-#tests/
-#checks/
-
-version.txt
-
-.bak*
+# backup stuff
 *.bak
+extracted_backup/
+extracted_backup.zip
