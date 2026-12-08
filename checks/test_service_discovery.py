@@ -45,7 +45,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(builtins['dodotv'].commands['seed-tv-demo']['handler'], 'app.demo:seed_demo_command')
 
     def test_invalid_manifests_report_the_file(self):
-        mutations = [dict(id='Invalid'), dict(id='stack'), dict(id='accounts'), dict(id='updates'), dict(id='servicestore'),
+        mutations = [dict(id='Invalid'), dict(id='stack'), dict(id='accounts'), dict(id='updates'), dict(id='servicestore'), dict(id='environment'),
                      dict(name=''), dict(entrypoint='../../outside:app'),
                      dict(entrypoint='missing:app'), dict(logo='../logo.png'),
                      dict(search_aliases='search'), dict(search_aliases=[False]),

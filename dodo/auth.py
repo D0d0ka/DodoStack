@@ -497,6 +497,7 @@ class Identity:
         if user and user.get("approved") and user.get("is_owner"):
             tabs["updates"] = ("Updates", "/admin/updates")
             tabs["servicestore"] = ("Service Store", "/admin/servicestore")
+            tabs['environment'] = ('Environment', '/admin/environment')
         return tabs
 
     def form_token(self, request):

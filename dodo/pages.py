@@ -514,6 +514,42 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
     return html.replace('</head>', '<link rel="stylesheet" href="/static/servicestore.css"></head>')
 
 
+def admin_environment(editor, tabs, token, *, username, message='', can_save=False):
+    options = ''.join(f'<option value="{safe(key)}"{" selected" if key == editor["target"] else ""}>{safe(name)}</option>'
+                      for key, name in editor['targets'])
+    example = (f'<details><summary>Example configuration</summary><pre>{safe(editor["example"])}</pre></details>'
+               if editor['example'] else '')
+    disabled = '' if can_save else ' disabled'
+    unavailable = '' if can_save else '<p>Start DodoStack with .venv/bin/python server.py to enable saving and automatic restart.</p>'
+    notice = f'<p role="alert">{safe(message)}</p>' if message else ''
+    html = document('Environment settings', f'''
+{header(account_menu(username, token))}{admin_navigation(tabs, 'environment')}
+<main class="terms-page environment-page"><h1>Environment settings</h1>
+<p>Manage DodoStack and installed services, including disabled services. Only owners can view or change these files.</p>
+{notice}<form method="get" action="/admin/environment">
+  <label for="environment-target">Configuration</label>
+  <select id="environment-target" name="target">{options}</select>
+  <button class="button" type="submit">Open configuration</button>
+</form><h2>{safe(editor['name'])} · .env</h2>
+<p>{'Editing the existing file.' if editor['exists'] else 'No .env file exists yet. Saving creates it.'}
+Values may contain passwords and keys. Keep them private.</p>
+<p>Changed files are saved before an automatic DodoStack restart. All services briefly show the maintenance page.
+Unchanged files do not trigger a restart. Launch and workspace variables take priority over service files.
+Services share an environment; the first loaded value wins when service variable names overlap.</p>
+<p>If you change the address, port or HTTPS settings, reopen DodoStack at its new address after saving.
+Changing data paths selects a different store; existing files are not moved.</p>
+{example}{unavailable}<form method="post" action="/admin/environment/save" autocomplete="off">
+  <input type="hidden" name="csrf" value="{safe(token)}">
+  <input type="hidden" name="target" value="{safe(editor['target'])}">
+  <input type="hidden" name="revision" value="{safe(editor['revision'])}">
+  <label for="environment-content">.env contents (KEY=value)</label>
+  <textarea id="environment-content" name="content" rows="22" spellcheck="false" autocomplete="off" autocapitalize="off">\n{safe(editor['content'])}</textarea>
+  <button class="button primary" type="submit"{disabled}>Save and restart</button>
+  <a class="button" href="/admin/environment?{safe(urlencode({'target': editor['target']}))}">Reload saved file</a>
+</form></main>''')
+    return html.replace('</head>', '<link rel="stylesheet" href="/static/environment.css"></head>')
+
+
 def admin_updates(state, tabs, token, *, username, message=""):
     disabled = ' disabled' if state["busy"] else ''
     install_disabled = (' disabled' if state["busy"] or not state["available"] or state["blocked"]

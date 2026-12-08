@@ -1,0 +1,12 @@
+.environment-page { width: min(1000px, calc(100% - 32px)); }
+.environment-page h1 { font-size: clamp(2rem, 5vw, 3rem); }
+.environment-page h2 { font-size: 1.3rem; margin-top: 28px; }
+.environment-page p { margin: 14px 0; overflow-wrap: anywhere; }
+.environment-page details { margin: 20px 0; }
+.environment-page label { display: block; font-weight: 600; margin-bottom: 8px; }
+.environment-page select { max-width: 100%; padding: 10px; margin: 0 8px 8px 0; font: inherit; }
+.environment-page textarea { display: block; width: 100%; box-sizing: border-box; resize: vertical;
+  margin-bottom: 16px; border: 1px solid var(--line); border-radius: 8px;
+  font: 14px/1.6 ui-monospace, SFMono-Regular, Menlo, monospace; tab-size: 4; }
+.environment-page pre { overflow-x: auto; padding: 16px; background: var(--paper); }
+.environment-page [role="alert"] { padding: 12px; border: 1px solid var(--line); border-radius: 8px; }

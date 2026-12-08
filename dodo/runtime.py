@@ -4,7 +4,9 @@ This module deliberately uses no service/framework imports: it must still work
 while dependencies are being installed or the new application is starting.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import errno
 import json
+from io import StringIO
 import logging
 import os
 import select
@@ -18,6 +20,53 @@ import time
 
 RESTART_EXIT = 75
 log = logging.getLogger("dodo.runtime")
+
+
+def workspace_environment(root, *, inherited=None, content=None):
+    """Resolve .env afresh, preserving the launch environment's precedence."""
+    from dotenv.parser import parse_stream
+    from dotenv.variables import parse_variables
+    inherited = dict(os.environ if inherited is None else inherited)
+    if content is None:
+        try:
+            content = (root / '.env').read_text(encoding='utf-8')
+        except FileNotFoundError:
+            content = ''
+    values = {}
+    for binding in parse_stream(StringIO(content)):
+        if binding.key is not None and binding.value is not None and not binding.error:
+            context = {**values, **inherited}
+            values[binding.key] = ''.join(atom.resolve(context) for atom in parse_variables(binding.value))
+    return {**values, **inherited}
+
+
+def listener_settings(root, env):
+    address = (env.get('DODO_HOST', '127.0.0.1'), int(env.get('DODO_PORT', '8000')))
+    if not address[0].strip() or not 1 <= address[1] <= 65535:
+        raise ValueError('Invalid listener address')
+    tls = None
+    if env.get('DODO_HTTPS', 'false').strip().lower() in {'true', '1', 'yes', 'on'}:
+        certificate = env.get('DODO_TLS_CERT_FILE', '').strip()
+        key = env.get('DODO_TLS_KEY_FILE', '').strip()
+        if not certificate or not key:
+            raise ValueError('Direct HTTPS requires a certificate and private key')
+        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        tls.minimum_version = ssl.TLSVersion.TLSv1_2
+        tls.set_alpn_protocols(['http/1.1'])
+        tls.load_cert_chain(root / certificate, root / key, password='')
+    return address, tls
+
+
+def open_listener(address):
+    listener = socket.socket()
+    try:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(address)
+        listener.listen(64)
+        return listener
+    except BaseException:
+        listener.close()
+        raise
 
 
 def maintenance_content(api=False):
@@ -118,25 +167,13 @@ class MaintenanceServer(ThreadingHTTPServer):
 
 def supervise(root):
     """The stable parent owns the port across updates and service installations."""
-    from dotenv import load_dotenv
     from .diagnostics import configure_logging
-    load_dotenv(root / ".env")
-    configure_logging(os.environ.get("DODO_DEBUG", "false").lower() in {"true", "1", "yes", "on"})
-    address = (os.environ.get("DODO_HOST", "127.0.0.1"), int(os.environ.get("DODO_PORT", "8000")))
-    tls = None
-    if os.environ.get("DODO_HTTPS", "false").lower() in {"true", "1", "yes", "on"}:
-        certificate = os.environ.get("DODO_TLS_CERT_FILE", "").strip()
-        key = os.environ.get("DODO_TLS_KEY_FILE", "").strip()
-        if not certificate or not key:
-            raise SystemExit("DODO_HTTPS=true requires DODO_TLS_CERT_FILE and DODO_TLS_KEY_FILE.")
-        tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        tls.minimum_version = ssl.TLSVersion.TLSv1_2
-        tls.set_alpn_protocols(["http/1.1"])
-        tls.load_cert_chain(root / certificate, root / key, password="")
-    listener = socket.socket()
-    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    listener.bind(address)
-    listener.listen(64)
+    # Do not load .env into this long-lived parent's environment: deleted or
+    # changed values must not be inherited by the next worker as shell overrides.
+    effective = workspace_environment(root)
+    configure_logging(effective.get("DODO_DEBUG", "false").lower() in {"true", "1", "yes", "on"})
+    address, tls = listener_settings(root, effective)
+    listener = open_listener(address)
     worker = None
     maintenance = None
     restarting = False
@@ -150,6 +187,51 @@ def supervise(root):
             maintenance.tls = tls
             thread = Thread(target=maintenance.serve_forever, daemon=True)
             thread.start()
+            if restarting:
+                try:
+                    new_address, new_tls = listener_settings(root, workspace_environment(root))
+                    if new_address != address:
+                        try:
+                            replacement = open_listener(new_address)
+                        except OSError as error:
+                            if error.errno != errno.EADDRINUSE or new_address[1] != address[1]:
+                                raise
+                            # A wider/narrower binding on the same port may overlap
+                            # our own listener. Release it and restore it on failure.
+                            maintenance.shutdown()
+                            maintenance.server_close()
+                            thread.join()
+                            maintenance = None
+                            listener.close()
+                            try:
+                                replacement = open_listener(new_address)
+                            except OSError:
+                                listener = open_listener(address)
+                                maintenance = MaintenanceServer(address, MaintenanceHandler, bind_and_activate=False)
+                                inherited_listener(maintenance, os.dup(listener.fileno()))
+                                maintenance.tls = tls
+                                thread = Thread(target=maintenance.serve_forever, daemon=True)
+                                thread.start()
+                                raise
+                        if maintenance is not None:
+                            maintenance.shutdown()
+                            maintenance.server_close()
+                            thread.join()
+                            listener.close()
+                        listener = replacement
+                        address = new_address
+                        maintenance = MaintenanceServer(address, MaintenanceHandler, bind_and_activate=False)
+                        inherited_listener(maintenance, os.dup(listener.fileno()))
+                        maintenance.tls = new_tls
+                        thread = Thread(target=maintenance.serve_forever, daemon=True)
+                        thread.start()
+                    else:
+                        maintenance.tls = new_tls
+                    tls = new_tls
+                except (OSError, ValueError):
+                    log.error('Could not apply listener configuration; maintenance remains active. Repair .env and restart DodoStack.')
+                    while True:
+                        time.sleep(1)
             ready, notify = os.pipe()
             env = {**os.environ, "_DODO_WORKER_FD": str(listener.fileno()), "_DODO_READY_FD": str(notify)}
             try:

@@ -118,6 +118,32 @@ For trusted local recovery of an existing account's ownership:
 
 The workspace **Admin** tabs manage shared accounts, Doodle, DodoBook, and Dodo TV. In DodoBook, open **Moderation** from the user menu. DodoBook administrators can manage other members' DodoBook roles and delete posts and comments. Moderators can delete posts and comments they can see. DodoBook roles apply within DodoBook. DodoBook uses the shared email address and keeps its username, bio, and picture in the service profile.
 
+## Environment settings
+
+Approved owners can open **Admin → Environment** (`/admin/environment`) to edit
+the workspace `.env` or any installed service's `.env`, including disabled services.
+The editor shows the existing file and, when available, a separate `.env.example`.
+Saving creates missing files and replaces changed files atomically with mode `0600`.
+It checks dotenv syntax, workspace listener settings and concurrent edits before
+saving. Secrets are visible only to owners; file contents are never stored in
+status messages or logs.
+
+A changed file starts maintenance, waits for current requests to finish, saves,
+and restarts DodoStack and its services. Visitors see the existing automatically
+refreshing **Maintenance break** page. Saving unchanged contents does not restart.
+Start the installation with `.venv/bin/python server.py` to enable this workflow.
+The supervisor reloads workspace settings on every restart, including listener
+address/port and TLS settings. Active service `.env` files load before importing
+their apps. Shell/process variables take priority over workspace `.env`, which
+takes priority over service files. Services share a process: when service variable
+names overlap, the first loaded value wins. Disabled service files are not loaded.
+After changing the public address, port or HTTPS mode, open DodoStack at its new address.
+Changing a database or upload path does not move existing data. If configuration
+prevents startup, maintenance remains active; fix the `.env` locally and restart.
+
+Run isolated configuration, access-control and real restart checks with
+`.venv/bin/python -m unittest checks.test_environment -v`.
+
 ## Service Store
 
 Only approved owners can use **Admin → Service Store** (`/admin/servicestore`).

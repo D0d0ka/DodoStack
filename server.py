@@ -1,7 +1,7 @@
 """DodoStack main server: shared identity plus host-routed child services."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import unquote_to_bytes, urlsplit
+from urllib.parse import unquote_to_bytes, urlsplit, urlencode
 from http.cookies import SimpleCookie
 from contextlib import nullcontext
 import argparse
@@ -31,10 +31,12 @@ from dodo.web import WebApplication
 from dodo.updates import UpdateManager, UpdateError
 from dodo.servicestore import ServiceStore, StoreError, UntrustedService, UntrustedUpdates, repository_url
 from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content
+from dodo.environment import EnvironmentManager, EnvironmentError
 from dotenv import load_dotenv
 from werkzeug.exceptions import BadRequest, HTTPException
 
 BASE_DIR = Path(__file__).resolve().parent
+LAUNCH_ENVIRONMENT = dict(os.environ)
 load_dotenv(BASE_DIR / ".env")
 DEBUG = os.environ.get("DODO_DEBUG", "false").strip().lower() in {"true", "1", "yes", "on"}
 log = logging.getLogger("dodo.server")
@@ -70,6 +72,7 @@ auth_rate_limit = AuthRateLimit()
 updates = UpdateManager(BASE_DIR, os.environ.get("SOURCE", ""),
                         int(os.environ.get("DODO_UPDATE_CHECK_SECONDS", "3600")))
 servicestore = ServiceStore(BASE_DIR, updates)
+environment = EnvironmentManager(BASE_DIR, updates, inherited=LAUNCH_ENVIRONMENT)
 workspace = Application("workspace", static_dir=BASE_DIR / "static")
 BRAND_FILES = {"stack": BASE_DIR / "assets/server-icon.png",
                **{key: service.logo for key, service in SERVICES.items()}}
@@ -93,6 +96,9 @@ sys.path.insert(0, str(BASE_DIR))
 service_apps = {}
 for service_name, definition in SERVICES.items():
     started = perf_counter()
+    # Services share this process. Launch/workspace values and variables loaded
+    # by an earlier service keep their precedence (python-dotenv's default).
+    load_dotenv(definition.directory / '.env')
     app = definition.load_app()
     if not isinstance(app, (Application, WebApplication)):
         raise ValueError(f"{definition.directory / 'service.json'}: entrypoint must expose an Application or WebApplication")
@@ -116,9 +122,9 @@ def valid_hostname(host):
     )
 
 
-def host_routes(config):
+def host_routes(config, *, port=PORT, https=HTTPS, localhost_enabled=LOCALHOST_ENABLED):
     local_hosts = ("localhost", "127.0.0.1", "0.0.0.0")
-    workspace_addresses = {"localhost": ("localhost", PORT, HTTPS)} if LOCALHOST_ENABLED else {}
+    workspace_addresses = {"localhost": ("localhost", port, https)} if localhost_enabled else {}
     for entry in config.lower().split(","):
         if not entry.strip():
             continue
@@ -126,11 +132,11 @@ def host_routes(config):
         public_https = address.startswith("https://")
         if public_https:
             address = address.removeprefix("https://")
-        host, separator, port = address.partition(":")
+        host, separator, browser_port = address.partition(":")
         host = host.rstrip(".")
         domain = domain.rstrip(".")
         domain = domain or host
-        if separator and (not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535):
+        if separator and (not re.fullmatch(r"[0-9]{1,5}", browser_port) or not 1 <= int(browser_port) <= 65535):
             raise ValueError(f"Invalid HTTP port in DODO_WORKSPACE_HOSTS: {address}")
         if not valid_hostname(host) or not valid_hostname(domain):
             raise ValueError("DODO_WORKSPACE_HOSTS expects [https://]host[:port][=service-domain]")
@@ -147,8 +153,8 @@ def host_routes(config):
             raise ValueError("A Quick Tunnel hostname must be configured as its own workspace.")
         # Cloudflare always presents Quick Tunnel URLs to browsers over HTTPS.
         public_https = public_https or host.endswith(".trycloudflare.com")
-        default_port = 443 if public_https else PORT
-        workspace_addresses[host] = (domain, int(port) if separator else default_port, HTTPS or public_https)
+        default_port = 443 if public_https else port
+        workspace_addresses[host] = (domain, int(browser_port) if separator else default_port, https or public_https)
 
     # Register each service domain as a workspace with the same browser-facing port.
     for domain, port, secure in tuple(workspace_addresses.values()):
@@ -169,13 +175,16 @@ def host_routes(config):
             if address in routes or not valid_hostname(address):
                 raise ValueError(f"Duplicate or invalid DodoStack service hostname: {address}")
             routes[address] = (identity, name)
-    if LOCALHOST_ENABLED:
+    if localhost_enabled:
         for host in local_hosts[1:]:
             routes[host] = routes["localhost"]
     return routes
 
 
 HOST_ROUTES = host_routes(os.environ.get("DODO_WORKSPACE_HOSTS", ""))
+environment.validate = lambda env: host_routes(env.get('DODO_WORKSPACE_HOSTS', ''),
+    port=int(env.get('DODO_PORT', '8000')), https=env.get('DODO_HTTPS', 'false').strip().lower() in {'true', '1', 'yes', 'on'},
+    localhost_enabled=env.get('DODO_LOCALHOST_ENABLED', 'true').strip().lower() in {'true', '1', 'yes', 'on'})
 CONTROL_PATHS = {
     "/admin", "/admin/role", "/admin/password", "/admin/approve", "/admin/pending",
     "/admin/terms", "/admin/delete", "/account/password", "/account/email",
@@ -185,6 +194,7 @@ CONTROL_PATHS = {
     "/admin/servicestore/check", "/admin/servicestore/source",
     "/admin/servicestore/update",
     "/admin/servicestore/update-all",
+    "/admin/environment", "/admin/environment/save", "/admin/environment/maintenance",
 }
 
 
@@ -209,6 +219,43 @@ def control_panel(request, identity):
         return redirect(destination)
     if admin and not user["is_admin"]:
         return Response.text("Administrator access required.", 403)
+    if path.startswith('/admin/environment'):
+        if not user['is_owner']:
+            return Response.text('Owner access required.', 403)
+        target = request.value('target', 'stack')
+        destination = '/admin/environment?' + urlencode({'target': target})
+        if path != '/admin/environment' and request.method in {'GET', 'HEAD'}:
+            return redirect(destination)
+        allowed = {'POST'} if path == '/admin/environment/save' else {'GET', 'HEAD'}
+        if request.method not in allowed:
+            return Response(b'', 405, {'Allow': ', '.join(sorted(allowed))})
+        token = identity.form_token(request)
+        message = environment.message()
+        status = 200
+        if request.method == 'POST':
+            if not identity.valid_form(request, token):
+                return pages.error_response(403, detail='Invalid security token. Return to Environment settings and try again.',
+                                            workspace_url=identity.workspace_url)
+            try:
+                if any(len(request.form.get(key, [])) != 1 for key in ('target', 'content', 'revision')):
+                    raise EnvironmentError('Submit the complete configuration form once.')
+                changed = environment.start_save(target, request.value('content'), request.value('revision'))
+                return redirect('/admin/environment/maintenance?' + urlencode({'target': target})
+                                if changed else destination)
+            except EnvironmentError as error:
+                message, status = str(error), 400
+        try:
+            editor = environment.editor(target)
+        except EnvironmentError as error:
+            return pages.error_response(400, detail=str(error), workspace_url=identity.workspace_url)
+        if request.method == 'POST':
+            editor['content'] = request.value('content')
+            editor['revision'] = request.value('revision')
+        response = Response.html(pages.admin_environment(editor, identity.allowed_admin_tabs(user), token,
+            username=user['username'], message=message, can_save=bool(updates.restart)), status)
+        response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'strict-origin',
+                                 'X-Frame-Options': 'DENY'})
+        return response
     if path.startswith("/admin/servicestore"):
         if not user["is_owner"]:
             return Response.text("Owner access required.", 403)
