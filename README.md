@@ -179,7 +179,36 @@ files and user data remain untouched. Activation settings live in
 `instance/service-settings.json`, so backups preserve them. Backups and cleanup still
 discover disabled services and retain their data.
 
-To author a service, start from [`template/`](template/README.md). It includes a working
+Service Store checks every installed service on startup and then hourly, including
+disabled services. Use **Check for updates** to check immediately. The cards show
+**Update available**, the installed/latest revision and check errors; the **Updates**
+filter lists services with changes. Use **Update** next to the installed service’s
+**Disable/Enable** button to apply the reviewed version. `DODO_SERVICE_UPDATE_CHECK_SECONDS` sets the
+interval (minimum 60 seconds). Checks run in the background without maintenance,
+dependency installation or changes to running service files.
+
+Built-in installs record a SHA-256 source fingerprint and compare it with the current
+`builtin/` copy. Git installs record their repository URL and installed commit, then
+compare it with the repository's default-branch HEAD. Changes to personal data,
+uploads, local configuration and caches are excluded from source comparisons.
+Checks share the workspace update/install lock and retry shortly if it is busy.
+
+For older Git installs without a saved repository URL, expand **Update source** on
+the installed card, choose **Git repository**, and save its HTTPS URL. Unknown
+installed commits are verified by comparing a temporary checkout with the installed
+source; the code is never imported and requirements are never run. A mismatch is
+shown as a source difference with the original commit unknown. Older built-in
+installs are compared directly with their matching built-in source, with the same
+warning if their original version was not recorded. Network failures are shown per
+service and do not prevent other checks.
+
+Installation sources/revisions live in `instance/service-installations.json`; check
+results and timestamps live in `instance/service-updates.json`. Both are included
+in the shared instance backup. Source selection and manual checks require an owner
+and CSRF. Run isolated local-Git update checks with
+`.venv/bin/python -m unittest checks.test_service_updates -v`.
+
+To author a service, start from [`DodoStack-service-template/`](DodoStack-service-template/README.md). It includes a working
 account-isolated notebook, manifest, PNG, local styles, optional requirements and
 offline cleanup. Copy it into `services/<package>/` or the root of a Git repository.
 
@@ -420,3 +449,48 @@ The tab and its routes appear automatically under `/admin/<service>` on the main
 Public routes can use `require_login` and a service profile loader with the shared account. `Identity.issue_assertion()` and `verify_assertion()` are available for short-lived, service-scoped calls.
 
 Services can also declare local CLI commands in their manifest. For example, DodoTV declares `"commands": {"seed-tv-demo": {"handler": "app.demo:seed_demo_command", "help": "Generate the Dodo TV demo catalog"}}`. The server imports and calls the zero-argument handler inside the service's app context when available, and prints its return value if present. `set-admin` and `set-owner` remain reserved workspace commands.
+
+### Updating an installed service
+
+An owner can use **Update** on an installed card after **Check for updates** reports
+a changed version. The CSRF-protected update pins the reviewed built-in fingerprint
+or Git commit, stages and validates source, enters maintenance, drains requests,
+installs changed requirements and restarts. Git publishers outside the current trust
+list require the same explicit warning acknowledgment as a new installation.
+
+Updates preserve activation settings, configuration, databases, uploads and all
+declared data roots. Existing backup path/kind/environment mappings must remain
+compatible; location changes require a manual migration. Only previously managed
+source files can be removed. Legacy untracked extras stay in place, and conflicts
+with untracked files or detected local source edits stop the update for review.
+Source changes made after the version check also stop it.
+
+A source-write failure restores the files and version metadata already changed.
+A pip failure keeps maintenance active until the environment is repaired and the
+server restarted. An incomplete source rollback retains its `.service-install-update-*`
+recovery directory and logs its name for trusted local recovery. Application startup
+failures retain the supervisor maintenance page, as with workspace updates.
+
+All Service Store form actions use POST/redirect/GET. Opening an action URL such as
+`/admin/servicestore/toggle` with GET/HEAD returns to `/admin/servicestore` without
+changing services. Validation/busy messages and publisher confirmations use a
+short-lived signed HttpOnly cookie bound to the owner, so refresh never resubmits
+a mutation or leaves the browser on a POST-only action page.
+
+### Updating all ready services
+
+Use **Update all** next to **Check for updates** to apply every ready update,
+including disabled services. The ready count excludes services blocked by local
+edits or missing update information; those remain visible for individual review.
+The operation uses one maintenance pause, processes services in order and restarts
+once after successful changes. Versions, source URLs, installed fingerprints and
+publisher trust are bound to the reviewed batch; changed selections require review
+again. Untrusted Git sources are listed together and require explicit acknowledgment.
+
+Successful services immediately persist an **Up to date** result in memory and on
+disk, so they disappear from **Updates** without another network check. Startup
+also reconciles stale results left by older updaters with the installed version
+metadata. A source/check failure preserves that service and continues the rest;
+successful updates are retained. A dependency or rollback failure stops remaining
+work and keeps maintenance active for repair. The final message lists failures and
+services not attempted. Service data and activation settings are preserved.

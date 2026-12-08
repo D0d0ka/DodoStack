@@ -345,35 +345,78 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
 
 
 def admin_servicestore(state, installed, builtins, tabs, token, *, username, message="",
-                       repositories=None, disabled=None, confirmation=None):
+                       repositories=None, disabled=None, confirmation=None, confirmation_update=None, sources=None,
+                       update_all=None, confirmation_all=False):
     from .servicestore import github_repository
     from urllib.parse import urlsplit
     repositories = repositories or {'repositories': [], 'trusted_github_accounts': []}
     disabled = disabled or set()
-    inactive = ' disabled' if state['busy'] or not state['can_install'] else ''
+    sources = sources or {}
+    checks = state.get('checks', {})
+    update_all = update_all or dict(versions={}, digest='', untrusted=[])
+    versions_field = safe(json.dumps(update_all['versions'], sort_keys=True))
+    all_fields = (f'<input type="hidden" name="versions" value="{versions_field}">'
+                  f'<input type="hidden" name="plan" value="{safe(update_all["digest"])}">')
+    inactive = ' disabled' if state['busy'] or state.get('checking') or not state['can_install'] else ''
+    all_disabled = inactive or (' disabled' if not update_all['versions'] else '')
+    check_inactive = ' disabled' if state['busy'] or state.get('checking') else ''
     csrf = f'<input type="hidden" name="csrf" value="{safe(token)}">'
     alert = f'<p class="store-alert" role="alert">{safe(message)}</p>' if message else ''
     cards = []
 
+    def update_details(service):
+        check = checks.get(service.id, {})
+        result = ''
+        if check:
+            message = check.get('message', 'Not checked')
+            versions = (f'<span>Installed: <code>{safe(check["current"][:12])}</code> · Latest: <code>{safe(check["latest"][:12])}</code></span>'
+                        if check.get('current') and check.get('latest') else '')
+            result = f'<p class="store-update-status" role="status">{safe(message)}{versions}</p>'
+            if check.get('blocked'):
+                result += f'<p class="store-update-status" role="alert">{safe(check["blocked"])}</p>'
+        source = sources.get(service.id, {})
+        kind = source.get('kind', 'builtin' if service.id in builtins else 'git')
+        url = source.get('source', '') if kind == 'git' else ''
+        builtin_option = (f'<option value="builtin"{" selected" if kind == "builtin" else ""}>Built-in</option>'
+                          if service.id in builtins else '')
+        return result + f'''<details class="store-update-source"><summary>Update source</summary>
+          <form method="post" action="/admin/servicestore/source">{csrf}
+            <input type="hidden" name="service" value="{safe(service.id)}">
+            <label>Source<select name="source">{builtin_option}<option value="git"{' selected' if kind == 'git' else ''}>Git repository</option></select></label>
+            <label>Repository URL (Git only)<input type="url" name="repository" value="{safe(url)}" maxlength="2048" placeholder="https://github.com/owner/service.git"></label>
+            <button class="button store-secondary" type="submit"{check_inactive}>Save source &amp; check</button>
+          </form></details>'''
+
     def installed_action(service):
         enabled = service.id not in disabled
-        return f'''<form method="post" action="/admin/servicestore/toggle">{csrf}
+        check = checks.get(service.id, {})
+        update = ''
+        if check.get('status') == 'available':
+            update_disabled = inactive or (' disabled' if check.get('blocked') else '')
+            update = f'''<form method="post" action="/admin/servicestore/update">{csrf}
+              <input type="hidden" name="service" value="{safe(service.id)}">
+              <input type="hidden" name="version" value="{safe(check.get('latest', ''))}">
+              <button class="button primary" type="submit" aria-label="Update {safe(service.name)}"{update_disabled}>Update</button></form>'''
+        return f'''<div class="store-card-actions">{update}<form method="post" action="/admin/servicestore/toggle">{csrf}
           <input type="hidden" name="service" value="{safe(service.id)}">
           <input type="hidden" name="enabled" value="{'no' if enabled else 'yes'}">
           <button class="button {'store-secondary' if enabled else 'primary'}" type="submit"{inactive}>{'Disable' if enabled else 'Enable'}</button>
-        </form>'''
+        </form></div>'''
 
     def local_card(service, builtin):
         present = service.id in installed
+        has_update = present and checks.get(service.id, {}).get('status') == 'available'
         status = 'Disabled' if present and service.id in disabled else 'Installed' if present else 'Built-in'
         action = installed_action(service) if present else f'''<form method="post" action="/admin/servicestore/install">{csrf}
           <input type="hidden" name="source" value="builtin"><input type="hidden" name="service" value="{safe(service.id)}">
           <button class="button primary" type="submit"{inactive}>Install {safe(service.name)}</button></form>'''
-        tags = ('builtin ' if builtin else 'community ') + ('installed' if present else '')
+        tags = ('builtin ' if builtin else 'community ') + ('installed ' if present else '') + ('updates' if has_update else '')
         return f'''<article class="store-card" data-store-tags="{tags}" data-store-search="{safe(service.name + ' ' + service.description)}">
           <div class="store-card-top"><img class="store-logo" src="/static/servicestore/{safe(service.id)}.png" alt="" width="56" height="56">
           <span class="store-badge {'store-badge-muted' if status == 'Disabled' else ''}">{status}</span></div>
           <h3>{safe(service.name)}</h3><p>{safe(service.description)}</p>
+          {'<span class="store-update-badge">Update available</span>' if has_update else ''}
+          {update_details(service) if present else ''}
           <footer><span>{'By DodoStack' if builtin else 'Installed service'}</span>{action}</footer></article>'''
 
     for service in builtins.values():
@@ -397,16 +440,33 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
           <button class="button primary" type="submit"{inactive}>{'Install' if trusted else 'Review &amp; install'}</button></form></footer></article>''')
     warning = ''
     if confirmation:
+        update_fields = (f'<input type="hidden" name="service" value="{safe(confirmation_update["service"])}">'
+                         f'<input type="hidden" name="version" value="{safe(confirmation_update["version"])}">'
+                         if confirmation_update else '')
+        verb = 'updating' if confirmation_update else 'installing'
         warning = f'''<section class="store-warning" role="alert" id="publisher-warning">
-          <span class="store-eyebrow">Review before installing</span><h2>This service may be unsafe</h2>
+          <span class="store-eyebrow">Review before {verb}</span><h2>This service may be unsafe</h2>
           <p>This repository is not from a trusted GitHub account in your catalog. Its code and dependencies
           can access this server and its data. Review the source and publisher before continuing.</p>
           <p class="store-url">{safe(confirmation)}</p>
-          <form method="post" action="/admin/servicestore/install">{csrf}
+          <form method="post" action="/admin/servicestore/{'update' if confirmation_update else 'install'}">{csrf}{update_fields}
             <input type="hidden" name="source" value="git"><input type="hidden" name="repository" value="{safe(confirmation)}">
             <label class="store-confirm"><input type="checkbox" name="confirm_untrusted" value="yes" required>
-              I understand the risk and want to install this repository.</label>
-            <div class="store-warning-actions"><button class="button primary" type="submit"{inactive}>Install anyway</button>
+              I understand the risk and want to {'update from' if confirmation_update else 'install'} this repository.</label>
+            <div class="store-warning-actions"><button class="button primary" type="submit"{inactive}>{'Update' if confirmation_update else 'Install'} anyway</button>
+            <a class="button store-secondary" href="/admin/servicestore">Cancel</a></div>
+          </form></section>'''
+    if confirmation_all:
+        publishers = ''.join(f'<li><strong>{safe(item["service"])}</strong>: {safe(item["repository"])}</li>'
+                             for item in update_all['untrusted'])
+        warning = f'''<section class="store-warning" role="alert" id="publisher-warning">
+          <span class="store-eyebrow">Review before updating all</span><h2>Some services may be unsafe</h2>
+          <p>These repositories are outside your trusted GitHub accounts list. Their updated code and dependencies
+          can access this server and its data. Review each publisher before continuing.</p><ul class="store-url">{publishers}</ul>
+          <form method="post" action="/admin/servicestore/update-all">{csrf}{all_fields}
+            <label class="store-confirm"><input type="checkbox" name="confirm_untrusted" value="yes" required>
+              I understand the risk and want to update all {len(update_all['versions'])} ready services.</label>
+            <div class="store-warning-actions"><button class="button primary" type="submit"{all_disabled}>Update all anyway</button>
             <a class="button store-secondary" href="/admin/servicestore">Cancel</a></div>
           </form></section>'''
     unavailable = ('' if state['can_install'] else
@@ -421,6 +481,14 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
     <div class="store-stat"><strong>{len(installed) - len(disabled.intersection(installed))}</strong><span>active services</span></div></section>
   {alert}{unavailable}{warning}
   <p class="store-status" role="status">{safe(state['message'])}</p>
+  <div class="store-update-toolbar"><div><strong>Service updates</strong>
+    <p>{'Checking service sources…' if state.get('checking') else 'Last checked (UTC): ' + safe(state.get('checked', 'Never'))}
+    · Automatic checks every {state.get('check_interval', 3600) / 60:g} minutes</p></div>
+    <div class="store-update-actions"><form method="post" action="/admin/servicestore/check">{csrf}
+      <button class="button store-secondary" type="submit"{check_inactive}>Check for updates</button></form>
+      <form method="post" action="/admin/servicestore/update-all">{csrf}{all_fields}
+        <button class="button primary" type="submit"{all_disabled}>Update all</button></form>
+      <span>{len(update_all['versions'])} ready to update</span></div></div>
   <section class="store-discover" aria-labelledby="store-discover-title">
     <div class="store-heading"><div><span class="store-eyebrow">Find your next service</span><h2 id="store-discover-title">Explore the collection</h2></div>
       <label class="store-search">Search services<input type="search" id="store-search" placeholder="Search services…" autocomplete="off"></label></div>
@@ -428,7 +496,8 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
       <button type="button" data-store-filter="all" aria-pressed="true">All services</button>
       <button type="button" data-store-filter="builtin" aria-pressed="false">Built-in services</button>
       <button type="button" data-store-filter="community" aria-pressed="false">Community</button>
-      <button type="button" data-store-filter="installed" aria-pressed="false">Installed services</button></div>
+      <button type="button" data-store-filter="installed" aria-pressed="false">Installed services</button>
+      <button type="button" data-store-filter="updates" aria-pressed="false">Updates ({sum(check.get('status') == 'available' for key, check in checks.items() if key in installed)})</button></div>
     <div class="store-grid">{''.join(cards) or '<p>No services in this collection yet.</p>'}</div>
     <p id="store-empty" hidden>No services match your search.</p>
   </section>

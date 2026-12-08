@@ -5,6 +5,7 @@ from urllib.parse import unquote_to_bytes, urlsplit
 from http.cookies import SimpleCookie
 from contextlib import nullcontext
 import argparse
+import json
 from ipaddress import IPv4Address
 import logging
 import os
@@ -14,7 +15,7 @@ import sqlite3
 import ssl
 import sys
 from threading import BoundedSemaphore
-from time import perf_counter
+from time import perf_counter, time
 
 # Keep the supervisor independent of service imports and their databases.
 if __name__ == "__main__" and len(sys.argv) == 1 and "_DODO_WORKER_FD" not in os.environ:
@@ -25,10 +26,10 @@ from dodo.auth import AccountStore, AuthRateLimit, Identity, can_admin, ADMIN_PE
 from dodo import pages
 from dodo.services import SERVICES
 from dodo.diagnostics import configure_logging, request_id
-from dodo.framework import Application, Response, redirect, request_from_handler, same_origin
+from dodo.framework import Application, Response, cookie_name, redirect, request_from_handler, same_origin
 from dodo.web import WebApplication
 from dodo.updates import UpdateManager, UpdateError
-from dodo.servicestore import ServiceStore, StoreError, UntrustedService, repository_url
+from dodo.servicestore import ServiceStore, StoreError, UntrustedService, UntrustedUpdates, repository_url
 from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content
 from dotenv import load_dotenv
 from werkzeug.exceptions import BadRequest, HTTPException
@@ -181,7 +182,21 @@ CONTROL_PATHS = {
     "/admin/updates", "/admin/updates/check", "/admin/updates/install",
     "/admin/servicestore", "/admin/servicestore/install",
     "/admin/servicestore/toggle", "/admin/servicestore/maintenance",
+    "/admin/servicestore/check", "/admin/servicestore/source",
+    "/admin/servicestore/update",
+    "/admin/servicestore/update-all",
 }
+
+
+def store_feedback(request, identity, user, *, message='', confirmation=None, confirmation_update=None, confirmation_all=None):
+    value = accounts.issue(dict(aud='servicestore-feedback', sub=user['id'], exp=int(time()) + 300,
+                                message=message, confirmation=confirmation, confirmation_update=confirmation_update,
+                                confirmation_all=confirmation_all))
+    if len(value) > 3800:
+        value = accounts.issue(dict(aud='servicestore-feedback', sub=user['id'], exp=int(time()) + 300,
+                                    message='Use a shorter repository URL to display its confirmation.'))
+    request.set_cookie(cookie_name('dodo_store_feedback', identity.secure), value, max_age=300)
+    return redirect('/admin/servicestore')
 
 
 def control_panel(request, identity):
@@ -197,31 +212,66 @@ def control_panel(request, identity):
     if path.startswith("/admin/servicestore"):
         if not user["is_owner"]:
             return Response.text("Owner access required.", 403)
-        allowed = {"GET", "HEAD"} if path in {"/admin/servicestore", "/admin/servicestore/maintenance"} else {"POST"}
+        if path != '/admin/servicestore' and request.method in {'GET', 'HEAD'}:
+            return redirect('/admin/servicestore')
+        if path == '/admin/servicestore/maintenance':
+            return Response(b'', 405, {'Allow': 'GET, HEAD'})
+        allowed = {"GET", "HEAD"} if path == "/admin/servicestore" else {"POST"}
         if request.method not in allowed:
             return Response(b"", 405, {"Allow": ", ".join(sorted(allowed))})
         token = identity.form_token(request)
         message = ""
         confirmation = None
-        if path == '/admin/servicestore/maintenance':
-            return redirect('/admin/servicestore')
+        confirmation_update = None
+        confirmation_all = None
+        feedback_cookie = cookie_name('dodo_store_feedback', identity.secure)
+        if request.cookies.get(feedback_cookie):
+            feedback = accounts.read_claims(request.cookies[feedback_cookie], 'servicestore-feedback')
+            request.delete_cookie(feedback_cookie)
+            if feedback and feedback.get('sub') == user['id'] and request.method in {'GET', 'HEAD'}:
+                message = feedback.get('message', '')
+                confirmation = feedback.get('confirmation')
+                confirmation_update = feedback.get('confirmation_update')
+                confirmation_all = feedback.get('confirmation_all')
         if request.method == "POST":
             if not identity.valid_form(request, token):
-                return Response.text("Invalid security token.", 403)
+                return Response.html(pages.document('Invalid security token', '''<main class="workspace">
+                    <h1>Invalid security token</h1><p>Open Service Store and submit the form again.</p>
+                    <a class="button" href="/admin/servicestore">Return to Service Store</a></main>'''), 403)
             try:
-                if path == '/admin/servicestore/toggle':
+                if path == '/admin/servicestore/check':
+                    servicestore.start_check()
+                    return redirect('/admin/servicestore')
+                elif path == '/admin/servicestore/source':
+                    servicestore.set_source(request.value('service'), request.value('source'), request.value('repository'))
+                    return redirect('/admin/servicestore')
+                elif path == '/admin/servicestore/toggle':
                     if request.value('enabled') not in {'yes', 'no'}:
                         raise StoreError('Choose enable or disable.')
                     servicestore.start_activation(request.value('service'), request.value('enabled') == 'yes')
+                elif path == '/admin/servicestore/update':
+                    servicestore.start_update(request.value('service'), request.value('version'),
+                                              confirmed=request.value('confirm_untrusted') == 'yes')
+                elif path == '/admin/servicestore/update-all':
+                    try:
+                        versions = json.loads(request.value('versions'))
+                    except (ValueError, TypeError):
+                        raise StoreError('Review the available updates before choosing Update all.') from None
+                    servicestore.start_update_all(versions, request.value('plan'),
+                                                  confirmed=request.value('confirm_untrusted') == 'yes')
                 else:
                     servicestore.start_install(request.value("source"), request.value("repository")
                                                if request.value("source") == "git" else request.value("service"),
                                                confirmed=request.value('confirm_untrusted') == 'yes')
                 return redirect("/admin/servicestore/maintenance")
-            except UntrustedService:
-                confirmation = repository_url(request.value('repository'))
+            except UntrustedUpdates as error:
+                return store_feedback(request, identity, user, confirmation_all=error.plan)
+            except UntrustedService as error:
+                confirmation = error.repository or repository_url(request.value('repository'))
+                confirmation_update = (dict(service=error.service, version=error.revision) if error.service else None)
+                return store_feedback(request, identity, user, confirmation=confirmation, confirmation_update=confirmation_update)
             except StoreError as error:
-                message = str(error)
+                return store_feedback(request, identity, user, message=str(error))
         installed, builtins = servicestore.catalog()
         try:
             repositories = servicestore.repository_catalog()
@@ -229,12 +279,27 @@ def control_panel(request, identity):
             message = str(error)
             repositories = {'repositories': [], 'trusted_github_accounts': []}
         state = servicestore.snapshot()
+        try:
+            sources = servicestore.installations()
+        except StoreError as error:
+            sources = {}
+            message = str(error)
+        try:
+            update_all = servicestore.update_all_plan()
+        except StoreError as error:
+            update_all = dict(versions={}, digest='', untrusted=[])
+            message = str(error)
+        if confirmation_all and confirmation_all != update_all['digest']:
+            confirmation_all = None
+            message = 'The available update selection changed. Review it and try Update all again.'
         response = Response.html(pages.admin_servicestore(state, installed, builtins,
             identity.allowed_admin_tabs(user), token, username=user["username"], message=message,
-            repositories=repositories, disabled=servicestore.disabled(), confirmation=confirmation))
+            repositories=repositories, disabled=servicestore.disabled(), confirmation=confirmation,
+            confirmation_update=confirmation_update, sources=sources, update_all=update_all,
+            confirmation_all=bool(confirmation_all)))
         response.headers["Cache-Control"] = "no-store"
-        if state["busy"]:
-            response.headers["Refresh"] = "3"
+        if (state["busy"] or state['checking']) and not confirmation and not confirmation_all:
+            response.headers["Refresh"] = "3; url=/admin/servicestore"
         return response
     if path.startswith("/admin/updates"):
         if not user["is_owner"]:
@@ -682,6 +747,7 @@ def main():
 
     # Only the supervised entrypoint can restart while retaining the listener.
     updates.start(restart if "_DODO_WORKER_FD" in os.environ else None)
+    servicestore.start()
     for host, (identity, service) in HOST_ROUTES.items():
         if service is None and host == identity.workspace_host:
             print(f"DodoStack is running at {identity.workspace_url}")

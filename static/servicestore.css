@@ -9,6 +9,20 @@
 .store-stat strong { font-size: 3rem; line-height: 1.1; letter-spacing: -.05em; }
 .store-stat span { margin-top: 6px; font-size: .8rem; color: var(--muted); }
 .store-status { margin-top: 18px; font-size: .85rem; }
+.store-update-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 16px; padding: 20px 24px; margin-top: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--white); }
+.store-update-toolbar p { margin-top: 5px; font-size: .8rem; }
+.store-update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.store-update-actions > span { flex-basis: 100%; text-align: right; font-size: .75rem; color: var(--muted); }
+.store-update-badge { align-self: flex-start; margin-top: 14px; padding: 5px 9px; border-radius: 20px;
+  background: #e6efd1; color: #355229; font-size: .75rem; font-weight: 700; }
+.store-update-status { font-size: .8rem !important; }
+.store-update-status span { display: block; margin-top: 6px; overflow-wrap: anywhere; font-size: .7rem; }
+.store-update-source { margin-top: 14px; font-size: .8rem; }
+.store-update-source summary { cursor: pointer; color: var(--green); }
+.store-update-source form, .store-update-source label { display: grid; gap: 7px; }
+.store-update-source form { margin-top: 12px; }
+.store-update-source input, .store-update-source select { width: 100%; min-width: 0; padding: 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); color: var(--ink); font: inherit; }
 .store-discover { margin-top: 40px; }
 .store-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
 .store-heading h2 { margin-top: 8px; font-size: 1.7rem; letter-spacing: -.04em; }
@@ -32,6 +46,8 @@
 .store-repository { margin-top: 16px; font-size: .8rem; text-underline-offset: 3px; }
 .store-card footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 24px; margin-top: auto; }
 .store-card footer > span { font-size: .73rem; color: var(--muted); overflow-wrap: anywhere; }
+.store-card-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.store-card footer:has(.store-card-actions) { flex-wrap: wrap; }
 .store-card .button { padding: 9px 13px; font-size: .8rem; text-align: center; }
 .store-secondary { background: transparent; border: 1px solid #cdd8c3; color: var(--green); }
 .store-git-panel { display: grid; grid-template-columns: 1.2fr 1fr; gap: 40px; margin-top: 40px; padding: clamp(24px, 4vw, 40px); border: 1px solid #d4dfca; border-radius: 20px; background: #eff2e7; }

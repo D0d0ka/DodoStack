@@ -1,14 +1,18 @@
 """Owner-initiated service installation; applications are imported only on restart."""
+from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import os
 from pathlib import Path
+from pathlib import PurePosixPath
 import re
 import shutil
 import stat
 import subprocess
 import sys
 import tempfile
+import time
 from threading import Lock, Thread
 from urllib.parse import urlsplit
 
@@ -24,6 +28,18 @@ class StoreError(Exception):
 
 class UntrustedService(StoreError):
     """An owner must acknowledge the warning for this exact repository."""
+
+    def __init__(self, message, *, repository=None, service=None, revision=None):
+        super().__init__(message)
+        self.repository = repository
+        self.service = service
+        self.revision = revision
+
+
+class UntrustedUpdates(StoreError):
+    def __init__(self, plan):
+        super().__init__('Review the publishers before updating all services.')
+        self.plan = plan
 
 
 def repository_url(value):
@@ -45,16 +61,18 @@ def github_repository(value):
     return path[0], path[1].removesuffix('.git')
 
 
-def copy_builtin(service, destination):
-    """Copy source, never the template's local configuration or personal data."""
+def source_files(service):
+    """Enumerate source without traversing personal data or runtime directories."""
     if service.directory.is_symlink():
         raise StoreError("Service source contains a symbolic link or special file.")
     excluded = {".git", ".venv", "venv", "__pycache__", ".DS_Store", ".env",
-                "instance", "uploads", "usericons", "chaticons", "postpictures", "apis.txt", "settings.json"}
+                "instance", "uploads", "usericons", "chaticons", "postpictures", "apis.txt", "settings.json",
+                ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "build", "dist", ".eggs"}
     data_paths = {item['path'].lstrip('/') for item in (service.backup or {}).get('paths', [])}
     def include(source):
         relative = source.relative_to(service.directory)
         return not (source.name in excluded or source.name.startswith('.env.') and source.name != '.env.example'
+                    or source.name.endswith(('.egg-info', '.dist-info'))
                     or relative.as_posix() in data_paths
                     or source.suffix.lower() in {'.db', '.sqlite', '.sqlite3', '.pyc', '.key', '.pem'})
     def walk_error(error):
@@ -68,12 +86,33 @@ def copy_builtin(service, destination):
             mode = source.lstat().st_mode
             if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                 raise StoreError("Service source contains a symbolic link or special file.")
-            target = destination / source.relative_to(service.directory)
-            if stat.S_ISDIR(mode):
-                target.mkdir(parents=True, exist_ok=True)
-            else:
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copy2(source, target)
+            if stat.S_ISREG(mode):
+                yield source
+
+
+def source_revision(service):
+    digest = hashlib.sha256()
+    for path in sorted(source_files(service)):
+        relative = path.relative_to(service.directory).as_posix()
+        content = hashlib.sha256()
+        with path.open('rb') as stream:
+            while chunk := stream.read(1024 * 1024):
+                content.update(chunk)
+        digest.update(json.dumps([relative, content.hexdigest(), bool(path.stat().st_mode & 0o111)]).encode())
+    return digest.hexdigest()
+
+
+def copy_builtin(service, destination):
+    """Copy source, never the template's local configuration or personal data."""
+    for source in source_files(service):
+        target = destination / source.relative_to(service.directory)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+
+
+def git_command(*args):
+    return ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'http.followRedirects=false',
+            '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', *args]
 
 
 class ServiceStore:
@@ -83,11 +122,44 @@ class ServiceStore:
         self.lock = Lock()
         self.state = dict(busy=False, message="Choose a built-in service or an HTTPS Git repository.")
         self.status_file = self.root / 'instance' / 'servicestore.json'
+        self.installations_file = self.root / 'instance' / 'service-installations.json'
+        self.checks_file = self.root / 'instance' / 'service-updates.json'
+        self.interval = max(60, int(os.environ.get('DODO_SERVICE_UPDATE_CHECK_SECONDS', '3600')))
+        self.check_thread = None
+        self.checks = {}
+        self.checked = 'Never'
+        self.checking = False
         try:
             saved = json.loads(self.status_file.read_text())
             if isinstance(saved.get('message'), str):
                 self.state['message'] = saved['message']
         except (OSError, ValueError, AttributeError):
+            pass
+
+        try:
+            saved = json.loads(self.checks_file.read_text(encoding='utf-8'))
+            if isinstance(saved.get('services'), dict) and isinstance(saved.get('checked'), str):
+                self.checks = {key: value for key, value in saved['services'].items()
+                               if isinstance(value, dict) and all(isinstance(item, str) for item in value.values())}
+                self.checked = saved['checked']
+        except (OSError, ValueError, AttributeError):
+            pass
+
+        # Older updaters saved the installed version but left a stale available
+        # check behind. Reconcile it before the first page, even if Git is offline.
+        try:
+            sources = self.installations()
+            changed = False
+            for service_id, check in list(self.checks.items()):
+                source = sources.get(service_id, {})
+                if (check.get('status') == 'available' and source.get('revision')
+                        and source['revision'] == check.get('latest')
+                        and source.get('kind') == check.get('kind') and source.get('source') == check.get('source')):
+                    self.checks[service_id] = self.current_check(source, source.get('fingerprint', check.get('installed_fingerprint', '')))
+                    changed = True
+            if changed:
+                self.write_checks(self.checks, self.checked)
+        except (StoreError, OSError):
             pass
 
     def set_state(self, **values):
@@ -96,7 +168,199 @@ class ServiceStore:
 
     def snapshot(self):
         with self.lock:
-            return {**self.state, 'can_install': bool(self.updates.restart)}
+            return {**self.state, 'can_install': bool(self.updates.restart), 'checking': self.checking,
+                    'checks': {key: dict(value) for key, value in self.checks.items()},
+                    'checked': self.checked, 'check_interval': self.interval}
+
+    @staticmethod
+    def current_check(source, fingerprint):
+        return dict(status='current', kind=source['kind'], source=source['source'], current=source['revision'],
+                    latest=source['revision'], message='Up to date.', installed_fingerprint=fingerprint,
+                    checked=datetime.now(timezone.utc).isoformat(timespec='seconds'))
+
+    def write_checks(self, results, checked):
+        self.checks_file.parent.mkdir(exist_ok=True)
+        self.write_json(self.checks_file, dict(checked=checked, services=results))
+        with self.lock:
+            self.checks = {key: dict(value) for key, value in results.items()}
+            self.checked = checked
+
+    def mark_updated(self, service_id, source, fingerprint):
+        snapshot = self.snapshot()
+        results = snapshot['checks']
+        results[service_id] = self.current_check(source, fingerprint)
+        self.write_checks(results, results[service_id]['checked'])
+
+    def installations(self):
+        try:
+            data = json.loads(self.installations_file.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError):
+            raise StoreError('Could not read service installation sources.') from None
+        if (not isinstance(data, dict) or any(not isinstance(item, dict)
+                or not {'kind', 'source', 'revision'} <= set(item) or set(item) - {'kind', 'source', 'revision', 'files', 'fingerprint'}
+                or not isinstance(item['kind'], str)
+                or item['kind'] not in {'builtin', 'git'}
+                or not isinstance(item['source'], str) or not isinstance(item['revision'], str)
+                or item['revision'] and not re.fullmatch(r'[0-9a-f]{40,64}', item['revision'])
+                or 'fingerprint' in item and (not isinstance(item['fingerprint'], str)
+                    or not re.fullmatch(r'[0-9a-f]{64}', item['fingerprint']))
+                or 'files' in item and (not isinstance(item['files'], list) or any(
+                    not isinstance(name, str) or not name or '\\' in name or ':' in name or '\x00' in name
+                    or PurePosixPath(name).is_absolute() or any(part in {'', '.', '..'} for part in name.split('/'))
+                    for name in item['files']))
+                for item in data.values())):
+            raise StoreError('Invalid service installation sources.')
+        return data
+
+    def record_installation(self, service_id, kind, source, revision, *, files=None, fingerprint=None):
+        data = self.installations()
+        data[service_id] = dict(kind=kind, source=source, revision=revision)
+        if files is not None:
+            data[service_id]['files'] = sorted(files)
+        if fingerprint is not None:
+            data[service_id]['fingerprint'] = fingerprint
+        self.installations_file.parent.mkdir(exist_ok=True)
+        self.write_json(self.installations_file, data)
+
+    def set_source(self, service_id, kind, value):
+        installed, builtins = self.catalog()
+        if service_id not in installed:
+            raise StoreError('Choose an installed service.')
+        if kind == 'builtin' and service_id in builtins:
+            value = service_id
+        elif kind == 'git':
+            value = repository_url(value)
+            repository = github_repository(value)
+            if repository:
+                value = f'https://github.com/{repository[0]}/{repository[1]}.git'
+        else:
+            raise StoreError('Choose an available built-in source or an HTTPS Git repository.')
+        if not self.updates.operation.acquire(blocking=False):
+            raise StoreError('An update check or installation is already in progress. Try again shortly.')
+        try:
+            previous = self.installations().get(service_id, {})
+            revision = previous.get('revision', '') if previous.get('kind') == kind and previous.get('source') == value else ''
+            same = previous.get('kind') == kind and previous.get('source') == value
+            self.record_installation(service_id, kind, value, revision,
+                                     files=previous.get('files') if same else None,
+                                     fingerprint=previous.get('fingerprint') if same else None)
+            with self.lock:
+                self.checks.pop(service_id, None)
+        finally:
+            self.updates.operation.release()
+        self.start_check()
+
+    def start(self):
+        def watch():
+            while not self.updates.stopped.is_set():
+                finished = self.check()
+                if self.updates.stopped.wait(self.interval if finished else min(5, self.interval)):
+                    break
+        self.check_thread = Thread(target=watch, daemon=True, name='dodo-service-update-watch')
+        self.check_thread.start()
+
+    def check(self):
+        if not self.updates.operation.acquire(blocking=False):
+            return False
+        self.check_locked()
+        return True
+
+    def start_check(self):
+        if not self.updates.operation.acquire(blocking=False):
+            raise StoreError('An update check or installation is already in progress. Try again shortly.')
+        with self.lock:
+            self.checking = True
+        try:
+            Thread(target=self.check_locked, daemon=True, name='dodo-service-update-check').start()
+        except RuntimeError:
+            with self.lock:
+                self.checking = False
+            self.updates.operation.release()
+            raise StoreError('The update check could not start. Try again shortly.') from None
+
+    def check_locked(self):
+        with self.lock:
+            self.checking = True
+        try:
+            installed, builtins = self.catalog()
+            sources = self.installations()
+            checked = datetime.now(timezone.utc).isoformat(timespec='seconds')
+            results = {}
+            for service in installed.values():
+                if self.updates.stopped.is_set():
+                    return
+                source = sources.get(service.id)
+                if not source and service.id in builtins:
+                    source = dict(kind='builtin', source=service.id, revision='')
+                try:
+                    results[service.id] = self.check_service(service, source, builtins)
+                    results[service.id]['installed_fingerprint'] = source_revision(service)
+                    if source and source.get('fingerprint') and source['fingerprint'] != results[service.id]['installed_fingerprint']:
+                        results[service.id]['blocked'] = 'Local service source has changed. Restore or review local edits before updating.'
+                except Exception as error:
+                    results[service.id] = dict(status='error', message='Could not check this service. Check its source and repository access.')
+                    log.warning('Service update check failed service=%s type=%s', service.id, type(error).__name__)
+                results[service.id]['checked'] = checked
+            self.write_checks(results, checked)
+        except Exception as error:
+            self.set_state(message='Service update checks could not finish. Check the service catalog and installation sources.')
+            log.warning('Service update checks failed type=%s', type(error).__name__)
+        finally:
+            with self.lock:
+                self.checking = False
+            self.updates.operation.release()
+
+    def git_revision(self, directory):
+        revision = self.run(git_command('rev-parse', 'HEAD'), cwd=directory, timeout=30, capture=True)
+        if not re.fullmatch(r'[0-9a-f]{40,64}', revision):
+            raise StoreError('Could not determine the service Git version.')
+        return revision
+
+    def check_service(self, service, source, builtins):
+        if not source:
+            return dict(status='unknown', message='Set the update source to check this service.')
+        kind, value, current = source['kind'], source['source'], source['revision']
+        if kind == 'builtin':
+            if value != service.id or value not in builtins:
+                return dict(status='unknown', kind=kind, message='This built-in source is no longer available.')
+            latest = source_revision(builtins[value])
+            original_known = bool(current)
+            current = current or source_revision(service)
+            message = ('A built-in update is available.' if original_known else
+                       'Built-in source differs from installed files; the original version was not recorded.')
+        else:
+            value = repository_url(value)
+            output = self.run(git_command('ls-remote', '--exit-code', '--', value, 'HEAD'),
+                              cwd=self.root, timeout=60, capture=True)
+            if not re.fullmatch(r'[0-9a-f]{40,64}\s+HEAD', output):
+                raise StoreError('Could not determine the latest service Git version.')
+            latest = output.split()[0]
+            message = 'A Git update is available.'
+            if not current:
+                # Older installs did not retain Git metadata. Compare source in
+                # isolation; never import it or run its dependency/build steps.
+                with tempfile.TemporaryDirectory(prefix='.service-install-check-', dir=self.root) as temporary:
+                    package = Path(temporary) / 'source'
+                    self.run(git_command('clone', '--depth=1', '--no-recurse-submodules', '--', value, str(package)),
+                             cwd=self.root, timeout=180)
+                    latest = self.git_revision(package)
+                    shutil.rmtree(package / '.git')
+                    found = discover_services(Path(temporary))
+                    if set(found) != {service.id}:
+                        raise StoreError('The repository does not contain this service.')
+                    current = source_revision(service)
+                    if current == source_revision(found[service.id]):
+                        current = latest
+                        self.record_installation(service.id, kind, value, current,
+                            files=[path.relative_to(service.directory).as_posix() for path in source_files(service)],
+                            fingerprint=source_revision(service))
+                    else:
+                        message = 'Repository source differs from installed files; the original commit was not recorded.'
+        available = current != latest
+        return dict(status='available' if available else 'current', kind=kind, source=value,
+                    current=current, latest=latest, message=message if available else 'Up to date.')
 
     def catalog(self):
         installed = discover_services(self.root / 'services')
@@ -218,18 +482,328 @@ class ServiceStore:
             self.set_state(busy=False)
             self.updates.operation.release()
 
-    def run(self, args, *, cwd, timeout):
+    def reviewed_update(self, service_id, expected, installed, builtins, sources, checks):
+        service = installed.get(service_id)
+        source = sources.get(service_id)
+        if not source and service_id in builtins:
+            source = dict(kind='builtin', source=service_id, revision='')
+        check = checks.get(service_id, {})
+        if (not service or not source or check.get('status') != 'available'
+                or not re.fullmatch(r'[0-9a-f]{40,64}', expected or '')
+                or check.get('latest') != expected or check.get('kind') != source['kind']
+                or check.get('source') != source['source'] or not check.get('installed_fingerprint')):
+            raise StoreError('Check for updates and review the available version before updating this service.')
+        if check.get('blocked'):
+            raise StoreError(check['blocked'])
+        return service, dict(source), check['installed_fingerprint']
+
+    def update_all_plan(self):
+        installed, builtins = self.catalog()
+        sources = self.installations()
+        checks = self.snapshot()['checks']
+        operations, versions, untrusted, signature = [], {}, [], []
+        for service_id, check in sorted(checks.items()):
+            if check.get('status') != 'available' or check.get('blocked'):
+                continue
+            expected = check.get('latest', '')
+            try:
+                service, source, fingerprint = self.reviewed_update(service_id, expected, installed, builtins, sources, checks)
+            except StoreError:
+                continue
+            needs_review = source['kind'] == 'git' and not self.trusted_repository(source['source'])
+            if needs_review:
+                untrusted.append(dict(service=service.name, repository=source['source']))
+            operations.append((service, source, expected, fingerprint))
+            versions[service_id] = expected
+            signature.append([service_id, source['kind'], source['source'], expected, fingerprint, bool(needs_review)])
+        digest = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
+        return dict(operations=operations, versions=versions, untrusted=untrusted, digest=digest)
+
+    def start_update_all(self, versions, digest, *, confirmed=False):
+        if not self.updates.restart:
+            raise StoreError('Start DodoStack with .venv/bin/python server.py to update services.')
+        if not self.updates.operation.acquire(blocking=False):
+            raise StoreError('An update check or installation is already in progress. Try again shortly.')
+        try:
+            plan = self.update_all_plan()
+            if not plan['operations']:
+                raise StoreError('No services are ready to update. Check for updates or review blocked services.')
+            if not isinstance(versions, dict) or versions != plan['versions'] or digest != plan['digest']:
+                raise StoreError('The available update selection changed. Review it and try Update all again.')
+            if plan['untrusted'] and not confirmed:
+                raise UntrustedUpdates(plan['digest'])
+            self.set_state(busy=True, message=f"Preparing {len(plan['operations'])} service updates…")
+            with self.updates.requests:
+                self.updates.maintenance = True
+            Thread(target=self.apply_updates, args=(plan['operations'],), daemon=True, name='dodo-service-update-all').start()
+        except Exception as error:
+            self.set_state(busy=False)
+            with self.updates.requests:
+                self.updates.maintenance = False
+            self.updates.operation.release()
+            if isinstance(error, StoreError):
+                raise
+            log.warning('Bulk service update preparation failed type=%s', type(error).__name__)
+            raise StoreError('The service updates could not start. Try again shortly.') from None
+
+    def apply_updates(self, operations):
+        completed, failed, failure_details = [], [], []
+        keep_maintenance = False
+        try:
+            for number, (service, source, expected, fingerprint) in enumerate(operations, 1):
+                if self.updates.stopped.is_set():
+                    keep_maintenance = True
+                    break
+                self.set_state(message=f'Updating service {number}/{len(operations)}: {service.name}…')
+                result = self.apply_update(service, source, expected, fingerprint, batch=True)
+                (completed if result['success'] else failed).append(service.name)
+                if not result['success']:
+                    failure_details.append(f"{service.name}: {result.get('message', 'Update failed.')}")
+                if result['fatal']:
+                    keep_maintenance = True
+                    break
+            pending = len(operations) - len(completed) - len(failed)
+            message = f'Updated {len(completed)} service(s).'
+            if failed:
+                message += ' Failed: ' + '; '.join(failure_details)
+            if pending:
+                message += f' Not attempted: {pending}.'
+            if keep_maintenance:
+                message += ' Repair the installation and restart DodoStack; maintenance remains active.'
+            elif completed:
+                message += ' Service data and activation settings are preserved.'
+            self.set_state(message=message)
+            try:
+                self.save_result(message)
+            except OSError:
+                log.warning('Could not save bulk service update summary')
+            if completed and not keep_maintenance:
+                self.updates.stopped.set()
+                keep_maintenance = True
+                self.updates.restart()
+        except Exception as error:
+            keep_maintenance = True
+            self.set_state(message='Service updates stopped unexpectedly. Inspect the installation and restart DodoStack; maintenance remains active.')
+            log.error('Bulk service update failed type=%s', type(error).__name__)
+        finally:
+            if not keep_maintenance:
+                with self.updates.requests:
+                    self.updates.maintenance = False
+            self.set_state(busy=False)
+            self.updates.operation.release()
+
+    def start_update(self, service_id, expected, *, confirmed=False):
+        if not self.updates.restart:
+            raise StoreError('Start DodoStack with .venv/bin/python server.py to update services.')
+        if not self.updates.operation.acquire(blocking=False):
+            raise StoreError('An update check or installation is already in progress. Try again shortly.')
+        try:
+            installed, builtins = self.catalog()
+            service, source, fingerprint = self.reviewed_update(service_id, expected, installed, builtins,
+                                                               self.installations(), self.snapshot()['checks'])
+            if source['kind'] == 'git':
+                value = repository_url(source['source'])
+                if not self.trusted_repository(value) and not confirmed:
+                    raise UntrustedService('Review this publisher before updating.', repository=value,
+                                           service=service_id, revision=expected)
+            self.set_state(busy=True, message=f'Preparing {service.name} update…')
+            with self.updates.requests:
+                self.updates.maintenance = True
+            Thread(target=self.apply_update, args=(service, source, expected, fingerprint),
+                   daemon=True, name='dodo-service-update-install').start()
+        except Exception as error:
+            self.set_state(busy=False)
+            with self.updates.requests:
+                self.updates.maintenance = False
+            self.updates.operation.release()
+            if isinstance(error, StoreError):
+                raise
+            log.warning('Service update preparation failed type=%s', type(error).__name__)
+            raise StoreError('The service update could not start. Check the installation and try again.') from None
+
+    @staticmethod
+    def validate_backup_update(previous, replacement):
+        if previous.backup is None or replacement.backup is None:
+            raise StoreError('Services must declare their backup data paths before an automatic update.')
+        def paths(service):
+            return {item['path'].lstrip('/'): (item['kind'], item.get('env')) for item in service.backup['paths']}
+        new_paths = paths(replacement)
+        if any(new_paths.get(name) != settings for name, settings in paths(previous).items()):
+            raise StoreError('The update changes existing data locations. Migrate those locations manually before updating.')
+
+    def apply_update(self, previous, source, expected, reviewed_fingerprint, *, batch=False):
+        dependencies_started = False
+        restarting = False
+        changes = []
+        created_directories = []
+        metadata_changed = False
+        previous_sources = None
+        previous_checks = None
+        checks_changed = False
+        result = dict(success=False, fatal=False, message='')
+        # A failed rollback retains this directory for trusted local recovery.
+        temporary = None
+        retain_recovery = False
+        try:
+            temporary = Path(tempfile.mkdtemp(prefix='.service-install-update-', dir=self.root))
+            package = temporary / previous.directory.name
+            if source['kind'] == 'builtin':
+                builtin = discover_services(self.root / 'builtin').get(previous.id)
+                if not builtin:
+                    raise StoreError('The built-in source is no longer available.')
+                package.mkdir()
+                copy_builtin(builtin, package)
+                revision = None
+            else:
+                self.run(git_command('clone', '--depth=1', '--no-recurse-submodules', '--',
+                                     repository_url(source['source']), str(package)), cwd=self.root, timeout=180)
+                revision = self.git_revision(package)
+                shutil.rmtree(package / '.git')
+            replacement = self.validate(temporary, replacing=previous.id)
+            revision = revision or source_revision(replacement)
+            if revision != expected:
+                raise StoreError('The available version changed. Check for updates and review it again.')
+            self.validate_backup_update(previous, replacement)
+            payload_fingerprint = source_revision(replacement)
+            new_files = {path.relative_to(package).as_posix(): path for path in source_files(replacement)}
+            self.set_state(message='Waiting for active requests before updating…')
+            self.updates.drain()
+            if source_revision(previous) != reviewed_fingerprint:
+                raise StoreError('Installed service source changed after the check. Check again before updating.')
+            if source.get('fingerprint') and source['fingerprint'] != reviewed_fingerprint:
+                raise StoreError('Local service source has changed. Restore or review local edits before updating.')
+            old_files = {path.relative_to(previous.directory).as_posix(): path for path in source_files(previous)}
+            # Only known managed files may be removed; legacy/untracked extras stay intact.
+            removed = (set(source.get('files', [])) & set(old_files)) - set(new_files)
+            data_roots = [item['path'].lstrip('/') for item in replacement.backup['paths']]
+            removed = {name for name in removed if not any(name == root or name.startswith(root + '/') for root in data_roots)}
+            for name in new_files:
+                target = previous.directory / name
+                if target.is_symlink() or target.exists() and name not in old_files:
+                    raise StoreError('The update would overwrite a data path or change a file/directory layout.')
+                if target.exists() and 'files' in source and name not in source['files']:
+                    raise StoreError('An untracked local file conflicts with the update. Review that file before updating.')
+                for parent in target.parents:
+                    if parent == previous.directory.parent:
+                        break
+                    if parent.is_symlink() or parent.exists() and not parent.is_dir():
+                        raise StoreError('The update destination contains a link or incompatible directory.')
+            old_requirements = previous.directory / 'requirements.txt'
+            new_requirements = package / 'requirements.txt'
+            if new_requirements.is_file() and (not old_requirements.is_file()
+                    or old_requirements.read_bytes() != new_requirements.read_bytes()):
+                dependencies_started = True
+                self.set_state(message='Installing updated service requirements…')
+                self.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input',
+                          '-r', str(new_requirements)], cwd=package, timeout=900)
+            replacement = self.validate(temporary, replacing=previous.id)
+            self.validate_backup_update(previous, replacement)
+            if source_revision(previous) != reviewed_fingerprint:
+                raise StoreError('Installed source changed during update preparation. Check again before updating.')
+            # Build steps must not change the reviewed source payload.
+            if source_revision(replacement) != payload_fingerprint:
+                raise StoreError('The source payload changed during dependency installation.')
+            self.set_state(message=f'Updating {previous.name}…')
+            journal = temporary / 'rollback'
+            for name in sorted(set(new_files) | removed):
+                target = previous.directory / name
+                saved = journal / name
+                existed = name in old_files
+                if existed:
+                    saved.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(target, saved)
+                changes.append((target, saved if existed else None))
+                if name in new_files:
+                    missing = []
+                    parent = target.parent
+                    while parent != previous.directory and not parent.exists():
+                        missing.append(parent)
+                        parent = parent.parent
+                    for directory in reversed(missing):
+                        directory.mkdir()
+                        created_directories.append(directory)
+                    # Invalidate timestamp-based bytecode caches even for same-size edits.
+                    stamp = max(time.time(), saved.stat().st_mtime + 1 if existed else 0)
+                    os.utime(new_files[name], (stamp, stamp))
+                    os.replace(new_files[name], target)
+            installed = discover_services(self.root / 'services')[previous.id]
+            previous_sources = self.installations()
+            self.record_installation(previous.id, source['kind'], source['source'], expected,
+                                     files=list(new_files), fingerprint=source_revision(installed))
+            metadata_changed = True
+            self.save_result(f'Updated {previous.name}. Service data and activation settings are preserved.')
+            previous_checks = self.snapshot()
+            self.mark_updated(previous.id, self.installations()[previous.id], source_revision(installed))
+            checks_changed = True
+            if not batch:
+                self.updates.stopped.set()
+                self.updates.restart()
+                restarting = True
+            result['success'] = True
+            log.info('Updated service=%s version=%s', previous.id, expected)
+        except Exception as error:
+            for target, saved in reversed(changes):
+                try:
+                    if saved is not None:
+                        os.replace(saved, target)
+                    else:
+                        target.unlink(missing_ok=True)
+                except OSError:
+                    retain_recovery = True
+            for directory in reversed(created_directories):
+                try:
+                    directory.rmdir()
+                except OSError:
+                    pass
+            if metadata_changed:
+                try:
+                    self.write_json(self.installations_file, previous_sources)
+                except OSError:
+                    retain_recovery = True
+            if checks_changed:
+                try:
+                    self.write_checks(previous_checks['checks'], previous_checks['checked'])
+                except OSError:
+                    retain_recovery = True
+            message = str(error) if isinstance(error, (StoreError, UpdateError)) else 'The service update failed. Inspect the installation and try again.'
+            if dependencies_started or retain_recovery:
+                restarting = True
+                result['fatal'] = True
+                message += ' Repair the installation and restart DodoStack; maintenance remains active.'
+            if retain_recovery:
+                log.error('Service source rollback incomplete; recovery directory=%s', temporary.name)
+            result['message'] = message
+            self.set_state(message=message)
+            log.warning('Service update failed service=%s type=%s', previous.id, type(error).__name__)
+            try:
+                self.save_result(message)
+            except OSError:
+                pass
+        finally:
+            if temporary is not None and not retain_recovery:
+                shutil.rmtree(temporary, ignore_errors=True)
+            if not restarting and not batch:
+                with self.updates.requests:
+                    self.updates.maintenance = False
+            if not batch:
+                self.set_state(busy=False)
+                self.updates.operation.release()
+        return result
+
+    def run(self, args, *, cwd, timeout, capture=False):
         try:
             # Child output can contain credentials or package-controlled text.
-            result = subprocess.run(args, cwd=cwd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                    timeout=timeout, env={**os.environ, 'GIT_TERMINAL_PROMPT': '0',
+            result = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL, text=True, timeout=timeout,
+                                    env={**os.environ, 'GIT_TERMINAL_PROMPT': '0',
                                                          'GCM_INTERACTIVE': 'never'})
         except (OSError, subprocess.TimeoutExpired):
             raise StoreError("An installation command could not finish. Check Git, connectivity and the Python environment.") from None
         if result.returncode:
             raise StoreError("Installation failed. Check repository access, requirements and available disk space.")
+        return result.stdout.strip() if capture else None
 
-    def validate(self, stage):
+    def validate(self, stage, *, replacing=None):
         # Reject links before inspecting manifests or requirements.
         for path in stage.rglob('*'):
             if path.is_symlink() or not (path.is_dir() or path.is_file()):
@@ -247,9 +821,11 @@ class ServiceStore:
             installed = discover_services(self.root / 'services')
         except ServiceConfigError:
             raise StoreError("The service manifest is invalid.") from None
-        if service.id in installed:
+        if replacing and service.id != replacing:
+            raise StoreError('The update repository contains a different service.')
+        if service.id in installed and service.id != replacing:
             raise StoreError("A service with this ID is already installed.")
-        commands = {name for item in installed.values() for name in item.commands}
+        commands = {name for item in installed.values() if item.id != replacing for name in item.commands}
         if commands.intersection(service.commands):
             raise StoreError("A service command conflicts with an installed service.")
         return service
@@ -268,6 +844,8 @@ class ServiceStore:
     def install(self, kind, value):
         dependencies_started = False
         published = None
+        previous_sources = None
+        source_recorded = False
         restarting = False
         try:
             with tempfile.TemporaryDirectory(prefix='.service-install-', dir=self.root) as temporary:
@@ -280,11 +858,13 @@ class ServiceStore:
                 else:
                     package = stage / 'download'
                     self.set_state(message="Downloading Git repository…")
-                    self.run(['git', '-c', 'core.hooksPath=/dev/null', '-c', 'http.followRedirects=false', '-c', 'protocol.allow=never',
-                              '-c', 'protocol.https.allow=always', 'clone', '--depth=1',
-                              '--no-recurse-submodules', '--', value, str(package)], cwd=self.root, timeout=180)
+                    self.run(git_command('clone', '--depth=1', '--no-recurse-submodules', '--', value, str(package)),
+                             cwd=self.root, timeout=180)
+                    revision = self.git_revision(package)
                     shutil.rmtree(package / '.git')
                 service = self.validate(stage)
+                if kind == 'builtin':
+                    revision = source_revision(service)
                 # Built-ins keep their package names; Git IDs are normalized to Python names.
                 name = package.name if kind == 'builtin' else service.id.replace('-', '_')
                 if not name.isidentifier():
@@ -304,11 +884,16 @@ class ServiceStore:
                               '--no-input', '-r', str(requirements)], cwd=package, timeout=900)
                 # Validate again after package build steps and before publishing.
                 service = self.validate(stage)
+                files = [path.relative_to(service.directory).as_posix() for path in source_files(service)]
+                fingerprint = source_revision(service)
                 destination.parent.mkdir(exist_ok=True)
                 if destination.parent.is_symlink() or destination.exists() or destination.is_symlink():
                     raise StoreError("The destination directory changed; no files were replaced.")
                 package.rename(destination)
                 published = destination
+                previous_sources = self.installations()
+                self.record_installation(service.id, kind, value, revision, files=files, fingerprint=fingerprint)
+                source_recorded = True
                 message = f"Installed {service.name}. DodoStack restarted to activate the service."
                 self.save_result(message)
                 self.set_state(message="Restarting DodoStack to activate the service…")
@@ -317,9 +902,21 @@ class ServiceStore:
                 restarting = True
                 log.info("Installed service=%s; restarting", service.id)
         except Exception as error:
+            rollback_failed = False
             if published is not None:
-                shutil.rmtree(published)
+                try:
+                    shutil.rmtree(published)
+                except OSError:
+                    rollback_failed = True
+            if source_recorded:
+                try:
+                    self.write_json(self.installations_file, previous_sources)
+                except OSError:
+                    rollback_failed = True
             message = str(error) if isinstance(error, (StoreError, UpdateError)) else "Service installation failed. Inspect the installation and try again."
+            if rollback_failed:
+                restarting = True
+                message += ' Installation rollback needs repair; maintenance remains active.'
             if dependencies_started:
                 # pip can partially change the shared environment even on failure.
                 restarting = True

@@ -1,9 +1,11 @@
 """Service installs use temporary source trees, local Git and stubbed pip."""
 import http.client
+from html import unescape
 from contextlib import redirect_stderr
 import io
 import json
 import os
+import re
 from pathlib import Path
 import socket
 import sqlite3
@@ -291,7 +293,7 @@ class StoreTests(unittest.TestCase):
             # Production permits HTTPS only. This isolated fixture explicitly enables local transport.
             args = list(args)
             args[1:1] = ['-c', 'protocol.file.allow=always']
-            run(args, **kwargs)
+            return run(args, **kwargs)
         with patch.object(self.store, 'run', side_effect=local_clone):
             self.install('git', str(remote))
             self.assertTrue((self.root / 'services/service_9_git_example/service.json').is_file())
@@ -368,6 +370,43 @@ print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf
                     self.assertTrue((root / 'services/dodokey/app.py').is_file())
                     self.assertFalse((root / 'builtin/dodokey/instance').exists())
                     self.assertEqual(call('/static/branding/dodokey.png')[0], 200)
+                    wait_for(lambda: b'Up to date.' in call('/admin/servicestore')[1])
+                    builtin = root / 'builtin/dodokey/app.py'
+                    builtin.write_text(builtin.read_text() + '\n# Fixture upstream update\n')
+                    result = call('/admin/servicestore/check', {'csrf': credentials['csrf']})
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore')
+                    wait_for(lambda: b'A built-in update is available.' in call('/admin/servicestore')[1])
+                    self.assertNotIn('Fixture upstream update', (root / 'services/dodokey/app.py').read_text())
+                    body = call('/admin/servicestore')[1]
+                    self.assertIn(b'aria-label="Update DodoKey"', body)
+                    expected = json.loads((root / 'instance/service-updates.json').read_text())['services']['dodokey']['latest']
+                    result = call('/admin/servicestore/update', {'csrf': credentials['csrf'], 'service': 'dodokey', 'version': expected})
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore/maintenance')
+                    wait_for(lambda: b'Updated DodoKey.' in call('/admin/servicestore')[1])
+                    wait_for(lambda: b'Up to date.' in call('/admin/servicestore')[1])
+                    self.assertIn('Fixture upstream update', (root / 'services/dodokey/app.py').read_text())
+                    result = call('/admin/servicestore/install', {'csrf': credentials['csrf'], 'source': 'builtin', 'service': 'dodomail'})
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore/maintenance')
+                    wait_for(lambda: b'Installed DodoMail.' in call('/admin/servicestore')[1])
+                    wait_for(lambda: b'type="submit">Check for updates</button>' in call('/admin/servicestore')[1])
+                    for service in ('dodokey', 'dodomail'):
+                        upstream = root / 'builtin' / service / 'app.py'
+                        upstream.write_text(upstream.read_text() + '\n# Batch update fixture\n')
+                    call('/admin/servicestore/check', {'csrf': credentials['csrf']})
+                    body = wait_for(lambda: (lambda result: result[1] if b'Updates (2)' in result[1]
+                        and b'type="submit">Update all</button>' in result[1] else None)(call('/admin/servicestore')))
+                    versions = unescape(re.search(rb'name="versions" value="([^"]+)"', body).group(1).decode())
+                    plan = re.search(rb'name="plan" value="([^"]+)"', body).group(1).decode()
+                    result = call('/admin/servicestore/update-all', {'csrf': credentials['csrf'], 'versions': versions, 'plan': plan})
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore/maintenance')
+                    body = wait_for(lambda: (lambda result: result[1] if result[0] == 200 and b'Updated 2 service(s).' in result[1]
+                        else None)(call('/admin/servicestore')))
+                    self.assertIn(b'Updates (0)', body)
+                    self.assertNotIn(b'Update available', body)
+                    for service in ('dodokey', 'dodomail'):
+                        self.assertIn('Batch update fixture', (root / 'services' / service / 'app.py').read_text())
+                    for action in ('toggle', 'update'):
+                        self.assertEqual(call('/admin/servicestore/' + action)[2]['Location'], '/admin/servicestore')
                     status, _, headers = call('/', host='dodokey.localhost', authenticated=False)
                     self.assertEqual(status, 303)
                     authorize = urlsplit(headers['Location'])
