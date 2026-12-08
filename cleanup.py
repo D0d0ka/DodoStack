@@ -20,7 +20,7 @@ def main():
 def run_services(args):
     root = Path(__file__).resolve().parent
     failed = False
-    services = list(discover_services(root / 'subsites').values())
+    services = list(discover_services(root / 'services').values())
     progress = Progress('Services', len(services), heartbeat=False)
     for service in services:
         progress.label = f'Services: {service.name}'

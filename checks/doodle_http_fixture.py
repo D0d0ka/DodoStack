@@ -4,7 +4,7 @@ import http.client
 import threading
 import time
 import server
-from subsites.doodle import database
+from services.doodle import database
 
 httpd = server.DodoServer(('127.0.0.1', 0), None)
 thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -27,6 +27,9 @@ def session(user, audience):
                                   'ver': server.accounts.session_version(user['id']), 'exp': int(time.time()) + 600})
     return name + '=' + value
 try:
+    server.accounts.register('bootstrap', 'strongfixturepassword', 'bootstrap@example.com', birth_date='2000-01-01',
+        first_name='Test', last_name='Owner', dmail_local='bootstrap', approved=True,
+        terms_version=server.accounts.current_terms()['id'])
     assert call('localhost', '/')[0] == 200
     assert call('doodle.localhost', '/api/search?q=dodo')[0] == 401
     assert call('doodle.localhost', '/search')[0] == 303

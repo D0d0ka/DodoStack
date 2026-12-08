@@ -14,10 +14,10 @@ from urllib.parse import urlencode
 
 from sqlalchemy import event
 import server
-from subsites.dodobook import server as book
-from subsites.dodocalender import app as calendar
-from subsites.DodoTV.app.extensions import db as tvdb
-from subsites.DodoTV.app.models import Movie, TVShow
+from services.dodobook import server as book
+from services.dodocalender import app as calendar
+from services.DodoTV.app.extensions import db as tvdb
+from services.DodoTV.app.models import Movie, TVShow
 
 
 class ServiceChecks(unittest.TestCase):
@@ -28,6 +28,9 @@ class ServiceChecks(unittest.TestCase):
         cls.thread.start()
         cls.port = cls.httpd.server_address[1]
         cls.identity = server.HOST_ROUTES['localhost'][0]
+        cls.bootstrap = server.accounts.register('bootstrap', 'fixturepassword', 'bootstrap@example.com',
+            birth_date='2000-01-01', first_name='Test', last_name='Owner', dmail_local='bootstrap', approved=True,
+            terms_version=server.accounts.current_terms()['id'])
         cls.users = [server.accounts.register(name, 'fixturepassword', name + '@example.com',
                     birth_date='2000-01-01', first_name='Test', last_name='Fixture',
                     dmail_local=name, approved=True) for name in ('alice', 'bob', 'outsider')]
@@ -292,12 +295,12 @@ class ServiceChecks(unittest.TestCase):
                 data=urlencode({'subject': 'Workspace announcement <test>', 'body': 'Private broadcast <script>'}))
             self.assertEqual(status, 303)
             self.assertEqual(headers['Location'], path)
-            self.assertIn('Announcement sent to 3 users.', self.call('server', path)[1])
+            self.assertIn('Announcement sent to 4 users.', self.call('server', path)[1])
             with closing(server.accounts.connect()) as db:
                 rows = db.execute('SELECT id, recipient_id, is_read, folder FROM mail_messages WHERE sender=?',
                                   (ANNOUNCEMENTS_ADDRESS,)).fetchall()
-            self.assertEqual({row['recipient_id'] for row in rows}, {user['id'] for user in self.users})
-            self.assertEqual(len(rows), 3)
+            self.assertEqual({row['recipient_id'] for row in rows}, {user['id'] for user in self.users} | {self.bootstrap['id']})
+            self.assertEqual(len(rows), 4)
             self.assertTrue(all(row['is_read'] == 0 and row['folder'] == 'inbox' for row in rows))
             message_id = next(row['id'] for row in rows if row['recipient_id'] == self.users[0]['id'])
             status, body, _ = self.call('dodomail', f'/messages/{message_id}')
@@ -343,7 +346,7 @@ class ServiceChecks(unittest.TestCase):
         self.assertEqual(json.loads(self.call('dodokey', '/api/vault')[1])['vault'], vault)
 
     def test_todo_accounts_and_csrf(self):
-        from subsites.todo import app as todo
+        from services.todo import app as todo
         with closing(todo.get_db()) as db, db:
             task_id = db.execute('INSERT INTO todos(title,user_id) VALUES (?,?)',
                                  ('Private todo fixture', self.users[0]['id'])).lastrowid

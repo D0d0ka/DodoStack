@@ -17,8 +17,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from dodo.cleanup import Cleanup, compact_only
-from subsites.dodobook.cleanup import cleanup as book_cleanup, FIELDS as BOOK_FIELDS
-from subsites.DodoTV.cleanup import cleanup as tv_cleanup, FIELDS as TV_FIELDS
+from builtin.dodobook.cleanup import cleanup as book_cleanup, FIELDS as BOOK_FIELDS
+from builtin.DodoTV.cleanup import cleanup as tv_cleanup, FIELDS as TV_FIELDS
 
 NOW = 1_800_000_000
 OLD = NOW - 3 * 86400
@@ -195,8 +195,8 @@ class CleanupTests(unittest.TestCase):
         (self.base / 'dodo').mkdir()
         for filename in ('__init__.py', 'cleanup.py', 'services.py'):
             shutil.copy(ROOT / 'dodo' / filename, self.base / 'dodo')
-        for manifest in (ROOT / 'subsites').glob('*/service.json'):
-            base = self.base / 'subsites' / manifest.parent.name
+        for manifest in (ROOT / 'builtin').glob('*/service.json'):
+            base = self.base / 'services' / manifest.parent.name
             base.mkdir(parents=True)
             shutil.copy(manifest, base)
             shutil.copy(manifest.parent / 'cleanup.py', base)
@@ -224,13 +224,13 @@ class CleanupTests(unittest.TestCase):
     def test_root_applies_each_service_to_its_own_store_and_preserves_user_data(self):
         self.runner_workspace()
         paths = {
-            'dodobook': self.base / 'subsites/dodobook/instance/dodobook.db',
-            'dodotv': self.base / 'subsites/DodoTV/instance/dodotv.db',
-            'dodokey': self.base / 'subsites/dodokey/instance/vaults.sqlite3',
-            'todo': self.base / 'subsites/todo/instance/todos.sqlite3',
-            'dodocalender': self.base / 'subsites/dodocalender/instance/calendar.sqlite3',
+            'dodobook': self.base / 'services/dodobook/instance/dodobook.db',
+            'dodotv': self.base / 'services/DodoTV/instance/dodotv.db',
+            'dodokey': self.base / 'services/dodokey/instance/vaults.sqlite3',
+            'todo': self.base / 'services/todo/instance/todos.sqlite3',
+            'dodocalender': self.base / 'services/dodocalender/instance/calendar.sqlite3',
             'dodomail': self.base / 'instance/accounts.sqlite3',
-            'doodle': self.base / 'subsites/doodle/doodle.db',
+            'doodle': self.base / 'services/doodle/doodle.db',
         }
         for name, path in paths.items():
             self.schema(path, BOOK_FIELDS if name == 'dodobook' else TV_FIELDS if name == 'dodotv' else {})
@@ -242,8 +242,8 @@ class CleanupTests(unittest.TestCase):
                 if name == 'dodomail':
                     db.execute('CREATE TABLE redeemed_tickets (nonce TEXT, expires INTEGER)')
                     db.executemany('INSERT INTO redeemed_tickets VALUES (?, ?)', [('expired', 0), ('valid', 9999999999)])
-        book_orphan = self.file(self.base / 'subsites/dodobook/static/uploads/postpictures/orphan.png', 0)
-        tv_orphan = self.file(self.base / 'subsites/DodoTV/uploads/movies/orphan.mp4', 0)
+        book_orphan = self.file(self.base / 'services/dodobook/static/uploads/postpictures/orphan.png', 0)
+        tv_orphan = self.file(self.base / 'services/DodoTV/uploads/movies/orphan.mp4', 0)
         root_video = self.file(self.base / 'video.mp4', 0)
         env = {k: v for k, v in os.environ.items() if k not in ('DATABASE_URL', 'UPLOAD_FOLDER', 'PYTHONPATH')}
         result = subprocess.run([sys.executable, str(self.base / 'cleanup.py'), '--apply'],
@@ -266,21 +266,21 @@ class CleanupTests(unittest.TestCase):
         db_path, upload = self.tv_schema()
         orphan = self.file(upload / 'movies/external-orphan.mp4', 0)
         env = dict(os.environ, DATABASE_URL=f'sqlite:///{db_path}', UPLOAD_FOLDER=str(upload))
-        result = subprocess.run([sys.executable, str(self.base / 'subsites/DodoTV/cleanup.py'), '--apply'],
+        result = subprocess.run([sys.executable, str(self.base / 'services/DodoTV/cleanup.py'), '--apply'],
                                 cwd=self.base, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertFalse(orphan.exists())
 
     def test_root_continues_after_failure_and_discovers_new_service(self):
         self.runner_workspace()
-        extra = self.base / 'subsites' / 'added'
+        extra = self.base / 'services' / 'added'
         extra.mkdir()
         (extra / 'app.py').write_text('raise RuntimeError("Do not import")')
         (extra / 'logo.png').write_bytes(b'png')
         (extra / 'service.json').write_text(json.dumps(dict(
             id='added', name='Added', description='Test', entrypoint='app:app', logo='logo.png', order=999)))
         (extra / 'cleanup.py').write_text('print("Additional service checked")')
-        (self.base / 'subsites/dodomail/cleanup.py').write_text('raise SystemExit(3)')
+        (self.base / 'services/dodomail/cleanup.py').write_text('raise SystemExit(3)')
         result = subprocess.run([sys.executable, str(self.base / 'cleanup.py')], cwd=self.base,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
@@ -318,7 +318,7 @@ class CleanupTests(unittest.TestCase):
     def test_root_ctrl_c_interrupts_sqlite_and_stops_remaining_services(self):
         self.runner_workspace()
         # A long SQLite statement exercises SIGINT delivery during native code.
-        script = self.base / 'subsites/dodomail/cleanup.py'
+        script = self.base / 'services/dodomail/cleanup.py'
         script.write_text('''from pathlib import Path
 import sys
 ROOT = Path(__file__).resolve().parents[2]

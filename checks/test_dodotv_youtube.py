@@ -13,12 +13,12 @@ from werkzeug.test import Client
 from werkzeug.wrappers import Response
 
 from dodo.auth import AccountStore, Identity
-from subsites.DodoTV.app import create_app
-from subsites.DodoTV.app.config import TestConfig
-from subsites.DodoTV.app.extensions import db
-from subsites.DodoTV.app.models import Episode, Movie, Season, TVShow
-from subsites.DodoTV.app.utils.media import MediaError
-from subsites.DodoTV.app.utils.youtube import youtube_url
+from builtin.DodoTV.app import create_app
+from builtin.DodoTV.app.config import TestConfig
+from builtin.DodoTV.app.extensions import db
+from builtin.DodoTV.app.models import Episode, Movie, Season, TVShow
+from builtin.DodoTV.app.utils.media import MediaError
+from builtin.DodoTV.app.utils.youtube import youtube_url
 
 
 class YouTubeImportTests(unittest.TestCase):
@@ -42,7 +42,7 @@ class YouTubeImportTests(unittest.TestCase):
             FFMPEG_BINARY = cls.ffmpeg
             FFPROBE_BINARY = cls.ffprobe
             FRAME_COUNT = 1
-        with patch('subsites.DodoTV.app.BASE_DIR', cls.root):
+        with patch('builtin.DodoTV.app.BASE_DIR', cls.root):
             cls.app = create_app(Config)
         accounts = AccountStore(cls.root / 'accounts.sqlite3', 'isolated-test-key')
         cls.identity = Identity(accounts, {'dodotv': 'dodotv.localhost'}, 8000)
@@ -186,7 +186,7 @@ class YouTubeImportTests(unittest.TestCase):
             movie = Movie.query.filter_by(title='Preserve existing').one()
             movie_id, video, subtitle = movie.id, movie.video_path, movie.subtitles[0].file_path
         before = {p for p in (self.root / 'uploads').rglob('*') if p.is_file()}
-        with patch('subsites.DodoTV.app.blueprints.admin.add_frames_to_db', side_effect=RuntimeError('fixture failure')):
+        with patch('builtin.DodoTV.app.blueprints.admin.add_frames_to_db', side_effect=RuntimeError('fixture failure')):
             with self.assertLogs(self.app.logger, level='ERROR'):
                 response = self.submit(f'/admin/movies/{movie_id}/edit', title='Failed replacement')
         self.assertEqual(response.status_code, 500)
@@ -199,7 +199,7 @@ class YouTubeImportTests(unittest.TestCase):
 
     def test_download_failure_rolls_back_and_cleans_temp(self):
         before = set((self.root / 'uploads').rglob('*'))
-        with patch('subsites.DodoTV.app.utils.youtube.save_subtitle', side_effect=MediaError('Bad subtitle')):
+        with patch('builtin.DodoTV.app.utils.youtube.save_subtitle', side_effect=MediaError('Bad subtitle')):
             response = self.submit('/admin/movies/new', title='Failed import')
         self.assertEqual(response.status_code, 200)
         self.assertIn('Bad subtitle', response.text)

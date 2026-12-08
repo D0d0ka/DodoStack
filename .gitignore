@@ -16,3 +16,7 @@ instance/
 *.bak
 extracted_backup/
 extracted_backup.zip
+
+# installed services
+services/
+.service-install-*/

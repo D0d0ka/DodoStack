@@ -344,6 +344,107 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
 </main>""")
 
 
+def admin_servicestore(state, installed, builtins, tabs, token, *, username, message="",
+                       repositories=None, disabled=None, confirmation=None):
+    from .servicestore import github_repository
+    from urllib.parse import urlsplit
+    repositories = repositories or {'repositories': [], 'trusted_github_accounts': []}
+    disabled = disabled or set()
+    inactive = ' disabled' if state['busy'] or not state['can_install'] else ''
+    csrf = f'<input type="hidden" name="csrf" value="{safe(token)}">'
+    alert = f'<p class="store-alert" role="alert">{safe(message)}</p>' if message else ''
+    cards = []
+
+    def installed_action(service):
+        enabled = service.id not in disabled
+        return f'''<form method="post" action="/admin/servicestore/toggle">{csrf}
+          <input type="hidden" name="service" value="{safe(service.id)}">
+          <input type="hidden" name="enabled" value="{'no' if enabled else 'yes'}">
+          <button class="button {'store-secondary' if enabled else 'primary'}" type="submit"{inactive}>{'Disable' if enabled else 'Enable'}</button>
+        </form>'''
+
+    def local_card(service, builtin):
+        present = service.id in installed
+        status = 'Disabled' if present and service.id in disabled else 'Installed' if present else 'Built-in'
+        action = installed_action(service) if present else f'''<form method="post" action="/admin/servicestore/install">{csrf}
+          <input type="hidden" name="source" value="builtin"><input type="hidden" name="service" value="{safe(service.id)}">
+          <button class="button primary" type="submit"{inactive}>Install {safe(service.name)}</button></form>'''
+        tags = ('builtin ' if builtin else 'community ') + ('installed' if present else '')
+        return f'''<article class="store-card" data-store-tags="{tags}" data-store-search="{safe(service.name + ' ' + service.description)}">
+          <div class="store-card-top"><img class="store-logo" src="/static/servicestore/{safe(service.id)}.png" alt="" width="56" height="56">
+          <span class="store-badge {'store-badge-muted' if status == 'Disabled' else ''}">{status}</span></div>
+          <h3>{safe(service.name)}</h3><p>{safe(service.description)}</p>
+          <footer><span>{'By DodoStack' if builtin else 'Installed service'}</span>{action}</footer></article>'''
+
+    for service in builtins.values():
+        cards.append(local_card(installed.get(service.id, service), True))
+    for service in installed.values():
+        if service.id not in builtins:
+            cards.append(local_card(service, False))
+    for url in repositories['repositories']:
+        github = github_repository(url)
+        parts = urlsplit(url)
+        owner = github[0] if github else parts.hostname
+        name = github[1] if github else parts.path.rstrip('/').split('/')[-1].removesuffix('.git')
+        trusted = bool(github and owner.lower() in repositories['trusted_github_accounts'])
+        badge = 'Trusted publisher' if trusted else 'Community'
+        cards.append(f'''<article class="store-card" data-store-tags="community" data-store-search="{safe(name + ' ' + owner)}">
+          <div class="store-card-top"><span class="store-git-icon" aria-hidden="true">↗</span><span class="store-badge {'store-badge-muted' if not trusted else ''}">{badge}</span></div>
+          <h3>{safe(name)}</h3><p>From {safe(owner)}. Add this service to your workspace from its Git repository.</p>
+          <a class="store-repository" href="{safe(url)}" target="_blank" rel="noopener noreferrer">View repository ↗</a>
+          <footer><span>{safe(owner)}</span><form method="post" action="/admin/servicestore/install">{csrf}
+          <input type="hidden" name="source" value="git"><input type="hidden" name="repository" value="{safe(url)}">
+          <button class="button primary" type="submit"{inactive}>{'Install' if trusted else 'Review &amp; install'}</button></form></footer></article>''')
+    warning = ''
+    if confirmation:
+        warning = f'''<section class="store-warning" role="alert" id="publisher-warning">
+          <span class="store-eyebrow">Review before installing</span><h2>This service may be unsafe</h2>
+          <p>This repository is not from a trusted GitHub account in your catalog. Its code and dependencies
+          can access this server and its data. Review the source and publisher before continuing.</p>
+          <p class="store-url">{safe(confirmation)}</p>
+          <form method="post" action="/admin/servicestore/install">{csrf}
+            <input type="hidden" name="source" value="git"><input type="hidden" name="repository" value="{safe(confirmation)}">
+            <label class="store-confirm"><input type="checkbox" name="confirm_untrusted" value="yes" required>
+              I understand the risk and want to install this repository.</label>
+            <div class="store-warning-actions"><button class="button primary" type="submit"{inactive}>Install anyway</button>
+            <a class="button store-secondary" href="/admin/servicestore">Cancel</a></div>
+          </form></section>'''
+    unavailable = ('' if state['can_install'] else
+        '<p class="store-alert">Start DodoStack with <code>.venv/bin/python server.py</code> to enable installation.</p>')
+    trusted_names = ', '.join(repositories['trusted_github_accounts']) or 'No trusted accounts configured'
+    html = document('Service Store', f'''
+{header(account_menu(username, token))} {admin_navigation(tabs, "servicestore")}
+<main class="workspace service-store">
+  <section class="store-hero"><div><span class="store-eyebrow">DodoStack marketplace</span>
+    <h1>Service Store</h1><p>Your workspace, your services. Discover something useful and make it your own.</p>
+    <a class="store-hero-link" href="#install-from-git">Have a repository? Install from Git ↗</a></div>
+    <div class="store-stat"><strong>{len(installed) - len(disabled.intersection(installed))}</strong><span>active services</span></div></section>
+  {alert}{unavailable}{warning}
+  <p class="store-status" role="status">{safe(state['message'])}</p>
+  <section class="store-discover" aria-labelledby="store-discover-title">
+    <div class="store-heading"><div><span class="store-eyebrow">Find your next service</span><h2 id="store-discover-title">Explore the collection</h2></div>
+      <label class="store-search">Search services<input type="search" id="store-search" placeholder="Search services…" autocomplete="off"></label></div>
+    <div class="store-filters" aria-label="Filter services">
+      <button type="button" data-store-filter="all" aria-pressed="true">All services</button>
+      <button type="button" data-store-filter="builtin" aria-pressed="false">Built-in services</button>
+      <button type="button" data-store-filter="community" aria-pressed="false">Community</button>
+      <button type="button" data-store-filter="installed" aria-pressed="false">Installed services</button></div>
+    <div class="store-grid">{''.join(cards) or '<p>No services in this collection yet.</p>'}</div>
+    <p id="store-empty" hidden>No services match your search.</p>
+  </section>
+  <section class="store-git-panel" id="install-from-git"><div><span class="store-eyebrow">Bring your own</span>
+    <h2>Install from Git</h2><p>Paste an HTTPS clone URL from GitHub, GitLab, Codeberg or another Git host.
+    Your services stay on this server. Installation includes dependencies and an automatic restart.</p>
+    <p>Disable a service at any time to hide it and stop it running. Its files and data stay in place.</p></div>
+    <form method="post" action="/admin/servicestore/install">{csrf}<input type="hidden" name="source" value="git">
+      <label for="service-repository">Repository URL</label><input id="service-repository" type="url" name="repository"
+        placeholder="https://github.com/owner/service.git" maxlength="2048" required>
+      <button class="button primary" type="submit"{inactive}>Continue</button></form></section>
+  <p class="store-trust-note">Trusted GitHub accounts: {safe(trusted_names)}. Trust is configured by the workspace owner.</p>
+</main><script src="/static/servicestore.js" defer></script>''')
+    return html.replace('</head>', '<link rel="stylesheet" href="/static/servicestore.css"></head>')
+
+
 def admin_updates(state, tabs, token, *, username, message=""):
     disabled = ' disabled' if state["busy"] else ''
     install_disabled = (' disabled' if state["busy"] or not state["available"] or state["blocked"]

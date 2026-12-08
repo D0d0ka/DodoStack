@@ -32,5 +32,5 @@ def configure_logging(debug):
     handler = logging.StreamHandler()
     handler.setFormatter(DiagnosticFormatter(debug))
     logging.basicConfig(level=logging.WARNING, handlers=[handler], force=True)
-    for name in ("dodo", "subsites"):
+    for name in ("dodo", "services"):
         logging.getLogger(name).setLevel(logging.DEBUG if debug else logging.INFO)

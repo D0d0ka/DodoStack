@@ -19,7 +19,7 @@ class DodoBookOnboardingTests(unittest.TestCase):
     def setUpClass(cls):
         cls.temp = tempfile.TemporaryDirectory(prefix='dodobook-onboarding-')
         cls.root = Path(cls.temp.name)
-        source = Path(__file__).resolve().parents[1] / 'subsites' / 'dodobook'
+        source = Path(__file__).resolve().parents[1] / 'builtin' / 'dodobook'
         service = cls.root / 'dodobook'
         shutil.copytree(source, service, ignore=shutil.ignore_patterns('uploads', 'instance', '__pycache__', '.env'))
         (service / 'instance').mkdir()

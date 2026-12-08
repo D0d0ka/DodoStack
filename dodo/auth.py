@@ -141,6 +141,13 @@ class AccountStore:
                            (json.dumps(list(ADMIN_PERMISSIONS)),))
                 db.execute("UPDATE users SET is_owner=1 WHERE id=(SELECT id FROM users "
                            "WHERE is_admin=1 AND approved=1 ORDER BY id LIMIT 1)")
+            db.execute("CREATE TABLE IF NOT EXISTS account_migrations (name TEXT PRIMARY KEY)")
+            if not db.execute("SELECT 1 FROM account_migrations WHERE name='first-account-owner'").fetchone():
+                # Repair installations created before registration bootstrapped ownership.
+                if not db.execute("SELECT 1 FROM users WHERE is_owner=1").fetchone():
+                    db.execute("UPDATE users SET is_owner=1,is_admin=1,approved=1 "
+                               "WHERE id=(SELECT min(id) FROM users)")
+                db.execute("INSERT INTO account_migrations(name) VALUES ('first-account-owner')")
             db.execute("CREATE INDEX IF NOT EXISTS users_email_lower ON users(lower(email))")
             db.execute("""CREATE TABLE IF NOT EXISTS terms_versions (
                 id INTEGER PRIMARY KEY AUTOINCREMENT, body TEXT NOT NULL,
@@ -425,10 +432,15 @@ class AccountStore:
                 "SELECT 1 FROM users WHERE dmail_address=?", (address,),
             ).fetchone():
                 raise DmailAddressTaken
+            # Serialize this decision with insertion. Never bootstrap again after
+            # accounts have been deleted: shared IDs and their sequence survive.
+            first_account = not db.execute("SELECT 1 FROM sqlite_sequence WHERE name='users' AND seq>0").fetchone()
+            approved = bool(approved or first_account)
             cursor = db.execute(
                 """INSERT INTO users(username,password_hash,email,birth_date,real_name,dmail_address,
-                    approved,session_version) VALUES (?,?,?,?,?,?,?,?)""",
-                (username, password_hash, email, birth_date, real_name, address, approved, secrets.randbits(52)),
+                    approved,session_version,is_owner,is_admin) VALUES (?,?,?,?,?,?,?,?,?,?)""",
+                (username, password_hash, email, birth_date, real_name, address, approved, secrets.randbits(52),
+                 first_account, first_account),
             )
             if terms_version is not None:
                 self.record_acceptance(db, cursor.lastrowid, terms_version)
@@ -484,6 +496,7 @@ class Identity:
         tabs = {key: value for key, value in self.admin_tabs.items() if can_admin(user, key)}
         if user and user.get("approved") and user.get("is_owner"):
             tabs["updates"] = ("Updates", "/admin/updates")
+            tabs["servicestore"] = ("Service Store", "/admin/servicestore")
         return tabs
 
     def form_token(self, request):

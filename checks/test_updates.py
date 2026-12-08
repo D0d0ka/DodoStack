@@ -230,14 +230,8 @@ class MaintenanceTests(unittest.TestCase):
             remote = base / "remote"
             local = base / "local"
             remote.mkdir()
-            names = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-                                            cwd=repo).decode().split("\0")
-            for name in filter(None, names):
-                source = repo / name
-                if source.is_file():
-                    destination = remote / name
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, destination)
+            from checks.workspace_fixture import copy_workspace
+            copy_workspace(repo, remote)
             def git(root, *args):
                 return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.PIPE, text=True).strip()
             git(remote, "init", "-b", "main")
@@ -332,14 +326,8 @@ print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory(prefix="dodo-update-http-") as temp:
             root = Path(temp)
-            names = subprocess.check_output(["git", "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-                                            cwd=repo).decode().split("\0")
-            for name in filter(None, names):
-                source = repo / name
-                if source.is_file():
-                    destination = root / name
-                    destination.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, destination)
+            from checks.workspace_fixture import copy_workspace
+            copy_workspace(repo, root)
             env = {k: v for k, v in os.environ.items() if not k.startswith(("DODO_", "_DODO_"))
                    and k not in {"DATABASE_URL", "UPLOAD_FOLDER", "PYTHONPATH", "SOURCE"}}
             env["DODO_SECRET_KEY"] = "isolated-update-test-key"

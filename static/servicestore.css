@@ -1,0 +1,52 @@
+.service-store { margin-top: 24px; }
+.store-hero { display: flex; justify-content: space-between; align-items: center; gap: 30px; padding: clamp(28px, 5vw, 56px);
+  border: 1px solid #cbd9bb; border-radius: 24px; background: radial-gradient(ellipse at 90% 30%, #cbdca4, transparent 55%), #e7edd8; }
+.store-eyebrow { display: block; color: #536847; font-size: .73rem; font-weight: 750; text-transform: uppercase; letter-spacing: .12em; }
+.store-hero h1 { margin-top: 12px; font-size: clamp(2.5rem, 6vw, 4.5rem); }
+.store-hero p { max-width: 470px; margin-top: 18px; }
+.store-hero-link { display: inline-block; margin-top: 24px; font-size: .9rem; font-weight: 650; text-underline-offset: 4px; }
+.store-stat { display: grid; text-align: center; min-width: 145px; padding: 28px 20px; border: 1px solid #b5c79a; border-radius: 20px; background: #f9fbed80; }
+.store-stat strong { font-size: 3rem; line-height: 1.1; letter-spacing: -.05em; }
+.store-stat span { margin-top: 6px; font-size: .8rem; color: var(--muted); }
+.store-status { margin-top: 18px; font-size: .85rem; }
+.store-discover { margin-top: 40px; }
+.store-heading { display: flex; align-items: flex-end; justify-content: space-between; gap: 24px; }
+.store-heading h2 { margin-top: 8px; font-size: 1.7rem; letter-spacing: -.04em; }
+.store-search { display: grid; gap: 6px; font-size: .8rem; font-weight: 650; }
+.store-search input, .store-git-panel input[type=url] { width: 100%; padding: 12px 14px; border: 1px solid #ccd7c5; border-radius: 10px; background: var(--white); color: var(--ink); }
+.store-search input { min-width: 240px; }
+.store-filters { display: flex; flex-wrap: wrap; gap: 8px; margin: 22px 0; }
+.store-filters button { padding: 8px 14px; border: 1px solid #d5decc; border-radius: 30px; background: transparent; color: var(--muted); cursor: pointer; font-size: .85rem; }
+.store-filters button[aria-pressed=true] { border-color: var(--green); background: var(--green); color: white; }
+.store-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 16px; }
+.store-card { display: flex; flex-direction: column; min-width: 0; padding: 24px; border: 1px solid #d9e1d1; border-radius: 18px; background: var(--white); transition: box-shadow .15s, border-color .15s; }
+.store-card:hover { border-color: #9eb28b; box-shadow: 0 8px 24px #263e2910; }
+.store-card[hidden] { display: none; }
+.store-card-top { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 20px; }
+.store-logo { width: 56px; height: 56px; object-fit: contain; border-radius: 12px; }
+.store-git-icon { display: grid; place-items: center; width: 56px; height: 56px; background: #e9eee2; color: #386044; border-radius: 14px; font-size: 2rem; }
+.store-badge { border: 1px solid #c7d7b6; background: #edf4df; color: #3d6033; border-radius: 30px; padding: 5px 9px; font-size: .7rem; font-weight: 650; white-space: nowrap; }
+.store-badge-muted { background: #f2f1e9; border-color: #dedfd3; color: #69705e; }
+.store-card h3 { font-size: 1.22rem; letter-spacing: -.035em; overflow-wrap: anywhere; }
+.store-card p { margin-top: 10px; font-size: .9rem; }
+.store-repository { margin-top: 16px; font-size: .8rem; text-underline-offset: 3px; }
+.store-card footer { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding-top: 24px; margin-top: auto; }
+.store-card footer > span { font-size: .73rem; color: var(--muted); overflow-wrap: anywhere; }
+.store-card .button { padding: 9px 13px; font-size: .8rem; text-align: center; }
+.store-secondary { background: transparent; border: 1px solid #cdd8c3; color: var(--green); }
+.store-git-panel { display: grid; grid-template-columns: 1.2fr 1fr; gap: 40px; margin-top: 40px; padding: clamp(24px, 4vw, 40px); border: 1px solid #d4dfca; border-radius: 20px; background: #eff2e7; }
+.store-git-panel h2 { margin-top: 10px; font-size: 1.7rem; letter-spacing: -.04em; }
+.store-git-panel p { margin-top: 12px; font-size: .9rem; }
+.store-git-panel form { align-self: center; display: grid; gap: 10px; }
+.store-git-panel label { font-size: .85rem; font-weight: 650; }
+.store-git-panel button { justify-self: start; }
+.store-trust-note { margin-top: 20px; font-size: .75rem; overflow-wrap: anywhere; }
+.store-warning, .store-alert { margin-top: 24px; padding: 24px; background: #fff3da; border: 1px solid #dfbf7d; border-radius: 16px; }
+.store-warning h2 { margin-top: 10px; }.store-warning p { margin-top: 12px; max-width: 760px; }
+.store-url { overflow-wrap: anywhere; font-family: ui-monospace, monospace; font-size: .85rem; }
+.store-confirm { display: flex; align-items: flex-start; gap: 10px; margin-top: 20px; line-height: 1.5; }
+.store-confirm input { flex: 0 0 18px; width: 18px; height: 18px; margin-top: 3px; accent-color: var(--green); }
+.store-warning-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
+#store-empty { padding: 40px 0; text-align: center; }
+@media (max-width: 700px) { .store-stat { display: none; }.store-heading { align-items: stretch; flex-direction: column; gap: 18px; }
+  .store-search input { min-width: 0; }.store-git-panel { grid-template-columns: 1fr; gap: 24px; }.store-card { padding: 20px; } }

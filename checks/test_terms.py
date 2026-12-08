@@ -14,6 +14,7 @@ class TermsTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.store = AccountStore(Path(self.temp.name) / 'accounts.sqlite3', 'test-key')
         self.identity = Identity(self.store, {'todo': 'todo.localhost'}, 8000)
+        self.register('bootstrap', terms_version=self.store.current_terms()['id'])
         self.user = self.register('member')
 
     def register(self, name, **kwargs):

@@ -13,6 +13,10 @@ python -m pip install -r requirements.txt
 python server.py
 ```
 
+A fresh workspace starts with no active services. The first account automatically becomes
+an approved owner. Create it and open **Admin → Service Store**
+to install the services you want. The service addresses below become available after installation.
+
 | Page | Address |
 | --- | --- |
 | Workspace | [localhost:8000](http://localhost:8000) |
@@ -99,13 +103,90 @@ Open DodoKey from **Your services** and set a separate vault password of at leas
 
 ## Administrators
 
-After a database reset, start the workspace with `.venv/bin/python server.py` and select **Create account**. Enter your username, password, date of birth, first name, last name, email address and DodoMail address. Then grant the first account administrator access from a separate terminal in the repo root. This also approves the account in private mode. Sign in again or reload the workspace to open **Admin**.
+Start the workspace with `.venv/bin/python server.py` and select **Create account**.
+The first successfully registered account automatically becomes an approved owner,
+including in private mode. Later accounts follow the normal approval rules and are
+members. This decision is atomic when people register simultaneously. An upgrade
+repairs an existing ownerless installation once by promoting its oldest account.
+Owners can then manage roles and permissions through **Admin → Accounts**.
+
+For trusted local recovery of an existing account's ownership:
 
 ```bash
-.venv/bin/python server.py set-admin YOUR_USERNAME
+.venv/bin/python server.py set-owner YOUR_USERNAME
 ```
 
 The workspace **Admin** tabs manage shared accounts, Doodle, DodoBook, and Dodo TV. In DodoBook, open **Moderation** from the user menu. DodoBook administrators can manage other members' DodoBook roles and delete posts and comments. Moderators can delete posts and comments they can see. DodoBook roles apply within DodoBook. DodoBook uses the shared email address and keeps its username, bio, and picture in the service profile.
+
+## Service Store
+
+Only approved owners can use **Admin → Service Store** (`/admin/servicestore`).
+`builtin/` contains the bundled service source; only manifests under `services/`
+are loaded at startup. The store copies a selected built-in service into `services/`
+without its local databases, uploads, credentials or runtime configuration.
+Existing local data remains where it is; installing a service starts with fresh service data.
+
+To install from GitHub, GitLab, Codeberg or another Git host, enter the repository's
+HTTPS clone URL. Credentials in URLs, SSH/local paths and query parameters are not
+accepted. The repository must contain one DodoStack `service.json` at its root,
+with entrypoint modules and its PNG logo inside the repository. The default branch
+is cloned without submodules. Git installs use the manifest ID as the Python package
+name, replacing hyphens with underscores and prefixing `service_` for a leading digit.
+Use relative imports within the service. Only install trusted repositories: their
+code and dependency build steps execute with the server's permissions.
+
+Start the workspace with `.venv/bin/python server.py` to enable installation.
+The store validates manifests and Python syntax, rejects conflicting IDs/CLI commands
+and existing destination directories, and stages the source before activation.
+If the service has `requirements.txt`, it runs pip with the same Python environment.
+Dependencies are installed from the service directory; bundled services may include
+`-r ../../requirements.txt`. Keep third-party requirement paths valid at that location.
+
+Installation shares a lock with workspace updates. Starting an installation immediately
+redirects to the HTTP 503 maintenance page, including while downloading and validating.
+Active requests finish before pip runs or source is activated. The maintenance page
+returns to the store after restart or a failed download/validation. A pip failure keeps maintenance active because the shared environment may
+be partly changed; repair `.venv` and restart from the terminal. If a new service fails
+at startup, repair or move its installed directory out of `services/` and restart.
+Installation never replaces an existing service or removes its records.
+
+The store shows built-in services and every repository listed in
+`builtin/servicestore.json`. Put each URL and trusted GitHub account on its own line:
+
+```json
+{
+  "repositories": [
+    "https://github.com/YOUR_ACCOUNT/YOUR_SERVICE.git",
+    "https://codeberg.org/YOUR_ACCOUNT/ANOTHER_SERVICE.git"
+  ],
+  "trusted_github_accounts": [
+    "YOUR_ACCOUNT"
+  ]
+}
+```
+
+The shipped lists are empty until you select publishers and repositories. Catalog
+entries do not automatically become trusted. Trust matches the exact account on
+`github.com` (case-insensitive), with its standard HTTPS port and a root repository
+URL. Git redirects are disabled. Repositories from other accounts or Git hosts show
+a warning and require explicit acknowledgment before any download/install starts.
+The trusted badge expresses your configured publisher trust, not a security guarantee.
+
+Use **Disable** on an installed card to stop loading a service and hide its workspace
+card, search metadata, hostname, admin permission and CLI commands. **Enable** restores
+it. Both actions require an owner and CSRF, enter maintenance and restart. Service
+files and user data remain untouched. Activation settings live in
+`instance/service-settings.json`, so backups preserve them. Backups and cleanup still
+discover disabled services and retain their data.
+
+To author a service, start from [`template/`](template/README.md). It includes a working
+account-isolated notebook, manifest, PNG, local styles, optional requirements and
+offline cleanup. Copy it into `services/<package>/` or the root of a Git repository.
+
+`services/` is Git-ignored. Cleanup and backups discover installed services only;
+install the required service IDs before restoring a service-data backup.
+Run the isolated Git/install/restart checks with
+`.venv/bin/python -m unittest discover -s checks -p test_servicestore.py -v`.
 
 ## Updates
 
@@ -159,12 +240,12 @@ To reset local data, stop the server and remove the application databases listed
 | Database | Path relative to the project root |
 | --- | --- |
 | Shared accounts and DodoMail | `instance/accounts.sqlite3` |
-| Todo | `subsites/todo/instance/todos.sqlite3` |
-| Doodle | `subsites/doodle/doodle.db` |
-| DodoBook | `subsites/dodobook/instance/dodobook.db` |
-| Dodo TV | `subsites/DodoTV/instance/dodotv.db` |
-| DodoKey | `subsites/dodokey/instance/vaults.sqlite3` |
-| Dodo Calender | `subsites/dodocalender/instance/calendar.sqlite3` |
+| Todo | `services/todo/instance/todos.sqlite3` |
+| Doodle | `services/doodle/doodle.db` |
+| DodoBook | `services/dodobook/instance/dodobook.db` |
+| Dodo TV | `services/DodoTV/instance/dodotv.db` |
+| DodoKey | `services/dodokey/instance/vaults.sqlite3` |
+| Dodo Calender | `services/dodocalender/instance/calendar.sqlite3` |
 
 ## Backup and restore
 
@@ -245,7 +326,7 @@ to run. Its `description` explains what is retained; `paths` lists files or
 directories relative to the **service directory**, with `kind` set to `file`,
 `directory`, or `sqlite`. An optional `env` names a path override; for `sqlite`,
 the override is a file-based SQLite URL. A single leading `/` denotes the service
-root: `/.env` in `subsites/doodle/service.json` means `subsites/doodle/.env`,
+root: `/.env` in `services/doodle/service.json` means `services/doodle/.env`,
 not the operating system's `/.env`. Paths without the leading slash are also
 service-relative; `..` and empty path segments are rejected. Shared workspace
 data is included centrally and does not need a service-local path. For example:
@@ -287,15 +368,15 @@ running cleanup processes pick up these progress indicators on the next run.
 
 Use **Compose** to send plain-text mail to another DodoMail address. **Sent** shows your outgoing mail. Open a personal message to reply or forward it. Send questions to `support@dmail`. Administrators can read and reply to those messages from the workspace’s **Support** tab.
 
-DodoMail also receives plain-text updates from DodoStack services. To deliver mail from an authenticated `WebApplication` handler, call `subsites.dodomail.delivery.deliver(request, recipient_id, subject, body)`. The sender comes from the server's service routing context and is authenticated with the shared service assertion. The delivery function accepts the DodoStack account ID of an approved recipient.
+DodoMail also receives plain-text updates from DodoStack services. To deliver mail from an authenticated `WebApplication` handler, call `services.dodomail.delivery.deliver(request, recipient_id, subject, body)`. The sender comes from the server's service routing context and is authenticated with the shared service assertion. The delivery function accepts the DodoStack account ID of an approved recipient.
 
 To invite someone, open an event you own in Dodo Calender and enter their username or DodoMail address under **Sharing**. They can accept or decline from their inbox. Accepted events appear in their calendar alongside events added through sharing links.
 
 ## Add a service and admin tab
 
-Create a Python app module in `subsites/<package>/` and add `service.json` in that directory. At each startup, DodoStack scans immediate subdirectories and starts every service with a manifest. Directories without a manifest are ignored. Invalid manifests and duplicate service IDs or CLI commands stop startup with the manifest path in the error. Restart after adding, removing or changing a service; no central service list needs editing.
+Create a Python app module in `services/<package>/` and add `service.json` in that directory. At each startup, DodoStack scans immediate subdirectories and starts every service with a manifest. Directories without a manifest are ignored. Invalid manifests and duplicate service IDs or CLI commands stop startup with the manifest path in the error. Restart after adding, removing or changing a service; no central service list needs editing.
 
-For `subsites/example/app.py`, use a manifest such as:
+For `services/example/app.py`, use a manifest such as:
 
 ```json
 {
@@ -317,7 +398,7 @@ For `subsites/example/app.py`, use a manifest such as:
 }
 ```
 
-`id` is the service's lowercase hostname label and permission key. `entrypoint` is `module:attribute` relative to the service package; for example, `server:app` loads `subsites.example.server.app`. The PNG logo path is relative to the service directory. Names, descriptions, logos, Doodle search aliases and admin permission labels are read from these files. `search_aliases` defaults to an empty list and `order` to 100; equal orders sort by ID. Omit `admin_label` for services without administration. Existing account permissions keep their service IDs.
+`id` is the service's lowercase hostname label and permission key. `entrypoint` is `module:attribute` relative to the service package; for example, `server:app` loads `services.example.server.app`. The PNG logo path is relative to the service directory. Names, descriptions, logos, Doodle search aliases and admin permission labels are read from these files. `search_aliases` defaults to an empty list and `order` to 100; equal orders sort by ID. Omit `admin_label` for services without administration. Existing account permissions keep their service IDs.
 
 Use `Application` in `dodo/framework.py` for simple request handlers or `WebApplication` in `dodo/web.py` for templates, JSON, forms, and streaming.
 

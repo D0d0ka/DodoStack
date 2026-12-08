@@ -26,7 +26,7 @@ class Service:
 
     def import_target(self, target):
         module, attribute = target.split(':')
-        imported = import_module(f'subsites.{self.directory.name}.{module}')
+        imported = import_module(f'services.{self.directory.name}.{module}')
         try:
             return getattr(imported, attribute)
         except AttributeError:
@@ -40,8 +40,10 @@ def discover_services(root: Path) -> dict[str, Service]:
     """Read service.json in each immediate subdirectory, ordered for display."""
     services = {}
     commands = {'set-admin', 'set-owner'}
+    if not root.exists():
+        return services
     if not root.is_dir():
-        raise ServiceConfigError(f'Service directory does not exist: {root}')
+        raise ServiceConfigError(f'Service directory is not a directory: {root}')
     for directory in sorted(root.iterdir()):
         manifest = directory / 'service.json'
         if not directory.is_dir() or not manifest.is_file():
@@ -62,6 +64,8 @@ def discover_services(root: Path) -> dict[str, Service]:
         service_id = data['id']
         if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', service_id) or service_id in {'stack', 'accounts', 'updates'}:
             fail('id must be a lowercase DNS label other than stack, accounts or updates')
+        if service_id == 'servicestore':
+            fail('servicestore is reserved for workspace administration')
         if service_id in services:
             fail(f'duplicate service id: {service_id}')
         if not directory.name.isidentifier():
@@ -128,4 +132,26 @@ def discover_services(root: Path) -> dict[str, Service]:
     return dict(sorted(services.items(), key=lambda pair: (pair[1].order, pair[0])))
 
 
-SERVICES = discover_services(Path(__file__).resolve().parent.parent / 'subsites')
+def disabled_services(workspace):
+    """Persistent activation settings are included in the shared instance backup."""
+    path = Path(workspace) / 'instance' / 'service-settings.json'
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return set()
+    except (OSError, ValueError):
+        raise ServiceConfigError('Could not read service activation settings') from None
+    if (not isinstance(data, dict) or set(data) != {'disabled'} or not isinstance(data['disabled'], list)
+            or any(not isinstance(value, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]*', value)
+                   for value in data['disabled'])):
+        raise ServiceConfigError('Invalid service activation settings')
+    return set(data['disabled'])
+
+
+def active_services(workspace):
+    disabled = disabled_services(workspace)
+    return {key: value for key, value in discover_services(Path(workspace) / 'services').items()
+            if key not in disabled}
+
+
+SERVICES = active_services(Path(__file__).resolve().parent.parent)

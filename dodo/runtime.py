@@ -24,7 +24,7 @@ def maintenance_content(api=False):
     headers = {"Cache-Control": "no-store", "Retry-After": "10"}
     if api:
         headers["Content-Type"] = "application/json"
-        return json.dumps({"error": "DodoStack is being updated. Please try again shortly.",
+        return json.dumps({"error": "DodoStack is undergoing maintenance. Please try again shortly.",
                            "status": 503}).encode(), headers
     headers["Content-Type"] = "text/html; charset=utf-8"
     return b'''<!doctype html>
@@ -37,7 +37,7 @@ main{max-width:34rem;margin:2rem;padding:2.5rem;background:white;
 border:1px solid #dfe5d6;border-radius:20px}h1{line-height:1.2}
 a{color:#365d39}.brand{font-weight:700;color:#537247}</style></head>
 <body><main><p class="brand">DodoStack</p><h1>Maintenance break</h1>
-<p>We are updating DodoStack. Please try again shortly.</p>
+<p>We are preparing DodoStack and its services. Please try again shortly.</p>
 <p>This page checks again automatically. <a href="">Try again</a></p>
 </main></body></html>''', headers
 
@@ -117,7 +117,7 @@ class MaintenanceServer(ThreadingHTTPServer):
 
 
 def supervise(root):
-    """The stable parent owns the port; only an explicit update restarts a worker."""
+    """The stable parent owns the port across updates and service installations."""
     from dotenv import load_dotenv
     from .diagnostics import configure_logging
     load_dotenv(root / ".env")
@@ -171,7 +171,7 @@ def supervise(root):
                     worker.terminate()
                 worker.wait()
                 if restarting:
-                    log.error("Updated application could not start; maintenance remains active. Repair the installation and restart DodoStack.")
+                    log.error("Application could not start after installation; maintenance remains active. Repair the installation and restart DodoStack.")
                     while True:
                         time.sleep(1)
                 return worker.returncode or 1
@@ -183,7 +183,7 @@ def supervise(root):
             if result != RESTART_EXIT:
                 return result
             restarting = True
-            log.info("Restarting DodoStack after update; maintenance remains available")
+            log.info("Restarting DodoStack after installation; maintenance remains available")
     except KeyboardInterrupt:
         if worker and worker.poll() is None:
             try:

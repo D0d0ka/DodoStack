@@ -28,6 +28,7 @@ from dodo.diagnostics import configure_logging, request_id
 from dodo.framework import Application, Response, redirect, request_from_handler, same_origin
 from dodo.web import WebApplication
 from dodo.updates import UpdateManager, UpdateError
+from dodo.servicestore import ServiceStore, StoreError, UntrustedService, repository_url
 from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content
 from dotenv import load_dotenv
 from werkzeug.exceptions import BadRequest, HTTPException
@@ -67,12 +68,19 @@ accounts = AccountStore(
 auth_rate_limit = AuthRateLimit()
 updates = UpdateManager(BASE_DIR, os.environ.get("SOURCE", ""),
                         int(os.environ.get("DODO_UPDATE_CHECK_SECONDS", "3600")))
+servicestore = ServiceStore(BASE_DIR, updates)
 workspace = Application("workspace", static_dir=BASE_DIR / "static")
 BRAND_FILES = {"stack": BASE_DIR / "assets/server-icon.png",
                **{key: service.logo for key, service in SERVICES.items()}}
 
 
 def workspace_static(request):
+    if request.path.startswith('/static/servicestore/') and request.path.endswith('.png'):
+        service_id = request.path.removeprefix('/static/servicestore/').removesuffix('.png')
+        installed, builtins = servicestore.catalog()
+        definition = installed.get(service_id) or builtins.get(service_id)
+        if definition:
+            return Response(definition.logo.read_bytes(), headers={'Content-Type': 'image/png'})
     name = request.path.removeprefix("/static/branding/").removesuffix(".png")
     logo = BRAND_FILES.get(name) if request.path.startswith("/static/branding/") else None
     if logo:
@@ -171,6 +179,8 @@ CONTROL_PATHS = {
     "/admin", "/admin/role", "/admin/password", "/admin/approve", "/admin/pending",
     "/admin/terms", "/admin/delete", "/account/password", "/account/email",
     "/admin/updates", "/admin/updates/check", "/admin/updates/install",
+    "/admin/servicestore", "/admin/servicestore/install",
+    "/admin/servicestore/toggle", "/admin/servicestore/maintenance",
 }
 
 
@@ -184,6 +194,48 @@ def control_panel(request, identity):
         return redirect(destination)
     if admin and not user["is_admin"]:
         return Response.text("Administrator access required.", 403)
+    if path.startswith("/admin/servicestore"):
+        if not user["is_owner"]:
+            return Response.text("Owner access required.", 403)
+        allowed = {"GET", "HEAD"} if path in {"/admin/servicestore", "/admin/servicestore/maintenance"} else {"POST"}
+        if request.method not in allowed:
+            return Response(b"", 405, {"Allow": ", ".join(sorted(allowed))})
+        token = identity.form_token(request)
+        message = ""
+        confirmation = None
+        if path == '/admin/servicestore/maintenance':
+            return redirect('/admin/servicestore')
+        if request.method == "POST":
+            if not identity.valid_form(request, token):
+                return Response.text("Invalid security token.", 403)
+            try:
+                if path == '/admin/servicestore/toggle':
+                    if request.value('enabled') not in {'yes', 'no'}:
+                        raise StoreError('Choose enable or disable.')
+                    servicestore.start_activation(request.value('service'), request.value('enabled') == 'yes')
+                else:
+                    servicestore.start_install(request.value("source"), request.value("repository")
+                                               if request.value("source") == "git" else request.value("service"),
+                                               confirmed=request.value('confirm_untrusted') == 'yes')
+                return redirect("/admin/servicestore/maintenance")
+            except UntrustedService:
+                confirmation = repository_url(request.value('repository'))
+            except StoreError as error:
+                message = str(error)
+        installed, builtins = servicestore.catalog()
+        try:
+            repositories = servicestore.repository_catalog()
+        except StoreError as error:
+            message = str(error)
+            repositories = {'repositories': [], 'trusted_github_accounts': []}
+        state = servicestore.snapshot()
+        response = Response.html(pages.admin_servicestore(state, installed, builtins,
+            identity.allowed_admin_tabs(user), token, username=user["username"], message=message,
+            repositories=repositories, disabled=servicestore.disabled(), confirmation=confirmation))
+        response.headers["Cache-Control"] = "no-store"
+        if state["busy"]:
+            response.headers["Refresh"] = "3"
+        return response
     if path.startswith("/admin/updates"):
         if not user["is_owner"]:
             return Response.text("Owner access required.", 403)

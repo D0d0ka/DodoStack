@@ -1,0 +1,8 @@
+{
+  "repositories": [
+    "https://github.com/D0d0ka/DodoStack-service-template"
+  ],
+  "trusted_github_accounts": [
+    "D0d0ka" 
+  ]
+}

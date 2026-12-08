@@ -1,0 +1,3 @@
+[submodule "DodoStack-service-template"]
+	path = DodoStack-service-template
+	url = https://github.com/D0d0ka/DodoStack-service-template.git

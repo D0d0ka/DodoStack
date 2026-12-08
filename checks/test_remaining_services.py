@@ -13,15 +13,8 @@ class RemainingServiceChecks(unittest.TestCase):
         repo = Path(__file__).resolve().parents[1]
         with tempfile.TemporaryDirectory(prefix='dodo-services-checks-') as directory:
             root = Path(directory)
-            names = subprocess.check_output(
-                ['git', 'ls-files', '--cached', '--others', '--exclude-standard', '-z'], cwd=repo,
-            ).decode().split('\0')
-            for name in filter(None, names):
-                source = repo / name
-                if source.is_file():
-                    target = root / name
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    shutil.copy2(source, target)
+            from checks.workspace_fixture import copy_workspace
+            copy_workspace(repo, root)
             env = {k: v for k, v in os.environ.items() if not k.startswith('DODO_')
                    and k not in {'DATABASE_URL', 'UPLOAD_FOLDER', 'PYTHONPATH'}}
             env['DODO_SECRET_KEY'] = 'isolated-services-key'

@@ -10,10 +10,10 @@ from werkzeug.test import Client
 from werkzeug.wrappers import Response
 
 from dodo.auth import AccountStore, Identity
-from subsites.DodoTV.app import create_app
-from subsites.DodoTV.app.config import TestConfig
-from subsites.DodoTV.app.extensions import db
-from subsites.DodoTV.app.models import ContinueDismissal, Episode, Movie, Season, Subtitle, SubtitleTiming, TVShow, WatchHistory, WatchProgress
+from builtin.DodoTV.app import create_app
+from builtin.DodoTV.app.config import TestConfig
+from builtin.DodoTV.app.extensions import db
+from builtin.DodoTV.app.models import ContinueDismissal, Episode, Movie, Season, Subtitle, SubtitleTiming, TVShow, WatchHistory, WatchProgress
 
 
 class ViewingTests(unittest.TestCase):
@@ -26,7 +26,7 @@ class ViewingTests(unittest.TestCase):
             UPLOAD_FOLDER = root / 'uploads'
             WTF_CSRF_ENABLED = True
             AUTO_INIT_DB = True
-        with patch('subsites.DodoTV.app.BASE_DIR', root):
+        with patch('builtin.DodoTV.app.BASE_DIR', root):
             cls.app = create_app(Config)
         cls.identity = Identity(AccountStore(root / 'accounts.sqlite3', 'isolated-key'),
                                 {'dodotv': 'dodotv.localhost'}, 8000)

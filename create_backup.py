@@ -101,7 +101,7 @@ def configuration(root, env_files=None):
     original = dict(os.environ)
     try:
         if env_files is None:
-            tv = discover_services(root / 'subsites').get('dodotv')
+            tv = discover_services(root / 'services').get('dodotv')
             env_files = [root / '.env'] + ([tv.directory / '.env'] if tv else [])
         for path in env_files:
             load_dotenv(path)
@@ -113,7 +113,7 @@ def configuration(root, env_files=None):
 
 def specifications(root):
     specs = {item['path']: dict(item) for item in SHARED_PATHS + TLS_PATHS}
-    for service in discover_services(root / 'subsites').values():
+    for service in discover_services(root / 'services').values():
         if service.backup is None:
             raise ValueError(f'{service.id}: service.json has no backup description')
         for item in service.backup['paths']:

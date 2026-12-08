@@ -25,8 +25,8 @@ runner still checks the remaining services.
 Each service can also be cleaned separately:
 
 ```sh
-.venv/bin/python subsites/dodobook/cleanup.py --dry-run
-.venv/bin/python subsites/DodoTV/cleanup.py --apply
+.venv/bin/python services/dodobook/cleanup.py --dry-run
+.venv/bin/python services/DodoTV/cleanup.py --apply
 ```
 
 - **DodoBook:** remove unreferenced files older than 48 hours from its six upload

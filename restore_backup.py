@@ -49,7 +49,16 @@ def validate_archive(archive, specs):
     entries = list(metadata['roots'])
     if metadata['version'] == 1:
         # Legacy ZIPs used workspace-relative member names.
-        specs = {spec.get('target_path', name): spec for name, spec in specs.items()}
+        legacy_paths = {entry.get('path') for entry in entries if isinstance(entry, dict)
+                        and isinstance(entry.get('path'), str)}
+        mapped = {}
+        for name, spec in specs.items():
+            target = spec.get('target_path', name)
+            old = 'subsites/' + target.removeprefix('services/') if target.startswith('services/') else target
+            # Preserve the locally configured destination; only ZIP member names
+            # use the pre-Service-Store package directory.
+            mapped[old if old in legacy_paths else target] = spec
+        specs = mapped
     else:
         services = metadata.get('services')
         if not isinstance(services, dict):

@@ -199,7 +199,7 @@ class UpdateManager:
         if not re.fullmatch(r"[0-9a-f]{40,64}", expected or ""):
             raise UpdateError("Check for updates before installing one.")
         if not self.operation.acquire(blocking=False):
-            raise UpdateError("An update operation is already in progress.")
+            raise UpdateError("An update or service installation is already in progress.")
         self.set_state(busy=True, message="Preparing update…")
         with self.requests:
             self.maintenance = True

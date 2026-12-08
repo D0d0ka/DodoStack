@@ -260,7 +260,7 @@ def respond_to_invitation(accounts, message_id, action):
     if "dodocalender" not in request.identity.services:
         abort(404)
     # Optional integration: do not start the calendar while loading the mail app.
-    from subsites.dodocalender.app import calendar_database
+    from services.dodocalender.app import calendar_database
     with calendar_database(accounts=accounts) as db:
         db.execute("BEGIN IMMEDIATE")
         invite = db.execute("""SELECT event_id, invitation_status FROM mail_store.mail_messages

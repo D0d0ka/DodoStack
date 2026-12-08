@@ -17,11 +17,11 @@ from werkzeug.test import Client
 from werkzeug.wrappers import Response
 
 from dodo.auth import AccountStore, Identity
-from subsites.DodoTV.app import create_app
-from subsites.DodoTV.app.config import TestConfig
-from subsites.DodoTV.app.extensions import db
-from subsites.DodoTV.app.models import Episode, EpisodeUpload, Movie, Season, Subtitle, TrailerSubtitle, TVShow
-from subsites.DodoTV.app.utils.media import probe_video
+from builtin.DodoTV.app import create_app
+from builtin.DodoTV.app.config import TestConfig
+from builtin.DodoTV.app.extensions import db
+from builtin.DodoTV.app.models import Episode, EpisodeUpload, Movie, Season, Subtitle, TrailerSubtitle, TVShow
+from builtin.DodoTV.app.utils.media import probe_video
 
 
 class UploadTests(unittest.TestCase):
@@ -49,7 +49,7 @@ class UploadTests(unittest.TestCase):
             FFMPEG_BINARY = cls.ffmpeg
             FFPROBE_BINARY = cls.ffprobe
             FRAME_COUNT = 1
-        with patch('subsites.DodoTV.app.BASE_DIR', cls.root):
+        with patch('builtin.DodoTV.app.BASE_DIR', cls.root):
             cls.app = create_app(Config)
         cls.identity = Identity(AccountStore(cls.root / 'accounts.sqlite3', 'isolated-key'),
                                 {'dodotv': 'dodotv.localhost'}, 8000)
@@ -170,7 +170,7 @@ class UploadTests(unittest.TestCase):
                 if missing_binary:
                     context = patch.dict(self.app.config, FFMPEG_BINARY='/missing-ffmpeg')
                 else:
-                    context = patch('subsites.DodoTV.app.utils.media.subprocess.run', side_effect=partial_failure)
+                    context = patch('builtin.DodoTV.app.utils.media.subprocess.run', side_effect=partial_failure)
                 with context:
                     response = self.post(self.path, dict(season='1', number='1', title='Fails', video_0=self.video()))
                 self.assertEqual(response.status_code, 200)
@@ -179,7 +179,7 @@ class UploadTests(unittest.TestCase):
 
     def test_database_failure_rolls_back_prepared_files_and_new_seasons(self):
         before = self.files()
-        with patch('subsites.DodoTV.app.blueprints.admin.add_frames_to_db', side_effect=RuntimeError('fixture')):
+        with patch('builtin.DodoTV.app.blueprints.admin.add_frames_to_db', side_effect=RuntimeError('fixture')):
             with self.assertLogs(self.app.logger, level='ERROR'):
                 response = self.post(self.path, dict(season='1', number='1', title='Fails', video_0=self.video()))
         self.assertEqual(response.status_code, 500)
@@ -263,7 +263,7 @@ class UploadTests(unittest.TestCase):
             with self.subTest(kind=kind):
                 owner_id, endpoint, data = self.subtitle_content(kind)
                 before = {p: p.read_bytes() for p in self.files()}
-                with self.subtitle_downloader(), patch('subsites.DodoTV.app.utils.youtube.save_video', side_effect=AssertionError('No video download')), patch('subsites.DodoTV.app.utils.youtube.ffmpeg_available', return_value=False):
+                with self.subtitle_downloader(), patch('builtin.DodoTV.app.utils.youtube.save_video', side_effect=AssertionError('No video download')), patch('builtin.DodoTV.app.utils.youtube.ffmpeg_available', return_value=False):
                     response = self.client.post(endpoint, data=data)
                 self.assertEqual(response.status_code, 302)
                 for path, contents in before.items():
@@ -299,7 +299,7 @@ class UploadTests(unittest.TestCase):
     def test_subtitles_only_failure_rolls_back_files_and_tracks(self):
         owner_id, endpoint, data = self.subtitle_content('movie')
         before = self.files()
-        from subsites.DodoTV.app.utils.media import MediaError, save_subtitle
+        from builtin.DodoTV.app.utils.media import MediaError, save_subtitle
         calls = 0
         def fail_second(file):
             nonlocal calls
@@ -307,7 +307,7 @@ class UploadTests(unittest.TestCase):
             if calls == 2:
                 raise MediaError('Fixture subtitle failure')
             return save_subtitle(file)
-        with self.subtitle_downloader(), patch('subsites.DodoTV.app.utils.youtube.save_subtitle', side_effect=fail_second):
+        with self.subtitle_downloader(), patch('builtin.DodoTV.app.utils.youtube.save_subtitle', side_effect=fail_second):
             response = self.client.post(endpoint, data=data)
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.files(), before)
@@ -358,13 +358,13 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(create.json['offset'], 200)
         self.send_video(path, headers, content, offset=200)
         entered, release = Event(), Event()
-        from subsites.DodoTV.app.utils.media import save_video
+        from builtin.DodoTV.app.utils.media import save_video
         def slow_processing(*args, **kwargs):
             entered.set()
             self.assertTrue(release.wait(10))
             return save_video(*args, **kwargs)
         try:
-            with patch('subsites.DodoTV.app.utils.episode_uploads.save_video', side_effect=slow_processing) as convert:
+            with patch('builtin.DodoTV.app.utils.episode_uploads.save_video', side_effect=slow_processing) as convert:
                 response = self.client.post(path + '/process', headers=headers)
                 self.assertEqual(response.status_code, 202, response.text)
                 self.assertTrue(entered.wait(5))
@@ -443,7 +443,7 @@ class UploadTests(unittest.TestCase):
     def test_failed_background_processing_can_retry_without_resending_video(self):
         path, headers, content, _ = self.start_transfer()
         self.send_video(path, headers, content)
-        with patch('subsites.DodoTV.app.utils.episode_uploads.add_frames_to_db', side_effect=RuntimeError('sensitive fixture detail')):
+        with patch('builtin.DodoTV.app.utils.episode_uploads.add_frames_to_db', side_effect=RuntimeError('sensitive fixture detail')):
             with self.assertLogs(self.app.logger, level='ERROR') as logs:
                 self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
                 state = self.wait_transfer(path)
@@ -463,7 +463,7 @@ class UploadTests(unittest.TestCase):
         with patch.object(old, 'start'):
             self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
         old.executor.shutdown(wait=True)
-        from subsites.DodoTV.app.utils.episode_uploads import EpisodeUploadManager
+        from builtin.DodoTV.app.utils.episode_uploads import EpisodeUploadManager
         manager = EpisodeUploadManager(self.app)
         self.app.state['episode_uploads'] = manager
         with self.app.app_context():
@@ -478,7 +478,7 @@ class UploadTests(unittest.TestCase):
 
     def test_disk_full_during_chunk_preserves_offset_and_can_retry(self):
         path, headers, content, _ = self.start_transfer()
-        with patch('subsites.DodoTV.app.blueprints.uploads.os.fsync',
+        with patch('builtin.DodoTV.app.blueprints.uploads.os.fsync',
                    side_effect=OSError(errno.ENOSPC, 'sensitive storage path')):
             response = self.client.put(path, data=content[:200],
                                        headers=dict(headers, **{'Upload-Offset': '0'}))
@@ -502,7 +502,7 @@ class UploadTests(unittest.TestCase):
                             raise subprocess.TimeoutExpired(command, 1, stderr=b'sensitive tool diagnostics')
                         return subprocess.CompletedProcess(command, -9, stderr=b'sensitive tool diagnostics')
                     return original_run(command, **kwargs)
-                with patch('subsites.DodoTV.app.utils.media.subprocess.run', side_effect=fail_conversion):
+                with patch('builtin.DodoTV.app.utils.media.subprocess.run', side_effect=fail_conversion):
                     with self.assertLogs(self.app.logger, level='ERROR'):
                         self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
                         state = self.wait_transfer(path)
@@ -578,7 +578,7 @@ class UploadTests(unittest.TestCase):
 
     def test_ass_and_ssa_uploads_convert_dialogue_and_timing(self):
         from werkzeug.datastructures import FileStorage
-        from subsites.DodoTV.app.utils.media import save_subtitle
+        from builtin.DodoTV.app.utils.media import save_subtitle
         for extension, version, first_field, first_value in [('.ass', 'v4.00+', 'Layer', '0'),
                                                              ('.ssa', 'v4.00', 'Marked', 'Marked=0')]:
             with self.subTest(extension=extension), self.app.app_context():
@@ -593,7 +593,7 @@ class UploadTests(unittest.TestCase):
 
     def test_bad_subtitles_and_conversion_failure_leave_no_files(self):
         from werkzeug.datastructures import FileStorage
-        from subsites.DodoTV.app.utils.media import MediaError, save_subtitle
+        from builtin.DodoTV.app.utils.media import MediaError, save_subtitle
         before = self.files()
         for filename, contents in [('wrong.srt', b'not subtitles'), ('wrong.ass', b'not subtitles'),
                                    ('wrong.ssa', b'not subtitles'), ('wrong.vtt', b'not subtitles'),
@@ -606,7 +606,7 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(self.files(), before)
         content = b'1\n00:00:00,000 --> 00:00:01,000\nText\n'
         for context in [patch.dict(self.app.config, FFMPEG_BINARY='/missing-ffmpeg'),
-                        patch('subsites.DodoTV.app.utils.media.subprocess.run',
+                        patch('builtin.DodoTV.app.utils.media.subprocess.run',
                               side_effect=subprocess.TimeoutExpired('fixture', 1))]:
             with context, self.app.app_context():
                 with self.assertRaises(MediaError):
