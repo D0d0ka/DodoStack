@@ -1,4 +1,4 @@
-"""Run only inside a temporary workspace with template/ installed as example."""
+"""Run only inside a temporary workspace with the service template installed as example."""
 import http.client
 from http.cookies import SimpleCookie
 import re

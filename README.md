@@ -212,6 +212,17 @@ To author a service, start from [`DodoStack-service-template/`](DodoStack-servic
 account-isolated notebook, manifest, PNG, local styles, optional requirements and
 offline cleanup. Copy it into `services/<package>/` or the root of a Git repository.
 
+The [agent development guide](DodoStack-service-template/foragentsdevelopingaservice.md)
+covers the host APIs and isolated verification. `dodo.storage.SQLiteStore` offers
+lazy SQLite initialization, ordered `user_version` migrations, foreign keys, and
+transactions that close their connections and roll back on failure. Append SQL
+migration versions rather than editing applied ones; reconcile existing schema
+histories before adopting the helper. `dodo.pagination.paginate` normalizes page
+parameters, caps page size, and supplies SQL limit/offset metadata. Both count
+and row queries must still filter by the shared account ID. Run helper and
+template checks with `.venv/bin/python -m unittest checks.test_service_helpers
+checks.test_service_template -v`.
+
 `services/` is Git-ignored. Cleanup and backups discover installed services only;
 install the required service IDs before restoring a service-data backup.
 Run the isolated Git/install/restart checks with
