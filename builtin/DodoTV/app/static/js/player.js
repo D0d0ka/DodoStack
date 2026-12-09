@@ -14,6 +14,24 @@
     console.error("Could not parse player configuration", error);
   }
 
+  /* Lock-screen and system Now Playing artwork (Safari, Chrome, etc.). */
+  const updateMediaMetadata = () => {
+    if (!("mediaSession" in navigator) || typeof window.MediaMetadata !== "function") return;
+    try {
+      navigator.mediaSession.metadata = new window.MediaMetadata({
+        title: config.title || "DodoTV",
+        artist: "DodoTV",
+        // Keep the original image's aspect ratio and let the browser size it.
+        artwork: config.poster ? [{ src: new URL(config.poster, document.baseURI).href }] : [],
+      });
+    } catch (_) {
+      // Unsupported metadata must never prevent video playback.
+    }
+  };
+  updateMediaMetadata();
+  video.addEventListener("loadedmetadata", updateMediaMetadata);
+  video.addEventListener("play", updateMediaMetadata);
+
   const $ = (selector) => shell.querySelector(selector);
   const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || "";
 
