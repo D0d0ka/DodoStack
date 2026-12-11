@@ -12,7 +12,38 @@ Studio actions such as publishing episodes and saving movies preserve the page's
 
 For out-of-sync captions, use **Subtitles → Default subtitle timing** on a movie or episode's edit page to set its default offset for all viewers and tracks. Positive seconds show captions later, negative seconds earlier; 0 restores the subtitle file's timing. During playback, **Subtitles → Timing (seconds)** adjusts the timing immediately, with earlier/later buttons in 0.5-second steps. This override is remembered for that account and video in the current browser and leaves the shared default unchanged. **Use video default** removes the personal override. Offsets range from −3600 to +3600 seconds; subtitle files remain unchanged.
 
-MKV, AVI and MOV uploads are converted to MP4 with AAC stereo audio for browser playback. H.264 video is copied without re-encoding; other video codecs are converted to H.264. MP4/M4V uploads with incompatible codecs are converted too. Conversion requires FFmpeg and may take several minutes; `VIDEO_CONVERSION_TIMEOUT` defaults to 7200 seconds. Previously uploaded videos keep their original files; replace a video through its edit form to apply conversion.
+MKV, AVI, MOV, WebM and OGV uploads are converted to MP4 with AAC stereo audio for browser playback. Compatible 8-bit H.264 video is copied without re-encoding; other video codecs and pixel formats are converted to H.264/yuv420p. MP4/M4V uploads with incompatible codecs are converted too. Conversion requires FFmpeg and may take several minutes; `VIDEO_CONVERSION_TIMEOUT` defaults to 7200 seconds. Previously uploaded videos keep their original files; replace a video through its edit form to apply conversion.
+
+Studio uploads show separate **upload** and **processing** bars, for both ordinary forms and resumable episode uploads. Processing reports video analysis, conversion, output verification, preview generation and saving. Conversion percentages come from FFmpeg's processed media time, alongside playback speed, elapsed time and an estimated remaining time. Stages without a measurable total show activity rather than a guessed percentage; conversion remains below 100% until the result is validated and saved. Progress endpoints require DodoTV administration, CSRF for creation and the originating shared account. Ordinary form progress is transient; background episode jobs still survive restarts and restart processing from the beginning. Apply bundled-source changes to an installed service through **Service Store → Updates**.
+
+### Standalone converter
+
+From the repository root:
+
+```sh
+.venv/bin/python builtin/DodoTV/converter /path/to/video.mkv
+.venv/bin/python builtin/DodoTV/converter /path/to/video.avi -o /path/to/ready.mp4
+```
+
+Inside this service directory, the equivalent is `python converter video.mkv`.
+The default output is `video-converted.mp4`, next to the original. The input
+is retained and existing output files are never overwritten. The utility has
+no application or database imports and needs only Python, FFmpeg and FFprobe.
+It accepts local video formats supported by the installed FFmpeg, including
+MKV, MP4, MOV, AVI, WebM, WMV, FLV, MPEG/TS and OGV. It selects the main video
+stream and first audio track, ignores attached cover art, converts audio to
+AAC stereo, uses fast-start MP4 and copies compatible H.264 video. Embedded
+subtitles and additional audio tracks are not included; upload subtitles
+separately. Unsupported codecs or damaged inputs can still fail.
+
+The terminal shows actual conversion progress, speed and estimated remaining
+time. `--threads N` (default 2) and `--timeout SECONDS` (default 7200) control
+resources; `FFMPEG_BINARY` and `FFPROBE_BINARY` select binaries. Temporary
+output is removed after failure or Ctrl+C. A validated output is published
+atomically. Run isolated converter checks with
+`.venv/bin/python -m unittest discover -s builtin/DodoTV -p test_converter.py -v`
+and progress presentation checks with
+`node --test builtin/DodoTV/test_processing_progress.cjs`.
 
 On a show's edit page, choose **Bulk upload episodes** to add up to 20 episodes. Each row has its own season number, episode number, title and video file. Missing seasons are created automatically (season 0 is for specials). Existing episode numbers cannot be overwritten.
 

@@ -14,6 +14,17 @@ from ..utils.media import VIDEO_EXTENSIONS, media_failure_message
 
 
 def register_upload_routes(bp):
+    @bp.post('/uploads/progress')
+    @admin_only
+    def processing_progress_create():
+        key = current_app.state['processing_progress'].create(request.shared_user['id'])
+        return jsonify(id=key), 201
+
+    @bp.get('/uploads/progress/<key>')
+    @admin_only
+    def processing_progress_status(key):
+        return jsonify(current_app.state['processing_progress'].status(key, request.shared_user['id']))
+
     def manager():
         return current_app.state['episode_uploads']
 
@@ -143,6 +154,7 @@ def register_upload_routes(bp):
                 return jsonify(error='Wait for video processing to finish first.'), 409
             manager().input_path(job).unlink(missing_ok=True)
             manager().failures.pop(job.id, None)
+            manager().progress.pop(job.id, None)
             db.session.delete(job)
             db.session.commit()
             return jsonify(discarded=True)

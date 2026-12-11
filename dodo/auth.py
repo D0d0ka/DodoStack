@@ -393,6 +393,25 @@ class AccountStore:
         with closing(self.connect()) as db, db:
             db.execute("UPDATE users SET session_version=session_version+1 WHERE id=?", (user_id,))
 
+    def profile(self, user_id):
+        """Private account details, read only for the account's own settings page."""
+        with closing(self.connect()) as db, db:
+            row = db.execute("SELECT username,email,real_name,birth_date,dmail_address FROM users WHERE id=?",
+                             (user_id,)).fetchone()
+        return dict(row) if row else None
+
+    def set_profile(self, user_id, real_name, birth_date):
+        name = " ".join(real_name.split())
+        if not name or len(name) > 121 or not any(char.isalpha() for char in name):
+            raise ValueError("Enter your full name (up to 121 characters).")
+        try:
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", birth_date) or date.fromisoformat(birth_date) > date.today():
+                raise ValueError
+        except ValueError:
+            raise ValueError("Enter a valid date of birth.") from None
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE users SET real_name=?,birth_date=? WHERE id=?", (name, birth_date, user_id))
+
     def set_email(self, user_id: int, email: str):
         with closing(self.connect()) as db, db:
             db.execute("UPDATE users SET email=? WHERE id=?", (normalized_email(email), user_id))

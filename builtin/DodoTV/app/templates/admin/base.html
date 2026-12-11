@@ -90,17 +90,23 @@
     </div>
   </div>
 
-  <div class="upload-overlay" id="upload-overlay" aria-hidden="true">
+  <div class="upload-overlay" id="upload-overlay" aria-hidden="true" data-processing-api="{{ url_for('admin.processing_progress_create') }}">
     <div class="upload-dialog" role="status" aria-live="polite">
       <div class="upload-spinner"></div>
       <h3 id="upload-title">Uploading media…</h3>
       <p id="upload-note">Please keep this tab open. Videos are validated and preview frames are generated after the upload completes.</p>
       <div class="upload-track"><span id="upload-bar"></span></div>
       <div class="upload-percent"><span id="upload-status">Starting…</span><span id="upload-percent">0%</span></div>
+      <div id="processing-progress" hidden>
+        <div class="upload-percent"><span id="processing-status">Preparing media…</span><span id="processing-percent"></span></div>
+        <div class="upload-track" id="processing-track" role="progressbar" aria-label="Video processing" aria-valuemin="0" aria-valuemax="100"><span id="processing-bar"></span></div>
+        <p id="processing-detail"></p>
+      </div>
     </div>
   </div>
 
   <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/processing-progress.js') }}" defer></script>
   <script src="{{ url_for('static', filename='js/admin.js') }}" defer></script>
   {% block scripts %}{% endblock %}
 </body>

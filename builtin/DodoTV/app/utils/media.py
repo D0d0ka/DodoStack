@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import errno
 import logging
+import math
 import os
 import re
 import shutil
@@ -19,6 +20,11 @@ from werkzeug.datastructures import FileStorage
 
 from ..extensions import db
 from ..models import Episode, MediaAsset, Movie
+if __package__ == 'app.utils':  # unittest discovery also imports the top-level app package.
+    from video_conversion import ConversionError, convert_video, validate_conversion
+else:
+    from ...video_conversion import ConversionError, convert_video, validate_conversion
+from .processing import report, reporter
 
 log = logging.getLogger(__name__)
 
@@ -212,7 +218,8 @@ def probe_video(path: Path) -> dict:
         raise MediaError("FFprobe returned unreadable metadata for this video.") from exc
 
     streams = data.get("streams") or []
-    video_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    video_stream = next((s for s in streams if s.get("codec_type") == "video"
+                         and not s.get('disposition', {}).get('attached_pic')), None)
     if video_stream is None:
         raise MediaError("The uploaded file does not contain a video stream.")
     audio_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
@@ -221,11 +228,11 @@ def probe_video(path: Path) -> dict:
     for raw in (data.get("format", {}).get("duration"), video_stream.get("duration")):
         try:
             duration = float(raw)
-            if duration > 0:
+            if math.isfinite(duration) and duration > 0:
                 break
         except (TypeError, ValueError):
             continue
-    if duration <= 0:
+    if not math.isfinite(duration) or duration <= 0:
         raise MediaError("The video has no readable duration and cannot be processed.")
 
     return {
@@ -233,6 +240,8 @@ def probe_video(path: Path) -> dict:
         "width": int(video_stream.get("width") or 0),
         "height": int(video_stream.get("height") or 0),
         "codec": video_stream.get("codec_name") or "",
+        "pixel_format": video_stream.get("pix_fmt") or "",
+        "video_index": video_stream.get("index", 0),
         "audio_codec": (audio_stream or {}).get("codec_name") or "",
         "size": int(data.get("format", {}).get("size") or path.stat().st_size),
         "format": data.get("format", {}).get("format_name") or "",
@@ -245,6 +254,7 @@ def generate_frames(video_relative_path: str, prefix: str, count: int | None = N
     Returns a list of ``{"path": ..., "timestamp": ...}`` dictionaries. Raises
     MediaError when FFmpeg is missing or no frame could be produced.
     """
+    report('previews', percent=0)
     video = resolve_path(video_relative_path)
     if video is None or not video.exists():
         raise MediaError("The video file is missing on disk. Upload it again.")
@@ -319,6 +329,7 @@ def generate_frames(video_relative_path: str, prefix: str, count: int | None = N
             )
         else:
             log.warning("Frame extraction failed at %.2fs with exit code %s", timestamp, result.returncode)
+        report('previews', percent=min(99, index / len(percentages) * 100))
 
     if not produced:
         shutil.rmtree(folder, ignore_errors=True)
@@ -385,57 +396,44 @@ def save_video(file: FileStorage, category: str, label: str = "video") -> tuple[
             f"Allowed formats: {', '.join(sorted(VIDEO_EXTENSIONS))}."
         )
     _check_size(file, current_app.config["MAX_CONTENT_LENGTH"] // (1024 * 1024), label)
+    report('copying')
     absolute, relative = _save_to_category(file, category, extension)
     converted = None
     try:
+        report('probing')
         info = probe_video(absolute)
         # Matroska commonly contains AC-3/DTS audio that browsers cannot play.
         # Store a browser-compatible MP4 rather than serving those tracks as-is.
-        if extension in {".mkv", ".avi", ".mov"} or (
-            extension in {".mp4", ".m4v"}
-            and (info["codec"] != "h264" or info["audio_codec"] not in {"", "aac"})
-        ):
+        if extension not in {'.mp4', '.m4v'} or info['codec'] != 'h264' or (
+                info['audio_codec'] not in {'', 'aac'} or info['pixel_format'] != 'yuv420p'):
             converted = absolute.with_suffix(".mp4")
             if converted == absolute:
                 converted = absolute.with_name(unique_name(".mp4"))
-            command = [
-                current_app.config.get("FFMPEG_BINARY", "ffmpeg"),
-                "-hide_banner", "-loglevel", "error", "-nostdin",
-                "-threads", str(current_app.config.get("FFMPEG_THREADS", 2)),
-                "-filter_threads", str(current_app.config.get("FFMPEG_THREADS", 2)),
-                "-i", str(absolute),
-                "-map", "0:v:0", "-map", "0:a:0?", "-sn", "-dn",
-                "-c:v", "copy" if info["codec"] == "h264" else "libx264",
-            ]
-            if info["codec"] != "h264":
-                command.extend(["-preset", "fast", "-crf", "20", "-pix_fmt", "yuv420p"])
-            command.extend(["-threads", str(current_app.config.get("FFMPEG_THREADS", 2)),
-                            "-c:a", "aac", "-b:a", "192k", "-ac", "2",
-                            "-movflags", "+faststart", "-y", str(converted)])
             try:
-                result = subprocess.run(command, capture_output=True,
-                                        timeout=current_app.config.get("VIDEO_CONVERSION_TIMEOUT", 7200))
-            except subprocess.TimeoutExpired as exc:
-                raise MediaError("Video conversion timed out. Increase VIDEO_CONVERSION_TIMEOUT on the server.", code="conversion_timeout") from exc
-            except (OSError, subprocess.SubprocessError) as exc:
-                raise MediaError("FFmpeg could not start. Check its installation.", code="conversion_unavailable") from exc
-            if result.returncode:
-                code = 'conversion_resources' if result.returncode in {-9, 137} else 'conversion_failed'
-                if b'No space left on device' in (result.stderr or b''):
-                    code = 'disk_full'
-                error = MediaError("FFmpeg could not convert this video for browser playback.", code=code)
-                raise MediaError(media_failure_message(error), code=code)
+                convert_video(absolute, converted, info,
+                              ffmpeg=current_app.config.get('FFMPEG_BINARY', 'ffmpeg'),
+                              threads=current_app.config.get('FFMPEG_THREADS', 2),
+                              timeout=current_app.config.get('VIDEO_CONVERSION_TIMEOUT', 7200),
+                              progress=reporter())
+            except ConversionError as exc:
+                error = MediaError(str(exc), code=exc.code)
+                raise MediaError(media_failure_message(error), code=exc.code) from exc
+            report('verifying')
             converted_info = probe_video(converted)
-            if info["audio_codec"] and converted_info["audio_codec"] != "aac":
-                raise MediaError("Video conversion did not preserve the audio track.")
+            try:
+                validate_conversion(info, converted_info)
+            except ConversionError as exc:
+                raise MediaError(str(exc), code=exc.code) from exc
             absolute.unlink()
             relative = f"{category}/{converted.name}"
             info = converted_info
     except Exception:
+        report('failed')
         absolute.unlink(missing_ok=True)
         if converted is not None:
             converted.unlink(missing_ok=True)
         raise
+    report('saving')
     return relative, info
 
 

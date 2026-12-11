@@ -187,7 +187,7 @@ environment.validate = lambda env: host_routes(env.get('DODO_WORKSPACE_HOSTS', '
     localhost_enabled=env.get('DODO_LOCALHOST_ENABLED', 'true').strip().lower() in {'true', '1', 'yes', 'on'})
 CONTROL_PATHS = {
     "/admin", "/admin/role", "/admin/password", "/admin/approve", "/admin/pending",
-    "/admin/terms", "/admin/delete", "/account/password", "/account/email",
+    "/admin/terms", "/admin/delete", "/account/password", "/account/email", "/account/profile",
     "/admin/updates", "/admin/updates/check", "/admin/updates/install",
     "/admin/servicestore", "/admin/servicestore/install",
     "/admin/servicestore/toggle", "/admin/servicestore/maintenance",
@@ -387,13 +387,20 @@ def control_panel(request, identity):
     message = ""
     if path in {"/admin/pending", "/admin/delete"} and request.method != "POST":
         return Response(b"", 405, {"Allow": "POST"})
+    if path.startswith("/account/") and request.method not in {"GET", "HEAD", "POST"}:
+        return Response(b"", 405, {"Allow": "GET, HEAD, POST"})
+    if path in {"/account/email", "/account/password"} and request.method in {"GET", "HEAD"}:
+        return redirect("/account/profile")
     if request.method == "POST":
         if not identity.valid_form(request, token):
             return Response.text("Invalid security token.", 403)
         try:
+            if path == "/account/profile":
+                accounts.set_profile(user["id"], request.value("real_name"), request.value("birth_date"))
+                return redirect("/account/profile?saved=profile")
             if path == "/account/email":
                 accounts.set_email(user["id"], request.value("email"))
-                return redirect("/")
+                return redirect("/account/profile?saved=email")
             if path == "/admin/approve":
                 accounts.manage_account(user["id"], request.value("username"))
                 return redirect("/admin")
@@ -426,10 +433,10 @@ def control_panel(request, identity):
                                                       owner=user["is_owner"], permissions=ADMIN_PERMISSIONS,
                                                       username=user["username"],
                                                       min_password_length=accounts.min_password_length))
-    elif path == "/account/email":
-        response = Response.html(pages.email_page(token, user["email"], message, username=user["username"]))
     else:
-        response = Response.html(pages.password_page(token, message, username=user["username"],
+        if not message:
+            message = {"profile": "Personal details saved.", "email": "Email address saved."}.get(request.value("saved"), "")
+        response = Response.html(pages.profile_page(token, accounts.profile(user["id"]), message,
                                                      min_password_length=accounts.min_password_length))
     response.headers["Cache-Control"] = "no-store"
     return response

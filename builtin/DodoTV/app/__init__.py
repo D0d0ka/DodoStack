@@ -133,6 +133,9 @@ def create_app(config_object=Config) -> WebApplication:
     app.profile_loader = load_profile
     from .utils.episode_uploads import EpisodeUploadManager
     app.state['episode_uploads'] = EpisodeUploadManager(app)
+    from .utils.processing import ProcessingProgress
+    app.state['processing_progress'] = ProcessingProgress()
+    app.state['processing_progress'].install(app)
 
     with app.app_context():
         ensure_upload_dirs()

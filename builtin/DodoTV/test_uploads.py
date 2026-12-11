@@ -1,5 +1,6 @@
 """Isolated upload/playback regressions using real FFmpeg and temporary stores."""
 import array
+from concurrent.futures import ThreadPoolExecutor
 import errno
 import io
 from pathlib import Path
@@ -158,19 +159,17 @@ class UploadTests(unittest.TestCase):
             self.assertEqual(Season.query.filter_by(show_id=self.show_id).count(), 0)
 
     def test_conversion_failure_cleans_original_and_partial_output(self):
+        from builtin.DodoTV.video_conversion import ConversionError
         before = self.files()
-        run = subprocess.run
-        def partial_failure(command, **kwargs):
-            if '-movflags' in command:
-                Path(command[-1]).write_bytes(b'partial conversion')
-                return subprocess.CompletedProcess(command, 1)
-            return run(command, **kwargs)
+        def partial_failure(source, output, *args, **kwargs):
+            output.write_bytes(b'partial conversion')
+            raise ConversionError('Conversion failed')
         for missing_binary in (True, False):
             with self.subTest(missing_binary=missing_binary):
                 if missing_binary:
                     context = patch.dict(self.app.config, FFMPEG_BINARY='/missing-ffmpeg')
                 else:
-                    context = patch('builtin.DodoTV.app.utils.media.subprocess.run', side_effect=partial_failure)
+                    context = patch('builtin.DodoTV.app.utils.media.convert_video', side_effect=partial_failure)
                 with context:
                     response = self.post(self.path, dict(season='1', number='1', title='Fails', video_0=self.video()))
                 self.assertEqual(response.status_code, 200)
@@ -360,6 +359,8 @@ class UploadTests(unittest.TestCase):
         entered, release = Event(), Event()
         from builtin.DodoTV.app.utils.media import save_video
         def slow_processing(*args, **kwargs):
+            from builtin.DodoTV.app.utils.processing import report
+            report('converting', percent=37, processed_seconds=37, duration_seconds=100, speed=2)
             entered.set()
             self.assertTrue(release.wait(10))
             return save_video(*args, **kwargs)
@@ -369,6 +370,9 @@ class UploadTests(unittest.TestCase):
                 self.assertEqual(response.status_code, 202, response.text)
                 self.assertTrue(entered.wait(5))
                 self.assertEqual(self.client.get(path).status_code, 200)
+                progress = self.client.get(path).json['processing']
+                self.assertEqual(progress['stage'], 'converting')
+                self.assertEqual(progress['percent'], 37)
                 self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
                 release.set()
                 state = self.wait_transfer(path)
@@ -384,6 +388,55 @@ class UploadTests(unittest.TestCase):
             job = db.session.get(EpisodeUpload, data['id'])
             self.assertFalse(self.app.state['episode_uploads'].input_path(job).exists())
         self.assert_audible_mp4(video)
+
+    def test_synchronous_movie_processing_is_live_account_scoped_and_single_use(self):
+        from builtin.DodoTV.video_conversion import convert_video
+        request_client = Client(self.client.application, Response)
+        page = request_client.get('/admin/movies/new')
+        csrf = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        api = '/admin/uploads/progress'
+        self.assertEqual(request_client.post(api).status_code, 400)
+        created = request_client.post(api, headers={'X-CSRFToken': csrf})
+        self.assertEqual(created.status_code, 201)
+        progress_id = created.json['id']
+        status_url = api + '/' + progress_id
+        entered, release = Event(), Event()
+
+        def slow_convert(*args, **kwargs):
+            kwargs['progress']('converting', percent=42, processed_seconds=84,
+                               duration_seconds=200, speed=2, eta_seconds=58)
+            entered.set()
+            self.assertTrue(release.wait(10))
+            return convert_video(*args, **kwargs)
+
+        headers = {'X-CSRFToken': csrf, 'X-Upload-ID': progress_id}
+        try:
+            with patch('builtin.DodoTV.app.utils.media.convert_video', side_effect=slow_convert), ThreadPoolExecutor(1) as pool:
+                future = pool.submit(request_client.post, '/admin/movies/new',
+                                     data=dict(title='Live progress', age_rating='PG-13', video=self.video()), headers=headers)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    state = self.client.get(status_url).json
+                    self.assertEqual(state['stage'], 'converting')
+                    self.assertEqual(state['percent'], 42)
+                    self.assertEqual(state['eta_seconds'], 58)
+                    for user, code in [(None, 403), (dict(self.owner, id=900, username='other-owner'), 404),
+                                       (dict(self.owner, is_owner=False, admin_permissions=['accounts']), 403)]:
+                        self.user = user
+                        self.assertEqual(self.client.get(status_url).status_code, code)
+                    self.user = self.owner
+                finally:
+                    release.set()
+                response = future.result(timeout=10)
+        finally:
+            self.user = self.owner
+            release.set()
+        self.assertEqual(response.status_code, 302, response.text)
+        self.assertEqual(self.client.get(status_url).json['stage'], 'complete')
+        before = self.files()
+        response = request_client.post('/admin/movies/new', data=dict(title='Replay', age_rating='PG-13', video=self.video()), headers=headers)
+        self.assertEqual(response.status_code, 409)
+        self.assertEqual(self.files(), before)
 
     def test_chunk_limit_is_per_file_and_success_survives_another_failure(self):
         content = self.fixtures['ac3.mkv']
@@ -491,18 +544,14 @@ class UploadTests(unittest.TestCase):
         self.assertEqual(self.wait_transfer(path)['state'], 'complete')
 
     def test_conversion_timeout_and_killed_process_show_safe_specific_errors(self):
-        original_run = subprocess.run
+        from builtin.DodoTV.video_conversion import ConversionError
         for number, failure in enumerate(('timeout', 'killed'), start=1):
             with self.subTest(failure=failure):
                 path, headers, content, _ = self.start_transfer(number=number)
                 self.send_video(path, headers, content)
-                def fail_conversion(command, **kwargs):
-                    if '-movflags' in command:
-                        if failure == 'timeout':
-                            raise subprocess.TimeoutExpired(command, 1, stderr=b'sensitive tool diagnostics')
-                        return subprocess.CompletedProcess(command, -9, stderr=b'sensitive tool diagnostics')
-                    return original_run(command, **kwargs)
-                with patch('builtin.DodoTV.app.utils.media.subprocess.run', side_effect=fail_conversion):
+                code = 'conversion_timeout' if failure == 'timeout' else 'conversion_resources'
+                with patch('builtin.DodoTV.app.utils.media.convert_video',
+                           side_effect=ConversionError('sensitive tool diagnostics', code)):
                     with self.assertLogs(self.app.logger, level='ERROR'):
                         self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
                         state = self.wait_transfer(path)

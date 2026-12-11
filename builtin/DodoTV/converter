@@ -1,0 +1,5 @@
+"""Usage: python converter video.mkv [-o output.mp4]."""
+from video_conversion import main
+
+if __name__ == '__main__':
+    raise SystemExit(main())

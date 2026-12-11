@@ -188,3 +188,6 @@ a.service-card:hover { border-color: #779665; }
 .terms-content th, .terms-content td { padding: 8px 12px; border: 1px solid var(--line); }
 .terms-page form { margin-top: 24px; }
 .terms-page textarea { font: inherit; padding: 12px; }
+
+.profile-settings { width: min(720px, calc(100% - 28px)); margin: 40px auto; display: grid; gap: 20px; }
+.profile-settings > h1 { font-size: clamp(2rem, 4vw, 3.2rem); }

@@ -154,8 +154,26 @@
   const statusLabel = document.getElementById("upload-status");
   const titleLabel = document.getElementById("upload-title");
   const noteLabel = document.getElementById("upload-note");
+  const processingBox = document.getElementById("processing-progress");
+  const processingTrack = document.getElementById("processing-track");
+  const processingBar = document.getElementById("processing-bar");
+  const resetProcessing = () => { if (processingBox) processingBox.hidden = true; };
+  const renderProcessing = (state) => {
+    if (!processingBox) return;
+    const view = window.DodoTVProcessing.describe(state);
+    processingBox.hidden = false;
+    document.getElementById("processing-status").textContent = view.label;
+    document.getElementById("processing-detail").textContent = view.detail;
+    document.getElementById("processing-percent").textContent = view.percent === null ? "Working…" : `${Math.floor(view.percent)}%`;
+    processingTrack.classList.toggle("indeterminate", view.percent === null);
+    if (view.percent === null) processingTrack.removeAttribute("aria-valuenow");
+    else processingTrack.setAttribute("aria-valuenow", String(view.percent));
+    processingTrack.setAttribute("aria-valuetext", view.label);
+    processingBar.style.width = `${view.percent ?? 35}%`;
+  };
 
   const openOverlay = () => {
+    resetProcessing();
     if (!overlay) return;
     overlay.classList.add("open");
     overlay.setAttribute("aria-hidden", "false");
@@ -255,6 +273,7 @@
       for (let index = 0; index < rows.length; index += 1) {
         const row = rows[index];
         if (row.dataset.complete === "true") continue;
+        resetProcessing();
         const label = row.querySelector("[data-episode-status]");
         const file = row.querySelector('input[type="file"]').files[0];
         const details = {
@@ -313,9 +332,12 @@
           }
           retries = 0;
           while (state.state === "queued" || state.state === "processing") {
-            label.textContent = state.state === "queued" ? "Waiting for video processing…" : "Processing video on server…";
-            if (statusLabel) statusLabel.textContent = label.textContent;
-            if (percentLabel) percentLabel.textContent = "Please wait";
+            const processing = state.state === "queued" ? { stage: "preparing" } : state.processing;
+            const view = window.DodoTVProcessing.describe(processing);
+            label.textContent = state.state === "queued" ? "Waiting for video processing…" : view.label;
+            renderProcessing(processing);
+            if (statusLabel) statusLabel.textContent = "Upload complete";
+            if (percentLabel) percentLabel.textContent = "100%";
             if (bar) bar.style.width = "100%";
             if (noteLabel) noteLabel.textContent = "Video processing continues on the server. Video conversion can take a long time. Keep this tab open for the next episode.";
             await pause(2000);
@@ -345,7 +367,7 @@
     else window.location.href = form.dataset.showUrl;
   };
 
-  document.addEventListener("submit", (event) => {
+  document.addEventListener("submit", async (event) => {
     const form = event.target;
     if (!(form instanceof HTMLFormElement)) return;
     if (!form.matches("[data-upload-form]")) return;
@@ -362,6 +384,8 @@
     if (!files.length && !youtubeImport) return;
 
     event.preventDefault();
+    if (form.dataset.uploading === "true") return;
+    form.dataset.uploading = "true";
     const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
     openOverlay();
     const showDownloadStatus = () => {
@@ -373,10 +397,43 @@
     };
     if (youtubeImport) showDownloadStatus();
 
+    let progressId;
+    try {
+      const state = await jsonRequest(overlay.dataset.processingApi, { method: "POST",
+        headers: { "X-CSRFToken": form.querySelector('[name="csrf_token"]').value } });
+      progressId = state.id;
+    } catch (error) {
+      form.dataset.uploading = "false";
+      closeOverlay();
+      showError(error.message);
+      return;
+    }
+    let finished = false;
+    let pollTimer;
+    const pollProcessing = async () => {
+      if (finished) return;
+      try {
+        const state = await jsonRequest(`${overlay.dataset.processingApi}/${progressId}`);
+        if (!finished) renderProcessing(state);
+      } catch (_) {
+        if (!finished) document.getElementById("processing-detail").textContent = "Reconnecting to processing updates…";
+      }
+      if (!finished) pollTimer = setTimeout(pollProcessing, 1500);
+    };
     const xhr = new XMLHttpRequest();
     xhr.open("POST", form.action || window.location.href, true);
     xhr.setRequestHeader("X-Requested-With", "XMLHttpRequest");
     xhr.setRequestHeader("Accept", "text/html, application/json");
+    xhr.setRequestHeader("X-Upload-ID", progressId);
+    xhr.upload.addEventListener("load", () => {
+      renderProcessing({ stage: "preparing" });
+      pollProcessing();
+    });
+    xhr.addEventListener("loadend", () => {
+      finished = true;
+      clearTimeout(pollTimer);
+      form.dataset.uploading = "false";
+    });
     xhr.upload.addEventListener("progress", (progressEvent) => {
       if (!progressEvent.lengthComputable) return;
       const percent = Math.min(100, Math.round((progressEvent.loaded / progressEvent.total) * 100));
@@ -391,7 +448,7 @@
           return;
         }
         if (titleLabel) titleLabel.textContent = "Processing media…";
-        if (statusLabel) statusLabel.textContent = "Upload complete · analysing video and generating frames";
+        if (statusLabel) statusLabel.textContent = "Upload complete";
         if (noteLabel) {
           noteLabel.textContent =
             "Videos are being checked, converted for playback when needed, and preview frames generated. Large files can take several minutes. Keep this tab open.";

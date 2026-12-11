@@ -262,6 +262,13 @@
 .upload-dialog p { color: var(--muted); font-size: .78rem; line-height: 1.5; margin-bottom: 18px; }
 .upload-track { height: 7px; border-radius: 8px; background: rgba(255,255,255,.09); overflow: hidden; }
 .upload-track span { display: block; width: 0; height: 100%; border-radius: 8px; background: var(--gradient); transition: width .3s; }
+#processing-progress { margin-top: 20px; }
+#processing-progress[hidden] { display: none; }
+#processing-progress .upload-percent { margin-bottom: 8px; }
+#processing-detail { margin-top: 10px; }
+.upload-track.indeterminate span { width: 35% !important; animation: processing-slide 1.5s ease-in-out infinite alternate; }
+@keyframes processing-slide { from { transform: translateX(0); } to { transform: translateX(185%); } }
+@media (prefers-reduced-motion: reduce) { .upload-track.indeterminate span { animation: none; } }
 .upload-percent { display: flex; justify-content: space-between; color: var(--muted); font-size: .68rem; margin-top: 8px; font-variant-numeric: tabular-nums; }
 
 /* Misc admin */

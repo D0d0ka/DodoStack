@@ -108,8 +108,8 @@ def account_menu(username, token, *, workspace_url="", logout="/logout", placeme
     return f"""<details class="dodo-account-menu {safe(placement)}">
   <summary>{safe(username)}</summary>
   <div class="dodo-account-options">
-    <a href="{safe(workspace_url)}/account/password">Change password</a>
-    <a href="{safe(workspace_url)}/account/email">Change email</a>
+    <a href="{safe(workspace_url)}/account/profile">Profile settings</a>
+    <a href="{safe(workspace_url)}/">Back to DodoStack</a>
     <form action="{safe(logout)}" method="post">
       <input type="hidden" name="csrf" value="{safe(token)}">
       <button type="submit">Sign out</button>
@@ -581,16 +581,41 @@ def admin_updates(state, tabs, token, *, username, message=""):
 </main>""")
 
 
-def password_page(token, message="", *, username, min_password_length=8):
+def profile_page(token, profile, message="", *, min_password_length=8):
     alert = f'<p role="status">{safe(message)}</p>' if message else ""
-    return document("Change password", f"""
-{header(account_menu(username, token))}
-<main class="auth-layout">
+    return document("Profile settings", f"""
+{header(account_menu(profile['username'], token))}
+<main class="profile-settings">
+  <h1>Profile settings</h1>
+  {alert}
   <section class="auth-card">
-    <h1>Change password</h1>
-    {alert}
+    <h2>Personal details</h2>
+    <p>Username: <strong>{safe(profile['username'])}</strong><br>
+    DodoMail address: <strong>{safe(profile['dmail_address'])}</strong></p>
+    <p>Your shared account details. Service profiles are managed in each service.</p>
+    <form method="post" action="/account/profile">
+      <input type="hidden" name="csrf" value="{safe(token)}">
+      <label for="real-name">Full name</label>
+      <input id="real-name" name="real_name" autocomplete="name" maxlength="121" value="{safe(profile['real_name'])}" required>
+      <label for="birth-date">Date of birth</label>
+      <input id="birth-date" name="birth_date" type="date" autocomplete="bday" value="{safe(profile['birth_date'])}" required>
+      <button class="button primary" type="submit">Save personal details</button>
+    </form>
+  </section>
+  <section class="auth-card">
+    <h2>Email address</h2>
+    <form method="post" action="/account/email">
+      <input type="hidden" name="csrf" value="{safe(token)}">
+      <label for="email">Email address</label>
+      <input id="email" name="email" type="email" autocomplete="email" maxlength="254" value="{safe(profile['email'] or '')}" required>
+      <button class="button primary" type="submit">Save email</button>
+    </form>
+  </section>
+  <section class="auth-card">
+    <h2>Password</h2>
+    <p>After changing your password, sign in again on your devices.</p>
     <form method="post" action="/account/password">
-      <input type="hidden" name="csrf" value="{token}">
+      <input type="hidden" name="csrf" value="{safe(token)}">
       <label for="current-password">Current password</label>
       <input id="current-password" type="password" name="current" autocomplete="current-password" required>
       <label for="new-password">New password</label>
@@ -599,7 +624,6 @@ def password_page(token, message="", *, username, min_password_length=8):
     </form>
   </section>
 </main>""")
-
 
 
 def reset_request_page(submitted, token):
@@ -623,26 +647,6 @@ def reset_request_page(submitted, token):
   </section>
 </main>""")
 
-
-
-def email_page(token, current_email, message="", *, username):
-    title = "Update your email"
-    alert = f'<p class="error" role="alert">{safe(message)}</p>' if message else ""
-    return document(title, f"""
-{header(account_menu(username, token))}
-<main class="auth-layout">
-  <section class="auth-card">
-    <h1>{title}</h1>
-    {alert}
-    <form method="post" action="/account/email">
-      <input type="hidden" name="csrf" value="{token}">
-      <label for="email">Email address</label>
-      <input id="email" name="email" type="email" autocomplete="email" maxlength="254"
-             value="{safe(current_email or '')}" required>
-      <button class="button primary" type="submit">Save email</button>
-    </form>
-  </section>
-</main>""")
 
 
 def pending_page(token, username):

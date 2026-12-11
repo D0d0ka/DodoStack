@@ -12,6 +12,7 @@ from ..extensions import db
 from ..models import Episode, EpisodeUpload, Season, TVShow, utcnow
 from .media import (MediaError, add_frames_to_db, delete_relative, generate_frames,
                     media_failure_message, resolve_path, save_video, upload_root)
+from .processing import reporting, report
 
 CHUNK_BYTES = 1024 * 1024
 
@@ -22,6 +23,8 @@ class EpisodeUploadManager:
         self.lock = RLock()
         self.active = set()
         self.failures = {}
+        self.progress = {}
+        self.started = {}
         self.executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix='dodotv-media')
         self.last_cleanup = -3600
 
@@ -41,6 +44,7 @@ class EpisodeUploadManager:
                         self.app.logger.warning('Could not remove expired episode upload staging file')
                         continue
                     db.session.delete(job)
+                    self.progress.pop(job.id, None)
             EpisodeUpload.query.filter(EpisodeUpload.state == 'complete',
                 EpisodeUpload.created_at < utcnow() - timedelta(days=7)).delete(synchronize_session=False)
             db.session.commit()
@@ -68,6 +72,13 @@ class EpisodeUploadManager:
                     warning=job.warning, episode_id=job.episode_id)
         if job.id in self.failures:
             result.update(state='failed', error=self.failures[job.id])
+        result['processing'] = dict(self.progress.get(job.id, dict(stage='preparing', percent=None)))
+        if job.id in self.started:
+            result['processing']['elapsed_seconds'] = max(0, monotonic() - self.started[job.id])
+        if result['state'] == 'complete':
+            result['processing'] = dict(stage='complete', percent=100)
+        elif result['state'] == 'failed':
+            result['processing'] = dict(stage='failed', percent=None)
         return result
 
     def start(self, job_id):
@@ -83,8 +94,14 @@ class EpisodeUploadManager:
                     raise
 
     def process(self, job_id):
+        started = monotonic()
+        with self.lock:
+            self.started[job_id] = started
+        def update(stage, **values):
+            with self.lock:
+                self.progress[job_id] = dict(values, stage=stage, elapsed_seconds=monotonic() - started)
         try:
-            with self.app.app_context():
+            with self.app.app_context(), reporting(update):
                 self._process(job_id)
         except Exception as exc:
             # A full/read-only account disk can prevent even saving the failure state.
@@ -95,6 +112,8 @@ class EpisodeUploadManager:
         finally:
             with self.lock:
                 self.active.discard(job_id)
+                self.progress.pop(job_id, None)
+                self.started.pop(job_id, None)
 
     def _process(self, job_id):
         job = db.session.get(EpisodeUpload, job_id)
@@ -126,6 +145,7 @@ class EpisodeUploadManager:
                 warning = 'Episode saved, but previews could not be generated. Try generating them from the episode edit page.'
             # Refresh after slow media work, then take a short write transaction.
             db.session.rollback()
+            report('saving')
             job = db.session.get(EpisodeUpload, job_id)
             if job is None or db.session.get(TVShow, job.show_id) is None:
                 raise MediaError('The series was removed during the upload.', code='show_removed')
