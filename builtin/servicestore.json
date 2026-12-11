@@ -1,6 +1,7 @@
 {
   "repositories": [
-    "https://github.com/D0d0ka/DodoStack-service-template"
+    "https://github.com/D0d0ka/DodoStack-service-template",
+    "https://github.com/D0d0ka/DodoLingo.git"
   ],
   "trusted_github_accounts": [
     "D0d0ka" 
