@@ -1,0 +1,61 @@
+.profile-settings { width: min(860px, calc(100% - 28px)); }
+.passkeys-panel { background: var(--white); border: 1px solid var(--line); border-radius: 22px; overflow: hidden; scroll-margin-top: 24px; }
+.passkeys-panel h2, .passkeys-panel h3, .passkeys-panel p { margin: 0; }
+.passkeys-panel h2 { font-size: 2rem; letter-spacing: -.035em; margin: 5px 0 10px; }
+.passkeys-panel h3 { font-size: 1.05rem; }
+.passkeys-panel p { color: var(--muted); line-height: 1.6; font-size: .92rem; }
+.passkeys-heading { display: flex; justify-content: space-between; gap: 20px; padding: 28px; background: #f0f5eb; }
+.passkeys-eyebrow { font-size: .67rem; font-weight: 750; letter-spacing: .14em; color: var(--green); }
+.passkey-count { align-self: flex-start; white-space: nowrap; padding: 7px 12px; background: var(--white); border: 1px solid var(--line); border-radius: 20px; font-size: .8rem; }
+.passkeys-saved, .passkeys-add, .passkey-two-factor, .passkey-help { padding: 24px 28px; }
+.passkeys-add, .passkey-two-factor, .passkey-help { border-top: 1px solid var(--line); }
+.passkeys-add > p, .passkey-two-factor p { margin-top: 6px; }
+.passkey-list { padding: 0; margin: 14px 0 0; list-style: none; }
+.passkey-item { display: flex; align-items: flex-start; gap: 14px; padding: 16px 0; }
+.passkey-item + .passkey-item { border-top: 1px solid var(--line); }
+.passkey-icon { width: 40px; height: 40px; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; display: grid; place-items: center; flex-shrink: 0; }
+.passkeys-panel svg { width: 23px; height: 23px; }
+.passkey-item-body { flex: 1; min-width: 0; }
+.passkey-item-body > strong { display: block; font-size: .95rem; overflow-wrap: anywhere; }
+.passkey-item-meta { display: block; margin-top: 5px; font-size: .75rem; color: var(--muted); line-height: 1.5; }
+.passkey-tag { display: inline-block; font-size: .7rem; font-weight: 600; white-space: nowrap; padding: 4px 8px; border-radius: 6px; background: var(--paper); border: 1px solid var(--line); }
+.passkey-tag.active { background: #e2efde; color: #29572e; border-color: #bed6b8; }
+.passkey-empty { margin-top: 14px; padding: 18px; border: 1px dashed var(--line); border-radius: 10px; color: var(--muted); font-size: .9rem; }
+.passkey-choices { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; border: 0; margin: 18px 0; padding: 0; }
+.passkey-choice { display: flex; flex-direction: column; align-items: flex-start; position: relative; gap: 9px; border: 1px solid var(--line); border-radius: 12px; padding: 16px; cursor: pointer; }
+.passkey-choice:has(input:checked) { border-color: var(--green); background: #f0f5eb; box-shadow: inset 0 0 0 1px var(--green); }
+.passkey-choice:focus-within { outline: 2px solid var(--green); outline-offset: 3px; }
+.passkey-choice input[type=radio] { position: absolute; right: 12px; top: 13px; width: 16px; height: 16px; margin: 0; accent-color: var(--green); }
+.passkey-choice strong { font-size: .84rem; line-height: 1.4; }
+.passkey-choice > span:last-child { color: var(--muted); font-size: .75rem; line-height: 1.55; }
+.passkey-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; align-items: end; }
+.passkey-fields label { display: grid; gap: 7px; font-size: .8rem; font-weight: 650; }
+.passkeys-panel input:not([type=hidden]):not([type=radio]) { width: 100%; box-sizing: border-box; padding: 11px 12px; min-height: 44px; font: inherit; font-size: .9rem; border: 1px solid var(--line); background: var(--paper); color: var(--ink); border-radius: 8px; }
+.passkey-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 16px; }
+.passkey-actions > span { color: var(--muted); font-size: .75rem; }
+.passkey-fields .passkey-actions { grid-column: 1 / -1; margin-top: 0; }
+.passkeys-panel .button { font-size: .85rem; padding: 10px 15px; min-height: 42px; }
+.passkey-remove { color: #953f32; }
+.passkey-manage { margin-top: 10px; }
+.passkey-manage summary, .passkey-help summary { color: var(--green); font-size: .82rem; font-weight: 650; cursor: pointer; }
+.passkey-manage[open] summary { margin-bottom: 14px; }
+.passkey-two-factor { background: #fafbf7; }
+.passkey-two-factor h3 .passkey-tag { margin-left: 6px; vertical-align: middle; }
+.passkey-help p { margin-top: 14px; font-size: .82rem; }
+.passkey-status:not(:empty) { background: var(--paper); padding: 12px; margin-top: 14px; border-radius: 8px; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 620px) {
+  .passkeys-heading, .passkeys-saved, .passkeys-add, .passkey-two-factor, .passkey-help { padding: 20px; }
+  .passkey-choices, .passkey-fields { grid-template-columns: 1fr; }
+  .passkey-choice { padding-right: 38px; }
+  .passkey-item > .passkey-tag { display: none; }
+  .passkey-actions .button { width: 100%; }
+  .passkeys-panel input:not([type=hidden]):not([type=radio]) { font-size: 16px; }
+}
+
+#passkeys-heading { scroll-margin-top: 76px; }
+
+.passkey-notice, .passkey-feedback { grid-column: 1 / -1; }
+.passkeys-panel .passkey-notice { font-size: .8rem; color: #854b20; }
+.passkey-feedback:empty { display: none; }
+.passkeys-panel .passkey-feedback { padding: 10px 12px; background: #fcece6; color: #842e1c; border-radius: 8px; font-size: .82rem; }

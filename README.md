@@ -531,3 +531,21 @@ metadata. A source/check failure preserves that service and continues the rest;
 successful updates are retained. A dependency or rollback failure stops remaining
 work and keeps maintenance active for repair. The final message lists failures and
 services not attempted. Service data and activation settings are preserved.
+
+### Passkeys and security keys
+
+After installing `requirements.txt` and restarting DodoStack, open **Profile settings → Passkeys**. No API keys, OAuth application or external authentication server are needed. Choose a method, give it a name, enter your current password and confirm in your browser:
+
+- **Device or password manager:** a discoverable passkey with fingerprint, face recognition or device PIN verification. The browser offers compatible device and password-manager providers; no provider credentials are configured in DodoStack.
+- **Phone or tablet:** the browser is asked to offer another device, usually through its QR-code flow. Availability depends on browser, operating system and provider support; Bluetooth/proximity checks and internet access may be needed. DodoStack does not create its own QR authentication protocol.
+- **Physical security key:** USB/NFC FIDO authenticators, including older U2F keys. For Flipper Zero, close qFlipper, connect USB, open **U2F**, then confirm with **OK**. U2F keys use the account-first flow and are not discoverable passkeys. Modern FIDO2 security keys can also be chosen from the general passkey option if they support resident credentials and user verification.
+
+Use a WebAuthn-capable browser over HTTPS, or localhost for local development. Keep using the same workspace hostname; a key registered at localhost is separate from one registered at a public hostname. Provider availability and sync depend on your device/provider configuration.
+
+On the sign-in page choose **Sign in with passkey**. Discoverable passkeys can select the account in the browser without entering an identifier. For older U2F keys, first enter your username, email address or DodoMail address. With **2FA enabled**, use the password sign-in form first and then confirm with any registered passkey or security key. Neither key-only flow bypasses 2FA.
+
+The settings list lets you rename or remove credentials and shows their last recorded use. Old keys remain usable after the additive migration. Register a spare method before enabling 2FA: losing all registered methods prevents a fresh sign-in, and resetting the password does not disable 2FA. When removing the last credential for the current address with 2FA on, the button explicitly reads **Remove and turn off 2FA**; confirming with your current password removes the credential and disables 2FA atomically. Add another method first if you want to keep 2FA enabled.
+
+DodoStack stores public verification material and metadata in the shared account database; these are covered by normal offline backups. Biometrics are not sent to DodoStack. Private keys remain with the authenticator or chosen passkey provider. Synced passkeys use signed backup flags and user verification; their counters need not be shared between copies. Device-bound keys retain strict counter checks.
+
+Other possible additions without hosted API keys are TOTP authenticator codes and one-use recovery codes; these are not currently implemented. SMS/email OTP and social sign-in would need delivery infrastructure or an OAuth client setup.

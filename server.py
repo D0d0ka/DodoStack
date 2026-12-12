@@ -22,6 +22,7 @@ if __name__ == "__main__" and len(sys.argv) == 1 and "_DODO_WORKER_FD" not in os
     from dodo.runtime import supervise
     raise SystemExit(supervise(Path(__file__).resolve().parent))
 
+from dodo import security_keys
 from dodo.auth import AccountStore, AuthRateLimit, Identity, can_admin, ADMIN_PERMISSIONS
 from dodo import pages
 from dodo.services import SERVICES
@@ -69,6 +70,24 @@ accounts = AccountStore(
     min_password_length=int(os.environ.get("DODO_MIN_PASSWORD_LENGTH", "8")),
 )
 auth_rate_limit = AuthRateLimit()
+security_key_begin_rate_limit = AuthRateLimit(peer_limit=20, total_limit=240)
+security_key_finish_rate_limit = AuthRateLimit(peer_limit=20, total_limit=240)
+
+
+def authentication_limiter(path):
+    # A ceremony continuation must not spend another password attempt. Keep
+    # password-verifying key management on the existing password work budget.
+    if path == security_keys.PREFIX + 'begin':
+        return security_key_begin_rate_limit
+    if path in {security_keys.PREFIX + 'finish', security_keys.MANAGE + 'finish'}:
+        return security_key_finish_rate_limit
+    if path in {'/login', '/signup', '/forgot-password', '/account/password',
+                security_keys.MANAGE + 'begin', security_keys.MANAGE + 'mode',
+                security_keys.MANAGE + 'remove', security_keys.MANAGE + 'rename'}:
+        return auth_rate_limit
+    return None
+
+
 updates = UpdateManager(BASE_DIR, os.environ.get("SOURCE", ""),
                         int(os.environ.get("DODO_UPDATE_CHECK_SECONDS", "3600")))
 servicestore = ServiceStore(BASE_DIR, updates)
@@ -437,7 +456,8 @@ def control_panel(request, identity):
         if not message:
             message = {"profile": "Personal details saved.", "email": "Email address saved."}.get(request.value("saved"), "")
         response = Response.html(pages.profile_page(token, accounts.profile(user["id"]), message,
-                                                     min_password_length=accounts.min_password_length))
+                                                     min_password_length=accounts.min_password_length,
+                                                     security_keys_html=security_keys.settings(identity, user, token)))
     response.headers["Cache-Control"] = "no-store"
     return response
 
@@ -546,12 +566,25 @@ class DodoHandler(BaseHTTPRequestHandler):
         main = service is None
         if self.command in {"GET", "HEAD"} and target.path == "/static/account-menu.css":
             return self.send_result(workspace_static(request_from_handler(self)))
-        if main and self.command == "POST" and target.path in {"/login", "/signup", "/forgot-password", "/account/password"}:
-            delay = auth_rate_limit.retry_after(self.client_address[0])
+        key_endpoint = target.path in {
+            security_keys.PREFIX + action for action in ('begin', 'finish')
+        } | {security_keys.MANAGE + action for action in ('begin', 'finish', 'mode', 'remove', 'rename')}
+        if main and key_endpoint:
+            # Fixed route names identify key failures without logging supplied
+            # paths, query strings, usernames or credentials.
+            self.route_name = 'workspace' + target.path
+        limiter = authentication_limiter(target.path) if main and self.command == 'POST' else None
+        if limiter is not None:
+            delay = limiter.retry_after(self.client_address[0])
             if delay:
                 log.warning("Authentication rate limit reached")
-                response = pages.error_response(429, detail="Wait a minute and try again.",
-                                                workspace_url=self.workspace_url, api=self.api)
+                if key_endpoint:
+                    response = security_keys.json_response({
+                        'error': f'Too many attempts. Try again in {delay} seconds.',
+                        'retry_after': delay}, 429)
+                else:
+                    response = pages.error_response(429, detail="Wait a minute and try again.",
+                                                    workspace_url=self.workspace_url, api=self.api)
                 response.headers["Retry-After"] = str(delay)
                 return self.send_result(response)
         app = service_apps.get(service)

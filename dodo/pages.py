@@ -241,13 +241,14 @@ def auth_page(mode, error=None, service=None, target="/", *, private=False,
       {confirmation}
       {terms_agreement(terms_version) if signup else ''}
       <button class="button primary" type="submit">{title}</button>
+      {'' if signup else '<button class="button" type="button" id="security-key-signin">Sign in with passkey</button><p id="security-key-status" role="status"></p><p>Passkey: choose your account in the browser, or enter your email first. Security key or 2FA: enter your account details first.</p>'}
     </form>
     <p class="auth-switch">{'Already have an account?' if signup else 'New to Dodo?'}
       <a href="{safe(other_url)}">{'Sign in' if signup else 'Create an account'}</a>
     </p>
     {'' if signup else '<p><a href="/forgot-password">Request a password reset</a></p>'}
   </section>
-</main>{signup_script}""")
+</main>{signup_script}{'' if signup else '<script src="/static/security-keys.js" defer></script>'}""")
 
 
 def sign_in_problem(service, message, service_url, origin):
@@ -581,9 +582,9 @@ def admin_updates(state, tabs, token, *, username, message=""):
 </main>""")
 
 
-def profile_page(token, profile, message="", *, min_password_length=8):
+def profile_page(token, profile, message="", *, min_password_length=8, security_keys_html=""):
     alert = f'<p role="status">{safe(message)}</p>' if message else ""
-    return document("Profile settings", f"""
+    html = document("Profile settings", f"""
 {header(account_menu(profile['username'], token))}
 <main class="profile-settings">
   <h1>Profile settings</h1>
@@ -623,7 +624,10 @@ def profile_page(token, profile, message="", *, min_password_length=8):
       <button class="button primary" type="submit">Change password</button>
     </form>
   </section>
+{security_keys_html}
 </main>""")
+
+    return html.replace('</head>', '<link rel="stylesheet" href="/static/passkeys.css"></head>')
 
 
 def reset_request_page(submitted, token):

@@ -22,17 +22,19 @@ from email_validator import EmailNotValidError, validate_email
 from .mail import RESERVED_ADDRESSES, initialize as initialize_mail, welcome
 
 from .framework import Request, Response, cookie_name, redirect
-from . import pages
+from . import pages, security_keys
 from .services import SERVICES
 
 log = logging.getLogger(__name__)
 
 
 class AuthRateLimit:
-    """Limit password work per peer and across the process."""
+    """Bound authentication work per peer and across the process."""
     window = 60
 
-    def __init__(self):
+    def __init__(self, *, peer_limit=10, total_limit=120):
+        self.peer_limit = peer_limit
+        self.total_limit = total_limit
         self.lock = Lock()
         self.deadline = 0
         self.total = 0
@@ -46,7 +48,7 @@ class AuthRateLimit:
                 self.total = 0
                 self.peers.clear()
             count = self.peers.get(peer, 0)
-            if count >= 10 or self.total >= 120:
+            if count >= self.peer_limit or self.total >= self.total_limit:
                 return int(self.deadline - now) + 1
             self.peers[peer] = count + 1
             self.total += 1
@@ -161,6 +163,7 @@ class AccountStore:
                 body = (Path(__file__).resolve().parent.parent / ".md/termsandcontitions.md").read_text(encoding="utf-8")
                 db.execute("INSERT INTO terms_versions(body) VALUES (?)", (body,))
             initialize_mail(db)
+            security_keys.initialize(db)
 
     def current_terms(self):
         with closing(self.connect()) as db:
@@ -231,8 +234,10 @@ class AccountStore:
         except (ValueError, TypeError):
             return False
 
-    def authenticate(self, identifier: str, password: str):
-        if len(identifier) > 254 or not 1 <= len(password) <= 255:
+    @staticmethod
+    def _sign_in_lookup(identifier):
+        identifier = identifier.strip()
+        if not identifier or len(identifier) > 254:
             return None
         if identifier.lower().endswith("@dmail"):
             lookup = "dmail_address=?"
@@ -244,13 +249,33 @@ class AccountStore:
             lookup = "lower(email)=lower(?)"
         else:
             lookup = "username=?"
+        return lookup, identifier
+
+    def sign_in_account(self, identifier):
+        """Resolve the same aliases for WebAuthn without reading password hashes."""
+        query = self._sign_in_lookup(identifier)
+        if query is None:
+            return None
+        lookup, identifier = query
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT id,username,session_version AS ver FROM users WHERE " + lookup,
+                             (identifier,)).fetchone()
+        return dict(row) if row else None
+
+    def authenticate(self, identifier: str, password: str):
+        if not 1 <= len(password) <= 255:
+            return None
+        query = self._sign_in_lookup(identifier)
+        if query is None:
+            return None
+        lookup, identifier = query
         with closing(self.connect()) as db, db:
             user = db.execute(
-                "SELECT id, username, password_hash FROM users WHERE " + lookup, (identifier,),
+                "SELECT id, username, password_hash, session_version FROM users WHERE " + lookup, (identifier,),
             ).fetchone()
         valid = self.verify_password(password, user["password_hash"] if user else _DUMMY_PASSWORD_HASH)
         if user and valid:
-            return {"id": user["id"], "username": user["username"]}
+            return {"id": user["id"], "username": user["username"], "ver": user["session_version"]}
         return None
 
     def account_id_by_email(self, email: str):
@@ -667,6 +692,8 @@ class Identity:
         return response
 
     def handle_main(self, request: Request, *, api=False):
+        if request.path.startswith((security_keys.PREFIX, security_keys.MANAGE)):
+            return security_keys.handle(self, request)
         user = self.main_user(request)
         path = request.path
         if path in {"/terms", "/terms/accept"}:
@@ -765,15 +792,10 @@ class Identity:
                     error = None if user else "The sign-in details are incorrect."
                 if not error:
                     log.debug("Shared account %s accepted", mode)
-                    version = self.accounts.session_version(user["id"])
-                    request.set_cookie(self.main_session, self.accounts.issue({"sub": user["id"], "name": user["username"], "aud": "server", "ver": version, "exp": int(time.time()) + 30 * 86400}), max_age=30 * 86400)
-                    request.delete_cookie(self.form_session)
-                    destination = self.account_destination(user)
-                    if destination:
-                        return redirect(destination)
-                    if service in self.services:
-                        return self._issue_ticket(service, user, target, state)
-                    return redirect("/")
+                    if mode == "login" and security_keys.required(self.accounts, user["id"]):
+                        return security_keys.pending(self, request, user, service, target, state, authenticated["ver"])
+                    return self.complete_login(request, user, service, target, state,
+                                               version=authenticated["ver"] if mode == "login" else None)
                 log.debug("Shared account %s rejected", mode)
                 return self.auth_form(mode, service, target, error=error, fields=fields, token=token, state=state)
             if user:
@@ -840,13 +862,29 @@ class Identity:
         response.headers["Cache-Control"] = "no-store"
         return response
 
-    def _issue_ticket(self, service, user, target, state):
+    def set_main_session(self, request, user, *, version=None):
+        lifetime = 30 * 86400
+        request.set_cookie(self.main_session, self.accounts.issue({
+            "sub": user["id"], "name": user["username"], "aud": "server",
+            "ver": self.accounts.session_version(user["id"]) if version is None else version,
+            "exp": int(time.time()) + lifetime}), max_age=lifetime)
+        request.delete_cookie(self.form_session)
+
+    def complete_login(self, request, user, service, target, state, *, version=None):
+        self.set_main_session(request, user, version=version)
+        if destination := self.account_destination(user):
+            return redirect(destination)
+        if service in self.services:
+            return self._issue_ticket(service, user, target, state, version=version)
+        return redirect("/")
+
+    def _issue_ticket(self, service, user, target, state, *, version=None):
         target = local_path(target)
         if not re.fullmatch(r"[a-f0-9]{64}", state):
             return redirect(self.service_url(service, target), 303)
         ticket = self.accounts.issue({
             "sub": user["id"], "name": user["username"],
-            "ver": self.accounts.session_version(user["id"]),
+            "ver": self.accounts.session_version(user["id"]) if version is None else version,
             "aud": "ticket:" + self.services[service], "exp": int(time.time()) + 120,
             "nonce": secrets.token_hex(24),
             "path": target,
