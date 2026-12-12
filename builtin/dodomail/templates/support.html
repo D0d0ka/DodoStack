@@ -9,9 +9,14 @@
 <body>
   {{ admin_navigation }}
   <main class="support">
-    <h1>Support</h1>
-    <p><a href="{{ url_for('announcements') }}">Announcements · Send to all users</a></p>
-    <p>support@dmail</p>
+    <header class="support-heading">
+      <div><h1>Support</h1><p class="address">support@dmail</p></div>
+      <a class="button primary announcements-button" href="{{ url_for('announcements') }}">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 10 14-5v14L4 14zM4 10H2v4h2m3 1 1 6h3l-1-5m11-7 1-1m-1 8 1 1"/></svg>
+        <span><strong>Announcements</strong><small>Send to all users</small></span>
+        <span class="announcements-arrow" aria-hidden="true">&rarr;</span>
+      </a>
+    </header>
     {% if error %}<p role="alert">{{ error }}</p>{% endif %}
     {% for message in messages %}
       <article class="mail support-message">

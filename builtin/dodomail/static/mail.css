@@ -88,3 +88,13 @@ button.primary:hover { background: #bfddff; }
 .draft button { justify-self: start; }
 .support { padding: 1.5rem; max-width: 72rem; margin: auto; }
 .support-message { margin-top: 1rem; min-height: 0; }
+.support-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 1.25rem; margin-bottom: 1.5rem; }
+.support-heading h1 { margin-bottom: .35rem; }
+.support-heading .address { margin: 0; }
+.announcements-button { display: inline-flex; align-items: center; gap: .85rem; min-height: 64px; padding: .8rem 1rem; border-radius: .85rem; box-shadow: 0 4px 16px #0002; }
+.announcements-button svg { flex-shrink: 0; }
+.announcements-button strong, .announcements-button small { display: block; }
+.announcements-button strong { font-size: .95rem; }
+.announcements-button small { margin-top: .2rem; font-size: .8rem; opacity: .8; }
+.announcements-button .announcements-arrow { margin-left: .75rem; font-size: 1.25rem; }
+.announcements-button.primary:hover { background: #bfddff; }
