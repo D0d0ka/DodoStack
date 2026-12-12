@@ -24,6 +24,7 @@ from .mail import RESERVED_ADDRESSES, initialize as initialize_mail, welcome
 from .framework import Request, Response, cookie_name, redirect
 from . import pages, security_keys
 from .services import SERVICES
+from .pagination import paginate
 
 log = logging.getLogger(__name__)
 
@@ -191,7 +192,7 @@ class AccountStore:
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             actor = db.execute("SELECT * FROM users WHERE id=?", (actor_id,)).fetchone()
-            if not actor or not can_admin(self.account_roles(actor), "accounts"):
+            if not actor or not actor["is_owner"] or not actor["approved"]:
                 raise PermissionError
             current = db.execute("SELECT * FROM terms_versions ORDER BY id DESC LIMIT 1").fetchone()
             if str(current["id"]) != str(version):
@@ -341,6 +342,29 @@ class AccountStore:
             return [self.account_roles(row) for row in db.execute(
                 "SELECT id, username, is_admin, is_owner, admin_permissions, approved, password_reset_requested FROM users ORDER BY approved, username")]
 
+    def account_page(self, *, search="", status="", role="", page=1):
+        """Search public administration fields and fetch only one bounded page."""
+        clauses, values = [], []
+        if search:
+            clauses.append("instr(lower(username), lower(?)) > 0")
+            values.append(search[:128])
+        statuses = {"pending": "approved=0", "approved": "approved=1",
+                    "reset": "password_reset_requested=1"}
+        roles = {"owner": "is_owner=1", "admin": "is_admin=1 AND is_owner=0",
+                 "member": "is_admin=0 AND is_owner=0"}
+        if status in statuses:
+            clauses.append(statuses[status])
+        if role in roles:
+            clauses.append(roles[role])
+        where = " WHERE " + " AND ".join(clauses) if clauses else ""
+        with closing(self.connect()) as db, db:
+            pagination = paginate(db.execute("SELECT count(*) FROM users" + where, values).fetchone()[0], page=page)
+            rows = db.execute(
+                "SELECT id, username, is_admin, is_owner, admin_permissions, approved, password_reset_requested "
+                "FROM users" + where + " ORDER BY approved, password_reset_requested DESC, username, id LIMIT ? OFFSET ?",
+                [*values, pagination.per_page, pagination.offset])
+            return [self.account_roles(row) for row in rows], pagination
+
     @staticmethod
     def require_other_owner(db, user):
         if user["is_owner"] and user["approved"] and not db.execute(
@@ -359,6 +383,10 @@ class AccountStore:
     def restrict_account(self, actor_id, account_id, *, delete):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            if delete and not db.execute(
+                "SELECT 1 FROM users WHERE id=? AND is_owner=1 AND approved=1", (actor_id,)
+            ).fetchone():
+                raise PermissionError
             user = db.execute("SELECT * FROM users WHERE id=?", (account_id,)).fetchone()
             if not user:
                 raise ValueError("Unknown DodoStack account.")
@@ -826,8 +854,8 @@ class Identity:
         accepting = request.path == "/terms/accept"
         if (accepting or admin) and not user:
             return redirect("/login")
-        if admin and not can_admin(user, "accounts"):
-            return Response.text("Account administration permission required.", 403)
+        if admin and not (user.get("is_owner") and user.get("approved")):
+            return Response.text("Owner access required.", 403)
         if accepting and not user["approved"]:
             return redirect("/account/pending")
         token = self.form_token(request)

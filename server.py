@@ -396,7 +396,7 @@ def control_panel(request, identity):
     if admin and path == "/admin" and not can_admin(user, "accounts"):
         tabs = identity.allowed_admin_tabs(user)
         return redirect(next(iter(tabs.values()))[1]) if tabs else Response.text("No administration permissions assigned.", 403)
-    if admin and path == "/admin/role" and not user["is_owner"]:
+    if admin and path in {"/admin/role", "/admin/terms", "/admin/delete"} and not user["is_owner"]:
         return Response.text("Owner access required.", 403)
     if admin and path != "/admin/role" and not can_admin(user, "accounts"):
         return Response.text("Account administration permission required.", 403)
@@ -404,6 +404,20 @@ def control_panel(request, identity):
         return identity.terms_page(request, user, admin=True)
     token = identity.form_token(request)
     message = ""
+    # Read list state only from the URL: the role-edit form also posts "role".
+    account_filters = dict(search=request.query.get("q", [""])[0].strip()[:128],
+                           status=request.query.get("status", [""])[0],
+                           role=request.query.get("role", [""])[0])
+    account_page = request.query.get('page', ['1'])[0][:18]
+    if account_filters['status'] not in {'pending', 'approved', 'reset'}:
+        account_filters['status'] = ''
+    if account_filters['role'] not in {'owner', 'admin', 'member'}:
+        account_filters['role'] = ''
+    account_query = {key: value for key, value in {
+        'q': account_filters['search'], 'status': account_filters['status'],
+        'role': account_filters['role'], 'page': account_page,
+    }.items() if value}
+    account_return = '/admin?' + urlencode(account_query)
     if path in {"/admin/pending", "/admin/delete"} and request.method != "POST":
         return Response(b"", 405, {"Allow": "POST"})
     if path.startswith("/account/") and request.method not in {"GET", "HEAD", "POST"}:
@@ -422,20 +436,20 @@ def control_panel(request, identity):
                 return redirect("/account/profile?saved=email")
             if path == "/admin/approve":
                 accounts.manage_account(user["id"], request.value("username"))
-                return redirect("/admin")
+                return redirect(account_return)
             if path in {"/admin/pending", "/admin/delete"}:
                 account_id = request.form.get("account_id", [""])[0]
                 if not re.fullmatch(r"[0-9]{1,19}", account_id) or not 0 < int(account_id) < 2**63:
                     raise ValueError("Unknown DodoStack account.")
                 accounts.restrict_account(user["id"], int(account_id), delete=path == "/admin/delete")
-                return redirect("/admin")
+                return redirect(account_return)
             if path == "/admin/role":
                 accounts.set_role(user["id"], request.value("username"), request.value("role"),
                                   request.form.get("permissions", []))
-                return redirect("/admin")
+                return redirect(account_return)
             if path == "/admin/password":
                 accounts.manage_account(user["id"], request.value("username"), password=request.value("password"))
-                return redirect("/admin")
+                return redirect(account_return)
             if path == "/account/password":
                 if not accounts.authenticate(user["username"], request.value("current")):
                     raise ValueError("The current password is incorrect.")
@@ -448,9 +462,11 @@ def control_panel(request, identity):
         except sqlite3.IntegrityError:
             message = "That email is already in use."
     if admin:
-        response = Response.html(pages.admin_accounts(accounts.list_accounts(), identity.allowed_admin_tabs(user), token, message,
+        account_rows, pagination = accounts.account_page(**account_filters, page=account_page)
+        response = Response.html(pages.admin_accounts(account_rows, identity.allowed_admin_tabs(user), token, message,
                                                       owner=user["is_owner"], permissions=ADMIN_PERMISSIONS,
                                                       username=user["username"],
+                                                      filters=account_filters, pagination=pagination,
                                                       min_password_length=accounts.min_password_length))
     else:
         if not message:
@@ -459,6 +475,7 @@ def control_panel(request, identity):
                                                      min_password_length=accounts.min_password_length,
                                                      security_keys_html=security_keys.settings(identity, user, token)))
     response.headers["Cache-Control"] = "no-store"
+    response.headers["Referrer-Policy"] = "strict-origin"
     return response
 
 

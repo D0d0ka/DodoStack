@@ -1,1 +1,4 @@
 python create_backup.py --output extracted_backup.zip
+
+# just something I like to keep:
+find . | grep -E "(__pycache__|\.pyc$)" | xargs rm -rf

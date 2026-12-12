@@ -264,9 +264,9 @@ def sign_in_problem(service, message, service_url, origin):
 </main>""", origin=origin)
 
 
-def admin_navigation(tabs, selected="", *, accounts=True):
+def admin_navigation(tabs, selected="", *, accounts=True, owner=False):
     links = [nav_link("Accounts", "/admin", selected == "accounts")] if accounts else []
-    if accounts:
+    if owner:
         links.append(nav_link("Terms and Conditions", "/admin/terms", selected == "terms"))
     links.extend(nav_link(safe(label), url, selected == key) for key, (label, url) in tabs.items())
     return f"""
@@ -276,73 +276,118 @@ def admin_navigation(tabs, selected="", *, accounts=True):
 </nav>"""
 
 
-def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, permissions=None, min_password_length=8):
+def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, permissions=None,
+                   min_password_length=8, filters=None, pagination=None):
+    filters = filters or {}
+    query = {key: value for key, value in {
+        'q': filters.get('search', ''), 'status': filters.get('status', ''),
+        'role': filters.get('role', ''), 'page': pagination.page if pagination else 1,
+    }.items() if value}
+
+    def action(path):
+        return safe(path + '?' + urlencode(query))
+
+    def select_options(items, selected):
+        return ''.join(f'<option value="{key}"{" selected" if key == selected else ""}>{label}</option>'
+                       for key, label in items)
+
     rows = []
     for account in accounts:
         name = safe(account["username"])
         role_key = "owner" if account["is_owner"] else "admin" if account["is_admin"] else "member"
         role = {"owner": "Owner", "admin": "Administrator", "member": "Member"}[role_key]
-        if not owner and account["is_admin"]:
-            rows.append(f'<section class="service-detail account-row"><h2>{name}</h2><p>{role}</p><p>Only an owner can manage this account.</p></section>')
+        state = 'Approved' if account['approved'] else 'Awaiting approval'
+        badge_class = 'approved' if account['approved'] else 'pending'
+        heading = f'''<div class="account-overview"><h2>{name}{' <small>(you)</small>' if account['username'] == username else ''}</h2>
+          <div class="account-badges"><span class="account-badge">{role}</span>
+          <span class="account-badge {badge_class}">{state}</span>
+          {'<span class="account-badge pending">Password reset requested</span>' if account['password_reset_requested'] else ''}</div></div>'''
+        if not owner and (account["is_admin"] or account["is_owner"]):
+            rows.append(f'<section class="account-row">{heading}<p class="account-readonly">Managed by owners</p></section>')
             continue
         role_form = ""
         if owner:
-            options = ''.join(f'<option value="{key}" {"selected" if key == role_key else ""}>{label}</option>'
-                              for key, label in (("member", "Member"), ("admin", "Administrator"), ("owner", "Owner")))
+            options = select_options((("member", "Member"), ("admin", "Administrator"), ("owner", "Owner")), role_key)
             checks = ''.join(f'<label><input type="checkbox" name="permissions" value="{safe(key)}" '
                              f'{"checked" if key in account["admin_permissions"] else ""}> {safe(label)}</label>'
                              for key, label in (permissions or {}).items())
-            role_form = f"""<form method="post" action="/admin/role">
-              <input type="hidden" name="csrf" value="{token}">
+            role_form = f'''<details class="account-action"><summary>Role and permissions</summary>
+              <form method="post" action="{action('/admin/role')}">
+                <input type="hidden" name="csrf" value="{safe(token)}">
+                <input type="hidden" name="username" value="{name}">
+                <label>Role<select name="role">{options}</select></label>
+                <fieldset class="admin-permissions"><legend>Administrator permissions</legend>
+                  <p>Apply to the Administrator role. Owners have all permissions.</p>{checks}</fieldset>
+                <button class="button" type="submit">Save role and permissions</button>
+              </form></details>'''
+        if not account['approved']:
+            approval = f'''<form method="post" action="{action('/admin/approve')}">
+              <input type="hidden" name="csrf" value="{safe(token)}">
               <input type="hidden" name="username" value="{name}">
-              <label>Role<select name="role">{options}</select></label>
-              <fieldset class="admin-permissions"><legend>Administrator permissions</legend>
-                <p>Apply to the Administrator role. Owners have all permissions.</p>{checks}</fieldset>
-              <button class="button" type="submit">Save role and permissions</button>
-            </form>"""
-        approval = f"""
-<form method="post" action="/admin/approve">
-  <input type="hidden" name="csrf" value="{token}">
-  <input type="hidden" name="username" value="{name}">
-  <button class="button primary" type="submit">Approve account</button>
-</form>""" if not account["approved"] else f"""
-<form method="post" action="/admin/pending">
-  <input type="hidden" name="csrf" value="{token}">
-  <input type="hidden" name="account_id" value="{account['id']}">
-  <button class="button" type="submit">Return to approval pending</button>
-</form>"""
-        rows.append(f"""
-<section class="service-detail account-row">
-  <h2>{name}</h2><p>{role} · {'Approved' if account["approved"] else 'Awaiting approval'}</p>
-  {approval}
-  {'<p role="status">Password reset requested</p>' if account["password_reset_requested"] else ''}
-  {role_form}
-  <form method="post" action="/admin/password">
-    <input type="hidden" name="csrf" value="{token}">
-    <input type="hidden" name="username" value="{name}">
-    <label>New password for {name}
-      <input type="password" name="password" autocomplete="new-password" minlength="{min_password_length}" maxlength="255" required>
-    </label>
-    <button class="button" type="submit">Reset password</button>
-  </form>
-  <details class="delete-account">
-    <summary>Delete account</summary>
-    <p>Permanently delete {name} and their sent and received DodoMail messages?</p>
-    <form method="post" action="/admin/delete">
-      <input type="hidden" name="csrf" value="{token}">
-      <input type="hidden" name="account_id" value="{account['id']}">
-      <button class="button" type="submit">Permanently delete {name}</button>
-    </form>
-  </details>
-</section>""")
-    alert = f'<p role="status">{safe(message)}</p>' if message else ""
-    return document("Administration", f"""
-{header(account_menu(username, token))} {admin_navigation(tabs, "accounts")}
-<main class="workspace">
+              <button class="button primary" type="submit">Approve account</button></form>'''
+        else:
+            approval = f'''<details class="account-action"><summary>Return to approval pending</summary>
+              <p>This blocks access and signs the account out of existing sessions.</p>
+              <form method="post" action="{action('/admin/pending')}">
+                <input type="hidden" name="csrf" value="{safe(token)}">
+                <input type="hidden" name="account_id" value="{account['id']}">
+                <button class="button" type="submit">Return to approval pending</button></form></details>'''
+        deletion = f'''<details class="account-action delete-account"><summary>Delete account</summary>
+          <p>Permanently delete {name} and their sent and received DodoMail messages? This cannot be undone.</p>
+          <form method="post" action="{action('/admin/delete')}">
+            <input type="hidden" name="csrf" value="{safe(token)}">
+            <input type="hidden" name="account_id" value="{account['id']}">
+            <button class="button account-danger" type="submit">Permanently delete {name}</button>
+          </form></details>''' if owner else ''
+        rows.append(f'''<section class="account-row">
+          {heading}
+          {approval if not account['approved'] else ''}
+          <details class="account-manage"><summary>Manage account <span class="visually-hidden">{name}</span></summary>
+            {role_form}
+            <details class="account-action"><summary>Reset password</summary>
+              <form method="post" action="{action('/admin/password')}">
+                <input type="hidden" name="csrf" value="{safe(token)}">
+                <input type="hidden" name="username" value="{name}">
+                <label>New password for {name}
+                  <input type="password" name="password" autocomplete="new-password" minlength="{min_password_length}" maxlength="255" required>
+                </label>
+                <button class="button" type="submit">Reset password</button>
+              </form></details>
+            {approval if account['approved'] else ''}
+            {deletion}
+          </details></section>''')
+    status_options = select_options((('', 'All statuses'), ('pending', 'Awaiting approval'),
+        ('reset', 'Password reset requested'), ('approved', 'Approved')), filters.get('status', ''))
+    role_options = select_options((('', 'All roles'), ('member', 'Member'), ('admin', 'Administrator'),
+        ('owner', 'Owner')), filters.get('role', ''))
+    total = pagination.total if pagination else len(accounts)
+    results = f'{total} account{"s" if total != 1 else ""} found'
+    pager = ''
+    if pagination and pagination.pages > 1:
+        links = []
+        for label, page, show in (('Previous', pagination.page - 1, pagination.has_previous),
+                                  ('Next', pagination.page + 1, pagination.has_next)):
+            if show:
+                url = safe('/admin?' + urlencode(dict(query, page=page)))
+                links.append(f'<a class="button" href="{url}">{label}</a>')
+        pager = f'<nav class="account-pagination" aria-label="Account pages"><span>Page {pagination.page} of {pagination.pages}</span>{"".join(links)}</nav>'
+    alert = f'<p class="account-alert" role="alert">{safe(message)}</p>' if message else ""
+    return document("Administration", f'''
+{header(account_menu(username, token))} {admin_navigation(tabs, "accounts", owner=owner)}
+<main class="workspace accounts-workspace">
   <h1>Accounts</h1>
   {alert}
-  <div class="service-grid admin-accounts">{''.join(rows)}</div>
-</main>""")
+  <form class="account-filters" method="get" action="/admin" role="search">
+    <label class="account-search">Username<input type="search" name="q" value="{safe(filters.get('search', ''))}" maxlength="128" placeholder="Search accounts" autocomplete="off"></label>
+    <label>Status<select name="status">{status_options}</select></label>
+    <label>Role<select name="role">{role_options}</select></label>
+    <button class="button primary" type="submit">Search</button>
+    <a class="button" href="/admin">Clear</a>
+  </form>
+  <p class="account-results" role="status">{results}</p>
+  <div class="admin-accounts">{''.join(rows) if rows else '<p class="account-empty">No matching accounts. Try another username or clear the filters.</p>'}</div>
+  {pager}
+</main>''')
 
 
 def admin_servicestore(state, installed, builtins, tabs, token, *, username, message="",
@@ -474,7 +519,7 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
         '<p class="store-alert">Start DodoStack with <code>.venv/bin/python server.py</code> to enable installation.</p>')
     trusted_names = ', '.join(repositories['trusted_github_accounts']) or 'No trusted accounts configured'
     html = document('Service Store', f'''
-{header(account_menu(username, token))} {admin_navigation(tabs, "servicestore")}
+{header(account_menu(username, token))} {admin_navigation(tabs, "servicestore", owner=True)}
 <main class="workspace service-store">
   <section class="store-hero"><div><span class="store-eyebrow">DodoStack marketplace</span>
     <h1>Service Store</h1><p>Your workspace, your services. Discover something useful and make it your own.</p>
@@ -524,7 +569,7 @@ def admin_environment(editor, tabs, token, *, username, message='', can_save=Fal
     unavailable = '' if can_save else '<p>Start DodoStack with .venv/bin/python server.py to enable saving and automatic restart.</p>'
     notice = f'<p role="alert">{safe(message)}</p>' if message else ''
     html = document('Environment settings', f'''
-{header(account_menu(username, token))}{admin_navigation(tabs, 'environment')}
+{header(account_menu(username, token))}{admin_navigation(tabs, 'environment', owner=True)}
 <main class="terms-page environment-page"><h1>Environment settings</h1>
 <p>Manage DodoStack and installed services, including disabled services. Only owners can view or change these files.</p>
 {notice}<form method="get" action="/admin/environment">
@@ -558,7 +603,7 @@ def admin_updates(state, tabs, token, *, username, message=""):
     alert = f'<p role="alert">{safe(message)}</p>' if message else ''
     blocked = f'<p role="alert">{safe(state["blocked"])}</p>' if state["blocked"] else ''
     return document("Updates", f"""
-{header(account_menu(username, token))} {admin_navigation(tabs, "updates")}
+{header(account_menu(username, token))} {admin_navigation(tabs, "updates", owner=True)}
 <main class="workspace">
   <h1>DodoStack updates</h1>
   <section class="service-detail">

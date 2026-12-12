@@ -306,7 +306,11 @@ def url_for(endpoint, **values):
 
 def render_template(name, **values):
     from .pages import admin_navigation
-    navigation = Markup(admin_navigation(request.identity.allowed_admin_tabs(request.shared_user), request.service, accounts=identity_can_admin(request.shared_user, "accounts"))) if request.admin_mount else ""
+    navigation = Markup(admin_navigation(
+        request.identity.allowed_admin_tabs(request.shared_user), request.service,
+        accounts=identity_can_admin(request.shared_user, "accounts"),
+        owner=bool(request.shared_user and request.shared_user.get("is_owner")),
+    )) if request.admin_mount else ""
     context = {"admin_navigation": navigation, "url_for": url_for, "request": request, "current_user": current_user,
                "get_flashed_messages": get_flashed_messages, "csrf_token": csrf_token,
                "request_id": request_id.get(),

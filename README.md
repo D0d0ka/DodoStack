@@ -109,6 +109,10 @@ including in private mode. Later accounts follow the normal approval rules and a
 members. This decision is atomic when people register simultaneously. An upgrade
 repairs an existing ownerless installation once by promoting its oldest account.
 Owners can then manage roles and permissions through **Admin → Accounts**.
+The Accounts tab includes username search, status and role filters, and pages of
+20 accounts. Expand **Manage account** for password, approval and permission
+actions. Account administrators can manage members' approval and passwords;
+only approved owners can delete accounts or edit **Terms and Conditions**.
 
 For trusted local recovery of an existing account's ownership:
 
