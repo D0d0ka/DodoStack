@@ -741,6 +741,15 @@ class DodoHandler(BaseHTTPRequestHandler):
 class DodoServer(ThreadingHTTPServer):
     request_queue_size = 64
 
+    def handle_error(self, request, client_address):
+        # socketserver catches handler failures itself, including disconnects
+        # while reading the request line, before run_request() is reached.
+        error = sys.exc_info()[1]
+        if isinstance(error, (BrokenPipeError, ConnectionResetError, TimeoutError)):
+            log.debug("Client connection interrupted type=%s", type(error).__name__)
+        else:
+            log.exception("Unhandled HTTP connection error")
+
     def __init__(self, address, tls):
         self.tls = tls
         self.slots = BoundedSemaphore(64)
