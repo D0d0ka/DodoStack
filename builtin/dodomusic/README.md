@@ -1,0 +1,67 @@
+# Dodo Music
+
+Bundled DodoStack music service with a dark, responsive interface, local audio
+player, channels, artwork and public/private tracks and playlists. All listeners
+sign in with their shared DodoStack account. “Public” means signed-in members of
+this workspace. Private tracks stay private even inside public playlists.
+
+Install **Dodo Music** from the owner's Service Store, then open its workspace
+card (`dodomusic.localhost` with the default host configuration). This directory
+is bundled source, not an active installation; no personal database is created
+by importing or discovering it. Run the workspace with `.venv/bin/python server.py`.
+
+Upload MP3, M4A/MP4 audio, AAC, WAV, FLAC, OGG, OPUS or WebM, up to 256 MiB and six
+hours per track. FFmpeg and FFprobe must be available on PATH. Audio is validated
+and encoded as AAC in an M4A container with two threads; conversion has a 15-minute
+timeout. Uploaded images accept JPG/PNG/WebP up to 12 MiB and 25 megapixels, are
+re-encoded locally and resized to at most 1600 pixels. If omitted, artwork uses
+the supplied Dodo Music logo. Each account owns one editable channel. New tracks
+and playlists default to private. Owners can edit/delete their own items, add
+accessible tracks to playlists, remove/reorder tracks and change visibility.
+
+The player supports seeking, volume, previous/next, shuffle, repeat, an in-memory
+queue and system Media Session metadata. Navigation between service pages keeps
+playback running. Native form submissions reload the page. Browse and channel queues contain the current page (24 tracks); playlist queues
+include the entire playlist, up to 2,000 tracks. Private
+media uses authenticated, ownership-checked routes with no-store caching and
+supports HTTP byte ranges. Metadata and audio are not saved in browser storage.
+
+Workspace administration → **Dodo Music** (`/admin/dodomusic/imports`) accepts an
+individual HTTPS YouTube Music/YouTube watch link or youtu.be link. The server
+canonicalizes its video ID; playlist parameters do not trigger playlist downloads.
+It uses the workspace's `yt-dlp` dependency, best available audio and FFmpeg. See
+[yt-dlp's documentation](https://github.com/yt-dlp/yt-dlp#embedding-yt-dlp) for the
+upstream downloader. Only approved owners or administrators explicitly granted
+the Dodo Music permission can queue/retry imports; permission is rechecked before
+download and before publishing. Only import content you have permission to store
+and share. Some YouTube content may be unavailable to the downloader.
+
+One background worker processes a durable queue (maximum 20 waiting/active jobs).
+Downloads are time/size bounded and diagnostics are discarded; status stores only
+fixed error codes. Successful media and job completion commit together. Failed
+imports roll back new files, can be retried and do not leave partial tracks.
+After a worker restart, opening the import admin page recovers interrupted jobs;
+its status refreshes while work is pending. Artist channels use YouTube's stable
+source channel ID and never merge into member channels by display name. Imported
+tracks belong to the importing shared account; that account can edit/delete them.
+An existing YouTube video ID cannot be imported twice. If no valid thumbnail is
+available, the local logo is used.
+
+All data is under `instance/`: `music.sqlite3` and `media/{audio,covers,temp}`.
+The manifest declares `instance/` and `.env` for standard backup/restore and
+preservation on service updates. Do not copy data into bundled source. Offline
+cleanup uses the root cleanup runner or this `cleanup.py`: default/dry-run is
+read-only, apply requires stopping all services, referenced files are preserved,
+and only unreferenced regular files older than 48 hours are eligible. Pending
+imports defer sweeping; an incomplete or unknown schema fails closed.
+
+Isolated verification from the repository root:
+
+```sh
+.venv/bin/python -m unittest checks.test_dodomusic -v
+.venv/bin/python -m unittest checks.test_service_discovery -v
+node --check builtin/dodomusic/static/music.js
+```
+
+Checks use temporary workspaces/accounts, real loopback HTTP, FFmpeg/FFprobe and
+stubbed YouTube downloads. They never use personal stores or external networks.

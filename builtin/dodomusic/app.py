@@ -1,0 +1,478 @@
+"""Dodo Music: shared identity, private media and account-owned collections."""
+from contextlib import contextmanager
+from functools import wraps
+from pathlib import Path
+import sqlite3
+
+from dodo.auth import can_admin
+from dodo.pagination import paginate
+from dodo.web import (WebApplication, abort, admin_only, current_user, redirect,
+    render_template, request, require_login, send_file, url_for, verify_form_token)
+
+from .imports import ImportQueue, youtube_id
+from .media import (AUDIO_EXTENSIONS, MAX_BYTES, MediaError, copy_limited, discard,
+                    media_path, message, save_audio, save_cover, staging)
+from .models import music_store
+
+app = WebApplication(__name__)
+app.config['MAX_CONTENT_LENGTH'] = MAX_BYTES + 14 * 1024 * 1024
+store = music_store(Path(app.instance_path) / 'music.sqlite3')
+MEDIA = Path(app.instance_path) / 'media'
+imports = ImportQueue(store, MEDIA)
+app.admin_tab('Dodo Music', '/imports', endpoints=('admin_imports', 'admin_enqueue', 'admin_retry'), assets=('static',))
+
+VISIBLE = "(t.visibility='public' OR t.owner_id=?)"
+TRACK_SELECT = 'SELECT t.*,c.name AS artist FROM tracks t JOIN channels c ON c.id=t.channel_id '
+
+
+@app.before_request
+def protect_forms():
+    if current_user.is_authenticated:
+        verify_form_token()
+
+
+@app.after_request
+def headers(response):
+    response.headers['Referrer-Policy'] = 'strict-origin'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+@app.context_processor
+def common():
+    return {'can_import': can_admin(request.shared_user, 'dodomusic'),
+            'format_time': lambda seconds: f'{int(seconds) // 60}:{int(seconds) % 60:02d}'}
+
+
+def form_errors(view):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        try:
+            return view(*args, **kwargs)
+        except MediaError as error:
+            return render_template('error.html', error=message(error.code)), 400
+        except (OSError, sqlite3.Error):
+            return render_template('error.html', error=message('storage')), 503
+    return wrapped
+
+
+@contextmanager
+def files():
+    created = []
+    try:
+        yield created
+    except BaseException:
+        discard(MEDIA, created)
+        raise
+
+
+def field(name, maximum, *, default='', required=False):
+    value = request.form.get(name, default).strip()
+    if len(value) > maximum or (required and not value) or '\x00' in value:
+        abort(400)
+    return value
+
+
+def visibility():
+    value = request.form.get('visibility', 'private')
+    if value not in {'public', 'private'}:
+        abort(400)
+    return value
+
+
+def uploaded_cover(created, old=None):
+    image = request.files.get('cover')
+    return save_cover(image.stream, MEDIA, created) if image and image.filename else old
+
+
+def get_track(db, track_id, *, own=False):
+    where = 't.owner_id=?' if own else VISIBLE
+    track = db.execute(TRACK_SELECT + f'WHERE t.id=? AND {where}', (track_id, current_user.id)).fetchone()
+    if not track:
+        abort(404)
+    return track
+
+
+def get_playlist(db, playlist_id, *, own=False):
+    where = 'owner_id=?' if own else "(visibility='public' OR owner_id=?)"
+    row = db.execute(f'SELECT * FROM playlists WHERE id=? AND {where}', (playlist_id, current_user.id)).fetchone()
+    if not row:
+        abort(404)
+    return row
+
+
+def packed(track):
+    return dict(id=track['id'], title=track['title'], artist=track['artist'], duration=track['duration'],
+        url=url_for('audio', track_id=track['id']), cover=url_for('track_cover', track_id=track['id']),
+        href=url_for('track', track_id=track['id']))
+
+
+def page_tracks(db, where, args, *, join='', order='t.id DESC'):
+    total = db.execute('SELECT count(*) FROM tracks t JOIN channels c ON c.id=t.channel_id ' + join + ' WHERE ' + where, args).fetchone()[0]
+    paging = paginate(total, page=request.args.get('page'), per_page=24, max_per_page=24)
+    rows = db.execute(TRACK_SELECT + join + ' WHERE ' + where + ' ORDER BY ' + order + ' LIMIT ? OFFSET ?',
+                      (*args, paging.per_page, paging.offset)).fetchall()
+    return rows, paging
+
+
+@app.get('/')
+@require_login
+def index():
+    library = request.args.get('view') == 'library'
+    query = request.args.get('q', '').strip()
+    if len(query) > 200:
+        abort(400)
+    where, args = ('t.owner_id=?', [current_user.id]) if library else (VISIBLE, [current_user.id])
+    if query:
+        where += " AND (t.title LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\')"
+        pattern = '%' + query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
+        args += [pattern, pattern]
+    with store.transaction() as db:
+        tracks, paging = page_tracks(db, where, args)
+        lists = db.execute("SELECT * FROM playlists WHERE " + ('owner_id=?' if library else "(visibility='public' OR owner_id=?)") +
+                           ' ORDER BY id DESC LIMIT 8', (current_user.id,)).fetchall()
+    return render_template('index.html', tracks=tracks, paging=paging, playlists=lists,
+        query=query, library=library, page_data=[packed(t) for t in tracks])
+
+
+@app.get('/channel')
+@require_login
+def my_channel():
+    with store.transaction() as db:
+        channel = db.execute('SELECT * FROM channels WHERE owner_id=?', (current_user.id,)).fetchone()
+    return redirect(url_for('channel', channel_id=channel['id']), 303) if channel else render_template('channel_form.html', channel=None)
+
+
+@app.get('/channel/<int:channel_id>')
+@require_login
+def channel(channel_id):
+    with store.transaction() as db:
+        row = db.execute('SELECT * FROM channels WHERE id=?', (channel_id,)).fetchone()
+        if not row:
+            abort(404)
+        tracks, paging = page_tracks(db, 't.channel_id=? AND ' + VISIBLE, [channel_id, current_user.id])
+    return render_template('channel.html', channel=row, tracks=tracks, paging=paging, page_data=[packed(t) for t in tracks])
+
+
+@app.get('/channel/edit')
+@require_login
+def channel_edit():
+    with store.transaction() as db:
+        row = db.execute('SELECT * FROM channels WHERE owner_id=?', (current_user.id,)).fetchone()
+    return render_template('channel_form.html', channel=row)
+
+
+@app.post('/channel/save')
+@require_login
+@form_errors
+def channel_save():
+    name, description = field('name', 120, required=True), field('description', 2000)
+    with files() as created:
+        cover = uploaded_cover(created)
+        with store.transaction() as db:
+            old = db.execute('SELECT * FROM channels WHERE owner_id=?', (current_user.id,)).fetchone()
+            if old:
+                db.execute('UPDATE channels SET name=?,description=?,cover=coalesce(?,cover) WHERE owner_id=?',
+                           (name, description, cover, current_user.id))
+                channel_id = old['id']
+            else:
+                channel_id = db.execute('INSERT INTO channels(owner_id,name,description,cover) VALUES (?,?,?,?)',
+                                       (current_user.id, name, description, cover)).lastrowid
+    if old and cover:
+        discard(MEDIA, [old['cover']] if old['cover'] else [])
+    return redirect(url_for('channel', channel_id=channel_id), 303)
+
+
+@app.get('/upload')
+@require_login
+def upload():
+    return render_template('track_form.html', track=None)
+
+
+@app.get('/track/<int:track_id>')
+@require_login
+def track(track_id):
+    with store.transaction() as db:
+        row = get_track(db, track_id)
+        lists = db.execute('SELECT * FROM playlists WHERE owner_id=? ORDER BY title,id LIMIT 200', (current_user.id,)).fetchall()
+    return render_template('track.html', track=row, playlists=lists, page_data=[packed(row)])
+
+
+@app.get('/track/<int:track_id>/edit')
+@require_login
+def track_edit(track_id):
+    with store.transaction() as db:
+        row = get_track(db, track_id, own=True)
+    return render_template('track_form.html', track=row)
+
+
+@app.post('/track/save')
+@require_login
+@form_errors
+def track_save():
+    title, description, access = field('title', 200, required=True), field('description', 4000), visibility()
+    raw_id = request.form.get('id', '')
+    if raw_id and (not raw_id.isascii() or not raw_id.isdigit() or len(raw_id) > 18):
+        abort(400)
+    track_id = int(raw_id) if raw_id else None
+    with store.transaction() as db:
+        old = get_track(db, track_id, own=True) if track_id else None
+    with files() as created:
+        cover = uploaded_cover(created, old['cover'] if old else None)
+        upload = request.files.get('audio')
+        audio, duration = (old['audio'], old['duration']) if old else (None, None)
+        if upload and upload.filename:
+            if Path(upload.filename).suffix.lower() not in AUDIO_EXTENSIONS:
+                raise MediaError()
+            with staging(MEDIA) as folder:
+                source = folder / ('input' + Path(upload.filename).suffix.lower())
+                copy_limited(upload.stream, source, MAX_BYTES)
+                audio, duration = save_audio(source, MEDIA, created)
+        if not audio:
+            raise MediaError()
+        with store.transaction() as db:
+            if old:
+                get_track(db, track_id, own=True)
+                db.execute('UPDATE tracks SET title=?,description=?,visibility=?,audio=?,cover=?,duration=? WHERE id=? AND owner_id=?',
+                           (title, description, access, audio, cover, duration, track_id, current_user.id))
+            else:
+                db.execute('INSERT INTO channels(owner_id,name) VALUES (?,?) ON CONFLICT(owner_id) DO NOTHING',
+                           (current_user.id, current_user.username[:120]))
+                channel_id = db.execute('SELECT id FROM channels WHERE owner_id=?', (current_user.id,)).fetchone()[0]
+                track_id = db.execute('INSERT INTO tracks(owner_id,channel_id,title,description,visibility,audio,cover,duration) '
+                    'VALUES (?,?,?,?,?,?,?,?)', (current_user.id, channel_id, title, description, access, audio, cover, duration)).lastrowid
+    if old:
+        discard(MEDIA, [old[key] for key, new in [('audio', audio), ('cover', cover)] if old[key] and old[key] != new])
+    return redirect(url_for('track', track_id=track_id), 303)
+
+
+@app.post('/track/<int:track_id>/delete')
+@require_login
+@form_errors
+def track_delete(track_id):
+    with store.transaction() as db:
+        row = get_track(db, track_id, own=True)
+        db.execute('DELETE FROM tracks WHERE id=? AND owner_id=?', (track_id, current_user.id))
+    discard(MEDIA, [p for p in (row['audio'], row['cover']) if p])
+    return redirect(url_for('index', view='library'), 303)
+
+
+@app.get('/playlists')
+@require_login
+def playlists():
+    mine = request.args.get('view') == 'library'
+    where = 'owner_id=?' if mine else "(visibility='public' OR owner_id=?)"
+    with store.transaction() as db:
+        total = db.execute('SELECT count(*) FROM playlists WHERE ' + where, (current_user.id,)).fetchone()[0]
+        paging = paginate(total, page=request.args.get('page'), per_page=24, max_per_page=24)
+        rows = db.execute('SELECT * FROM playlists WHERE ' + where + ' ORDER BY id DESC LIMIT ? OFFSET ?',
+                          (current_user.id, paging.per_page, paging.offset)).fetchall()
+    return render_template('playlists.html', playlists=rows, paging=paging, library=mine)
+
+
+@app.get('/playlist/new')
+@require_login
+def playlist_new():
+    return render_template('playlist_form.html', playlist=None)
+
+
+@app.get('/playlist/<int:playlist_id>')
+@require_login
+def playlist(playlist_id):
+    with store.transaction() as db:
+        row = get_playlist(db, playlist_id)
+        tracks, paging = page_tracks(db, 'pt.playlist_id=? AND ' + VISIBLE, [playlist_id, current_user.id],
+            join=' JOIN playlist_tracks pt ON pt.track_id=t.id ', order='pt.position,t.id')
+    return render_template('playlist.html', playlist=row, tracks=tracks, paging=paging,
+        page_data=[packed(t) for t in tracks], queue_url=url_for('playlist_queue', playlist_id=playlist_id))
+
+
+@app.get('/api/playlist/<int:playlist_id>/queue')
+@require_login
+def playlist_queue(playlist_id):
+    with store.transaction() as db:
+        get_playlist(db, playlist_id)
+        tracks = db.execute(TRACK_SELECT + ' JOIN playlist_tracks pt ON pt.track_id=t.id '
+            'WHERE pt.playlist_id=? AND ' + VISIBLE + ' ORDER BY pt.position,t.id LIMIT 2000',
+            (playlist_id, current_user.id)).fetchall()
+    return {'tracks': [packed(t) for t in tracks]}
+
+
+@app.get('/playlist/<int:playlist_id>/edit')
+@require_login
+def playlist_edit(playlist_id):
+    with store.transaction() as db:
+        row = get_playlist(db, playlist_id, own=True)
+    return render_template('playlist_form.html', playlist=row)
+
+
+@app.post('/playlist/save')
+@require_login
+@form_errors
+def playlist_save():
+    title, description, access = field('title', 200, required=True), field('description', 4000), visibility()
+    raw_id = request.form.get('id', '')
+    if raw_id and (not raw_id.isascii() or not raw_id.isdigit() or len(raw_id) > 18):
+        abort(400)
+    playlist_id = int(raw_id) if raw_id else None
+    with store.transaction() as db:
+        old = get_playlist(db, playlist_id, own=True) if playlist_id else None
+    with files() as created:
+        cover = uploaded_cover(created, old['cover'] if old else None)
+        with store.transaction() as db:
+            if old:
+                get_playlist(db, playlist_id, own=True)
+                db.execute('UPDATE playlists SET title=?,description=?,visibility=?,cover=? WHERE id=? AND owner_id=?',
+                           (title, description, access, cover, playlist_id, current_user.id))
+            else:
+                playlist_id = db.execute('INSERT INTO playlists(owner_id,title,description,visibility,cover) VALUES (?,?,?,?,?)',
+                    (current_user.id, title, description, access, cover)).lastrowid
+    if old and old['cover'] and old['cover'] != cover:
+        discard(MEDIA, [old['cover']])
+    return redirect(url_for('playlist', playlist_id=playlist_id), 303)
+
+
+@app.post('/playlist/<int:playlist_id>/delete')
+@require_login
+@form_errors
+def playlist_delete(playlist_id):
+    with store.transaction() as db:
+        row = get_playlist(db, playlist_id, own=True)
+        db.execute('DELETE FROM playlists WHERE id=? AND owner_id=?', (playlist_id, current_user.id))
+    discard(MEDIA, [row['cover']] if row['cover'] else [])
+    return redirect(url_for('playlists', view='library'), 303)
+
+
+@app.post('/playlist/<int:playlist_id>/track/<int:track_id>/<action>')
+@require_login
+@form_errors
+def playlist_track(playlist_id, track_id, action):
+    if action not in {'add', 'remove', 'up', 'down'}:
+        abort(404)
+    with store.transaction() as db:
+        get_playlist(db, playlist_id, own=True)
+        if action == 'add':
+            get_track(db, track_id)
+            count = db.execute('SELECT count(*) FROM playlist_tracks WHERE playlist_id=?', (playlist_id,)).fetchone()[0]
+            if count >= 2000:
+                abort(400)
+            db.execute('INSERT INTO playlist_tracks(playlist_id,track_id,position) '
+                       'SELECT ?,?,coalesce(max(position),0)+1 FROM playlist_tracks WHERE playlist_id=? '
+                       'ON CONFLICT(playlist_id,track_id) DO NOTHING', (playlist_id, track_id, playlist_id))
+        elif action == 'remove':
+            db.execute('DELETE FROM playlist_tracks WHERE playlist_id=? AND track_id=?', (playlist_id, track_id))
+        else:
+            items = db.execute('SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY position,track_id', (playlist_id,)).fetchall()
+            ids = [r[0] for r in items]
+            if track_id not in ids:
+                abort(404)
+            start = ids.index(track_id)
+            end = start + (-1 if action == 'up' else 1)
+            if 0 <= end < len(ids):
+                ids[start], ids[end] = ids[end], ids[start]
+                db.executemany('UPDATE playlist_tracks SET position=? WHERE playlist_id=? AND track_id=?',
+                               [(i, playlist_id, track) for i, track in enumerate(ids)])
+    return redirect(url_for('playlist', playlist_id=playlist_id), 303)
+
+
+@app.post('/track/<int:track_id>/playlist')
+@require_login
+def add_to_playlist(track_id):
+    value = field('playlist_id', 18, required=True)
+    if not value.isascii() or not value.isdigit():
+        abort(400)
+    return playlist_track(int(value), track_id, 'add')
+
+
+def private_file(relative, mimetype):
+    path = media_path(MEDIA, relative) if relative else Path(app.static_folder) / 'logo.png'
+    if not path.is_file():
+        abort(404)
+    response = send_file(path, mimetype=mimetype if relative else 'image/png', conditional=True, etag=False, max_age=0)
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['Vary'] = 'Cookie'
+    return response
+
+
+@app.get('/media/track/<int:track_id>/audio')
+@require_login
+@form_errors
+def audio(track_id):
+    with store.transaction() as db:
+        row = get_track(db, track_id)
+    return private_file(row['audio'], 'audio/mp4')
+
+
+@app.get('/media/track/<int:track_id>/cover')
+@require_login
+@form_errors
+def track_cover(track_id):
+    with store.transaction() as db:
+        row = get_track(db, track_id)
+    return private_file(row['cover'], 'image/jpeg')
+
+
+@app.get('/media/playlist/<int:playlist_id>/cover')
+@require_login
+@form_errors
+def playlist_cover(playlist_id):
+    with store.transaction() as db:
+        row = get_playlist(db, playlist_id)
+    return private_file(row['cover'], 'image/jpeg')
+
+
+@app.get('/media/channel/<int:channel_id>/cover')
+@require_login
+@form_errors
+def channel_cover(channel_id):
+    with store.transaction() as db:
+        row = db.execute('SELECT cover FROM channels WHERE id=?', (channel_id,)).fetchone()
+        if not row:
+            abort(404)
+    return private_file(row['cover'], 'image/jpeg')
+
+
+def wake_imports():
+    accounts = request.identity.accounts
+    imports.wake(lambda account_id: can_admin(accounts.account(account_id), 'dodomusic'))
+
+
+@app.get('/imports')
+@admin_only
+def admin_imports():
+    wake_imports()
+    with store.transaction() as db:
+        jobs = db.execute('SELECT * FROM import_jobs ORDER BY id DESC LIMIT 100').fetchall()
+    return render_template('imports.html', jobs=jobs, message=message,
+        states={'queued': 'Queued', 'running': 'Downloading and processing', 'done': 'Done', 'failed': 'Failed'})
+
+
+@app.post('/imports')
+@admin_only
+@form_errors
+def admin_enqueue():
+    video_id, access = youtube_id(field('url', 2048, required=True)), visibility()
+    with store.transaction() as db:
+        if db.execute('SELECT 1 FROM tracks WHERE source_id=?', (video_id,)).fetchone():
+            raise MediaError('duplicate')
+        if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0] >= 20:
+            abort(429)
+        if not db.execute("SELECT 1 FROM import_jobs WHERE video_id=? AND state IN ('queued','running')", (video_id,)).fetchone():
+            db.execute('INSERT INTO import_jobs(owner_id,video_id,visibility) VALUES (?,?,?)', (current_user.id, video_id, access))
+    wake_imports()
+    return redirect(url_for('admin_imports'), 303)
+
+
+@app.post('/imports/<int:job_id>/retry')
+@admin_only
+@form_errors
+def admin_retry(job_id):
+    with store.transaction() as db:
+        job = db.execute("SELECT * FROM import_jobs WHERE id=? AND state='failed'", (job_id,)).fetchone()
+        if not job:
+            abort(404)
+        if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0] >= 20:
+            abort(429)
+        db.execute("UPDATE import_jobs SET state='queued',code='',owner_id=? WHERE id=?", (current_user.id, job_id))
+    wake_imports()
+    return redirect(url_for('admin_imports'), 303)

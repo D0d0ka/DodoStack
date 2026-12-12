@@ -1,0 +1,17 @@
+{
+  "id": "dodomusic",
+  "name": "Dodo Music",
+  "description": "Listen, upload music to your channel, and collect songs in public or private playlists.",
+  "entrypoint": "app:app",
+  "logo": "static/logo.png",
+  "search_aliases": ["music", "muusika", "songs", "playlists"],
+  "admin_label": "Dodo Music imports",
+  "order": 45,
+  "backup": {
+    "description": "Music, artwork, channels, playlists, import jobs and local configuration.",
+    "paths": [
+      {"path": "/instance", "kind": "directory"},
+      {"path": "/.env", "kind": "file"}
+    ]
+  }
+}

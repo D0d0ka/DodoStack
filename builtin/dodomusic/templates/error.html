@@ -1,0 +1,1 @@
+{% extends 'base.html' %}{% block content %}<section class="empty-state"><h1>Unable to finish</h1><p role="alert">{{ error }}</p><p>Check your details and try again.</p><a class="button secondary" data-nav href="{{ url_for('index', view='library') }}">Back to music</a></section>{% endblock %}

@@ -1,0 +1,28 @@
+{% macro icon(name) -%}<svg class="icon" aria-hidden="true"><use href="#i-{{ name }}"></use></svg>{%- endmacro %}
+{% macro csrf() -%}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{%- endmacro %}
+{% macro privacy(value='private') %}
+<label>Visibility<select name="visibility"><option value="private" {% if value != 'public' %}selected{% endif %}>Private · only me</option><option value="public" {% if value == 'public' %}selected{% endif %}>Public · all signed-in members</option></select></label>
+{% endmacro %}
+{% macro cover_input() %}<label>Cover image<input type="file" name="cover" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG or WebP, up to 12 MiB. Without an image, the Dodo Music logo is used.</small></label>{% endmacro %}
+{% macro pagination(paging) %}
+{% if paging.pages > 1 %}<nav class="pagination" aria-label="Pages">
+{% if paging.has_previous %}<a class="button secondary" data-nav href="{{ request.path }}?{{ dict(request.args, page=paging.page-1)|urlencode }}">← Previous</a>{% endif %}
+<span>{{ paging.page }} / {{ paging.pages }}</span>
+{% if paging.has_next %}<a class="button secondary" data-nav href="{{ request.path }}?{{ dict(request.args, page=paging.page+1)|urlencode }}">Next →</a>{% endif %}
+</nav>{% endif %}
+{% endmacro %}
+{% macro playlist_cards(playlists) %}
+<div class="card-grid playlist-grid">{% for item in playlists %}<a class="collection-card" data-nav href="{{ url_for('playlist', playlist_id=item.id) }}">
+<div class="cover"><img src="{{ url_for('playlist_cover', playlist_id=item.id) }}" alt="" loading="lazy"><span class="cover-label">{{ icon('list') }}</span></div>
+<strong>{{ item.title }}</strong><span>Playlist · {{ 'Private' if item.visibility == 'private' else 'Public' }}</span></a>{% endfor %}</div>
+{% endmacro %}
+{% macro track_rows(tracks, playlist=None) %}
+<div class="track-list">{% for item in tracks %}<div class="track-row">
+<button class="track-art" type="button" data-play="{{ item.id }}" aria-label="Play {{ item.title }}"><img src="{{ url_for('track_cover', track_id=item.id) }}" alt="" loading="lazy">{{ icon('play') }}</button>
+<div class="track-text"><a data-nav href="{{ url_for('track', track_id=item.id) }}">{{ item.title }}</a><a class="muted" data-nav href="{{ url_for('channel', channel_id=item.channel_id) }}">{{ item.artist }}</a></div>
+{% if item.visibility == 'private' %}<span class="private-tag" title="Only you">{{ icon('lock') }}<span>Private</span></span>{% endif %}
+<span class="duration">{{ format_time(item.duration) }}</span>
+{% if playlist and playlist.owner_id == current_user.id %}<div class="row-actions">{% for action,label in [('up','Move up'),('down','Move down'),('remove','Remove from playlist')] %}<form method="post" action="{{ url_for('playlist_track', playlist_id=playlist.id, track_id=item.id, action=action) }}">{{ csrf() }}<button class="icon-button" aria-label="{{ label }}" title="{{ label }}">{{ icon('up' if action == 'up' else 'down' if action == 'down' else 'close') }}</button></form>{% endfor %}</div>{% endif %}
+<a class="icon-button" data-nav href="{{ url_for('track', track_id=item.id) }}" aria-label="Track details">{{ icon('more') }}</a>
+</div>{% else %}<div class="empty-state">{{ icon('music') }}<h3>No tracks here yet</h3><p>Upload some music or explore other channels.</p><a class="button" data-nav href="{{ url_for('upload') }}">Upload your first track</a></div>{% endfor %}</div>
+{% endmacro %}

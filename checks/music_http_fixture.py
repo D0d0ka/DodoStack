@@ -1,0 +1,385 @@
+"""Only executed in a temporary workspace; never downloads from YouTube."""
+from contextlib import redirect_stdout, redirect_stderr
+from http.cookies import SimpleCookie
+import http.client
+from io import BytesIO, StringIO
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sqlite3
+import struct
+import threading
+import time
+import unittest
+from unittest.mock import patch
+from urllib.parse import urlencode
+import wave
+
+from PIL import Image
+
+import server
+from dodo.cleanup import Cleanup
+from services.dodomusic import app as music
+from services.dodomusic import imports as downloads
+from services.dodomusic.cleanup import cleanup
+from services.dodomusic.media import MediaError, discard, media_path, save_audio, save_cover
+
+
+def wav_bytes():
+    buffer = BytesIO()
+    with wave.open(buffer, 'wb') as audio:
+        audio.setnchannels(1)
+        audio.setsampwidth(2)
+        audio.setframerate(16000)
+        audio.writeframes(b''.join(struct.pack('<h', int(5000 * math.sin(i / 16000 * 440 * 2 * math.pi))) for i in range(16000)))
+    return buffer.getvalue()
+
+
+def png_bytes():
+    buffer = BytesIO()
+    Image.new('RGB', (48, 48), '#613788').save(buffer, 'PNG')
+    return buffer.getvalue()
+
+
+def multipart(fields, uploads):
+    boundary = 'dodomusic-fixture-boundary'
+    parts = []
+    for key, value in fields.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
+    for key, (filename, payload, mime) in uploads.items():
+        parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"; filename="{filename}"\r\nContent-Type: {mime}\r\n\r\n'.encode() + payload + b'\r\n')
+    parts.append(f'--{boundary}--\r\n'.encode())
+    return b''.join(parts), f'multipart/form-data; boundary={boundary}'
+
+
+class MusicHTTPChecks(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.httpd = server.DodoServer(('127.0.0.1', 0), None)
+        cls.thread = threading.Thread(target=cls.httpd.serve_forever, daemon=True)
+        cls.thread.start()
+        cls.identity = server.HOST_ROUTES['localhost'][0]
+        cls.users = [server.accounts.register(name, 'fixture-password', name + '@example.com',
+            birth_date='2000-01-01', first_name='Music', last_name='Fixture', dmail_local=name,
+            approved=True, terms_version=server.accounts.current_terms()['id'])
+            for name in ('musicowner', 'alice', 'bob', 'musicadmin', 'otheradmin')]
+        server.accounts.set_role(cls.users[0]['id'], 'musicadmin', 'admin', ['dodomusic'])
+        server.accounts.set_role(cls.users[0]['id'], 'otheradmin', 'admin', ['accounts'])
+        cls.jars = {}
+        cls.expires = int(time.time()) + 600
+        cls.wav, cls.png = wav_bytes(), png_bytes()
+        cls.source = Path('fixture.wav').absolute()
+        cls.source.write_bytes(cls.wav)
+
+    @classmethod
+    def tearDownClass(cls):
+        if music.imports.thread:
+            music.imports.thread.join(10)
+        cls.httpd.shutdown()
+        cls.httpd.server_close()
+        cls.thread.join()
+
+    def call(self, path='/', *, user=1, admin=False, form=None, uploads=None, method=None, extra=None):
+        host = 'localhost' if admin else 'dodomusic.localhost'
+        jar = self.jars.setdefault((user, admin), {})
+        if user is not None:
+            account = self.users[user]
+            cookie = self.identity.main_session if admin else self.identity.service_session
+            jar[cookie] = server.accounts.issue(dict(sub=account['id'], name=account['username'],
+                aud='server' if admin else 'dodomusic', ver=server.accounts.session_version(account['id']), exp=self.expires))
+        headers = {'Host': host, 'Origin': 'http://' + host,
+                   'Cookie': '; '.join(f'{key}={value}' for key, value in jar.items())}
+        body = None
+        if uploads is not None:
+            body, headers['Content-Type'] = multipart(form or {}, uploads)
+        elif form is not None:
+            body = urlencode(form)
+            headers['Content-Type'] = 'application/x-www-form-urlencoded'
+        headers.update(extra or {})
+        connection = http.client.HTTPConnection('127.0.0.1', self.httpd.server_address[1], timeout=20)
+        try:
+            connection.request(method or ('POST' if form is not None else 'GET'), path, body=body, headers=headers)
+            response = connection.getresponse()
+            payload = response.read()
+            for header in response.headers.get_all('Set-Cookie') or []:
+                jar.update({key: value.value for key, value in SimpleCookie(header).items()})
+            return response.status, payload, dict(response.getheaders())
+        finally:
+            connection.close()
+
+    def token(self, *, user=1, admin=False):
+        status, body, _ = self.call('/admin/dodomusic/imports' if admin else '/', user=user, admin=admin)
+        self.assertEqual(status, 200, body[:300])
+        return re.search(rb'name="csrf-token" content="([^"]+)"', body).group(1).decode()
+
+    def upload(self, title, *, user=1, visibility='private', cover=True):
+        fields = dict(csrf_token=self.token(user=user), title=title, visibility=visibility)
+        uploads = {'audio': ('song.wav', self.wav, 'audio/wav')}
+        if cover:
+            uploads['cover'] = ('cover.png', self.png, 'image/png')
+        status, body, headers = self.call('/track/save', user=user, form=fields, uploads=uploads)
+        self.assertEqual(status, 303, body[:400])
+        return int(headers['Location'].rsplit('/', 1)[-1])
+
+    def new_playlist(self, title, *, user=1, visibility='private'):
+        status, body, headers = self.call('/playlist/save', user=user,
+            form=dict(csrf_token=self.token(user=user), title=title, visibility=visibility),
+            uploads={'cover': ('playlist.png', self.png, 'image/png')})
+        self.assertEqual(status, 303, body[:300])
+        return int(headers['Location'].rsplit('/', 1)[-1])
+
+    def test_01_pages_assets_and_signed_out_access(self):
+        for path in ('/', '/upload', '/playlists', '/channel', '/track/1', '/media/track/1/audio', '/media/track/1/cover', '/media/playlist/1/cover'):
+            self.assertEqual(self.call(path, user=None)[0], 303, path)
+        for path in ('/', '/upload', '/playlists', '/channel', '/channel/edit', '/playlist/new'):
+            status, body, headers = self.call(path)
+            self.assertEqual(status, 200, body[:500])
+            self.assertIn(b'Dodo Music', body)
+            self.assertEqual(headers['Referrer-Policy'], 'strict-origin')
+            self.assertIn(b'<html lang="en">', body)
+        self.assertEqual(self.call('/static/logo.png')[0], 200)
+        self.assertEqual(self.call('/static/music.css')[0], 200)
+        status, body, headers = self.call('/static/music.js')
+        self.assertEqual(status, 200)
+        self.assertIn('text/javascript', headers['Content-Type'])
+        status, body, _ = self.call('/', admin=True)
+        self.assertEqual(status, 200)
+        self.assertIn(b'Dodo Music', body)
+
+    def test_02_real_audio_private_media_range_and_channel(self):
+        track = self.upload('Private sound <script>alert(1)</script>')
+        status, body, _ = self.call(f'/track/{track}')
+        self.assertEqual(status, 200)
+        self.assertIn(b'&lt;script&gt;', body)
+        self.assertNotIn(b'<script>alert(1)</script>', body)
+        for suffix in ('', '/edit'):
+            self.assertEqual(self.call(f'/track/{track}' + suffix, user=2)[0], 404)
+        for suffix in ('audio', 'cover'):
+            path = f'/media/track/{track}/{suffix}'
+            self.assertEqual(self.call(path, user=2)[0], 404)
+            self.assertEqual(self.call(path, user=2, method='HEAD')[0], 404)
+        status, data, headers = self.call(f'/media/track/{track}/audio', extra={'Range':'bytes=0-31'})
+        self.assertEqual(status, 206)
+        self.assertEqual(len(data), 32)
+        self.assertTrue(headers['Content-Range'].startswith('bytes 0-31/'))
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        self.assertEqual(headers['Content-Type'], 'audio/mp4')
+        self.assertEqual(self.call(f'/media/track/{track}/audio', extra={'Range':'bytes=999999999-'})[0], 416)
+        status, data, headers = self.call(f'/media/track/{track}/cover')
+        self.assertEqual(status, 200)
+        self.assertEqual(Image.open(BytesIO(data)).format, 'JPEG')
+        csrf = self.token()
+        self.assertEqual(self.call('/channel/save', form={'csrf_token':csrf, 'name':'Alice tunes','description':'My music'},
+            uploads={'cover':('channel.png',self.png,'image/png')})[0], 303)
+        status, _, headers = self.call('/channel')
+        self.assertEqual(status, 303)
+        self.assertIn(b'Alice tunes', self.call(headers['Location'])[1])
+        self.assertNotIn(b'Private sound', self.call(headers['Location'], user=2)[1])
+
+    def test_03_playlist_privacy_and_track_visibility_intersection(self):
+        private_track = self.upload('Only Alice can hear this')
+        public_track = self.upload('Everyone can hear this', visibility='public', cover=False)
+        playlist = self.new_playlist('Private playlist secret')
+        self.assertEqual(self.call(f'/playlist/{playlist}', user=2)[0], 404)
+        self.assertEqual(self.call(f'/media/playlist/{playlist}/cover', user=2)[0], 404)
+        csrf = self.token()
+        for track in (private_track, public_track):
+            self.assertEqual(self.call(f'/track/{track}/playlist', form=dict(csrf_token=csrf,playlist_id=playlist))[0], 303)
+        self.assertEqual(self.call('/playlist/save', form=dict(csrf_token=csrf,id=playlist,title='Public mixtape',visibility='public'))[0], 303)
+        status, body, _ = self.call(f'/playlist/{playlist}', user=2)
+        self.assertEqual(status, 200)
+        self.assertIn(b'Everyone can hear this', body)
+        self.assertNotIn(b'Only Alice can hear this', body)
+        self.assertNotIn(f'/track/{private_track}'.encode(), body)
+        status, payload, _ = self.call(f'/api/playlist/{playlist}/queue', user=2)
+        self.assertEqual(status, 200)
+        self.assertEqual([item['id'] for item in json.loads(payload)['tracks']], [public_track])
+        self.assertEqual(self.call(f'/api/playlist/{playlist}/queue', user=None)[0], 401)
+        self.assertEqual(self.call(f'/media/track/{public_track}/audio', user=2)[0], 200)
+        self.assertEqual(self.call('/track/save', form=dict(csrf_token=csrf,id=public_track,title='Now private',visibility='private'))[0], 303)
+        self.assertNotIn(b'Now private', self.call(f'/playlist/{playlist}', user=2)[1])
+        self.assertEqual(self.call(f'/media/track/{public_track}/audio', user=2)[0], 404)
+        self.assertEqual(self.call(f'/playlist/{playlist}/track/{public_track}/up', form={'csrf_token':csrf})[0], 303)
+        with music.store.transaction() as db:
+            ids = [row[0] for row in db.execute('SELECT track_id FROM playlist_tracks WHERE playlist_id=? ORDER BY position', (playlist,))]
+        self.assertEqual(ids, [public_track, private_track])
+        self.assertEqual(self.call(f'/playlist/{playlist}/track/{private_track}/remove', form={'csrf_token':csrf})[0], 303)
+        self.assertEqual(self.call(f'/playlist/{playlist}/delete', form={'csrf_token':csrf})[0], 303)
+        self.assertEqual(self.call(f'/track/{private_track}')[0], 200)
+
+    def test_04_mutations_require_owner_and_csrf(self):
+        track = self.upload('Ownership boundary', visibility='public')
+        playlist = self.new_playlist('Ownership playlist', visibility='public')
+        bob = self.token(user=2)
+        for path in (f'/track/{track}/delete', f'/playlist/{playlist}/delete', f'/playlist/{playlist}/track/{track}/add'):
+            self.assertEqual(self.call(path, user=2, form={'csrf_token':bob})[0], 404)
+        self.assertEqual(self.call('/track/save', user=2, form=dict(csrf_token=bob,id=track,title='Hijacked',visibility='public'))[0], 404)
+        self.assertEqual(self.call('/playlist/save', user=2, form=dict(csrf_token=bob,id=playlist,title='Hijacked',visibility='public'))[0], 404)
+        self.assertEqual(self.call(f'/track/{track}/delete', form={})[0], 400)
+        self.assertEqual(self.call('/channel/save', form={'name':'Bad CSRF'})[0], 400)
+        self.assertEqual(self.call('/playlist/save', form={'csrf_token':self.token(),'title':'Invalid','visibility':'unknown'})[0], 400)
+        status, body, _ = self.call('/?q=' + 'x'*201)
+        self.assertEqual(status, 400)
+
+    def test_05_invalid_media_rolls_back_files_and_rows(self):
+        with music.store.transaction() as db:
+            count = db.execute('SELECT count(*) FROM tracks').fetchone()[0]
+        before = set(music.MEDIA.rglob('*.jpg'))
+        status, body, _ = self.call('/track/save', form={'csrf_token':self.token(),'title':'Invalid upload'},
+            uploads={'cover':('cover.png',self.png,'image/png'), 'audio':('fake.mp3',b'not audio','audio/mpeg')})
+        self.assertEqual(status, 400, body[:300])
+        self.assertEqual(set(music.MEDIA.rglob('*.jpg')), before)
+        with music.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM tracks').fetchone()[0], count)
+        with self.assertRaises(MediaError):
+            media_path(music.MEDIA, '../music.sqlite3')
+        with self.assertRaises(MediaError):
+            save_cover(BytesIO(b'not an image'), music.MEDIA, [])
+        # A renamed playlist must never cause FFmpeg to fetch remote/local references.
+        disguised = Path('malicious.mp3')
+        disguised.write_text('#EXTM3U\nhttp://127.0.0.1/secret\n')
+        created = []
+        with self.assertRaises(MediaError):
+            save_audio(disguised, music.MEDIA, created)
+        discard(music.MEDIA, created)
+
+    def test_06_admin_import_queue_permissions_recovery_and_rollback(self):
+        for user in (1, 2, 4):
+            self.assertEqual(self.call('/admin/dodomusic/imports', user=user, admin=True)[0], 403)
+        self.assertEqual(self.call('/imports', user=0)[0], 404)
+        token = self.token(user=3, admin=True)
+        self.assertEqual(self.call('/admin/dodomusic/imports', user=3, admin=True,
+            form={'url':'https://music.youtube.com/watch?v=abcdefghijk'})[0], 400)
+        for value in ('http://music.youtube.com/watch?v=abcdefghijk', 'https://youtube.com.evil/watch?v=abcdefghijk',
+                      'https://user@youtube.com/watch?v=abcdefghijk', 'https://music.youtube.com/playlist?list=x',
+                      'https://youtube.com:444/watch?v=abcdefghijk', 'file:///etc/passwd'):
+            with self.assertRaises(MediaError): downloads.youtube_id(value)
+        self.assertEqual(downloads.youtube_id('https://music.youtube.com/watch?v=abcdefghijk&list=ignored'), 'abcdefghijk')
+        def fake_download(video, root, created):
+            audio, duration = save_audio(self.source, root, created)
+            cover = save_cover(BytesIO(self.png), root, created)
+            if video == 'failure0001':
+                raise MediaError('download_failed')
+            return dict(title='Imported song ' + video, artist='Fixture Artist', source_key='youtube:fixture-artist',
+                        audio=audio,cover=cover,duration=duration)
+        with patch.object(downloads, 'download', side_effect=fake_download):
+            for video in ('abcdefghijk','different01','failure0001'):
+                status, body, _ = self.call('/admin/dodomusic/imports', user=3, admin=True,
+                    form=dict(csrf_token=token,url='https://music.youtube.com/watch?v=' + video,visibility='public'))
+                self.assertEqual(status, 303, body[:300])
+                music.imports.thread.join(10)
+                self.assertFalse(music.imports.thread.is_alive())
+        with music.store.transaction() as db:
+            artist = db.execute("SELECT * FROM channels WHERE source_key='youtube:fixture-artist'").fetchall()
+            self.assertEqual(len(artist), 1)
+            self.assertIsNone(artist[0]['owner_id'])
+            self.assertEqual(db.execute('SELECT count(*) FROM tracks WHERE channel_id=?',(artist[0]['id'],)).fetchone()[0], 2)
+            failed = db.execute("SELECT * FROM import_jobs WHERE video_id='failure0001'").fetchone()
+            self.assertEqual((failed['state'], failed['code']), ('failed','download_failed'))
+            self.assertIsNone(db.execute("SELECT 1 FROM tracks WHERE source_id='failure0001'").fetchone())
+            references = {r[0] for r in db.execute('SELECT audio FROM tracks')} | {r[0] for r in db.execute('SELECT cover FROM tracks')}
+            references |= {r[0] for r in db.execute('SELECT cover FROM channels')} | {r[0] for r in db.execute('SELECT cover FROM playlists')}
+        disk = {p.relative_to(music.MEDIA).as_posix() for p in music.MEDIA.rglob('*') if p.is_file()}
+        self.assertTrue(disk <= references, disk - references)
+        self.assertEqual(self.call('/admin/dodomusic/imports', user=3, admin=True,
+            form=dict(csrf_token=token,url='https://music.youtube.com/watch?v=abcdefghijk'))[0], 400)
+        # Recover an interrupted job on the next admin visit; revoked permission blocks publication.
+        with music.store.transaction() as db:
+            db.execute("INSERT INTO import_jobs(owner_id,video_id,visibility,state) VALUES (?,?,?,'running')",
+                       (self.users[4]['id'], 'revoked0001', 'private'))
+        with patch.object(downloads, 'download') as blocked:
+            self.assertEqual(self.call('/admin/dodomusic/imports', user=3, admin=True)[0], 200)
+            music.imports.thread.join(10)
+            blocked.assert_not_called()
+        with music.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT code FROM import_jobs WHERE video_id='revoked0001'").fetchone()[0], 'permission')
+        # Retry adopts the requesting admin and completes atomically.
+        def fake_retry(video, root, created):
+            return fake_download('retry000001', root, created)
+        with patch.object(downloads, 'download', side_effect=fake_retry):
+            status, body, _ = self.call(f"/admin/dodomusic/imports/{failed['id']}/retry", user=3, admin=True, form={'csrf_token':token})
+            self.assertEqual(status, 303, body[:300])
+            music.imports.thread.join(10)
+        with music.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT state FROM import_jobs WHERE id=?',(failed['id'],)).fetchone()[0], 'done')
+        self.assertNotIn(b'Traceback', self.call('/admin/dodomusic/imports',user=3,admin=True)[1])
+
+    def test_07_search_pagination_cleanup_and_repeat_initialization(self):
+        with music.store.transaction() as db:
+            sample = db.execute('SELECT * FROM tracks LIMIT 1').fetchone()
+            for i in range(28):
+                db.execute('INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,duration) VALUES (?,?,?,?,?,?)',
+                    (sample['owner_id'],sample['channel_id'],f'Paging song {i:02}','public',sample['audio'],sample['duration']))
+        status, body, _ = self.call('/?q=Paging&page=2')
+        self.assertEqual(status, 200, body[:300])
+        self.assertIn(b'Paging song 00', body)
+        self.assertNotIn(b'Paging song 27', body)
+        self.assertIn(b'2 / 2', body)
+        self.assertNotIn(b'Paging song', self.call('/?q=%25')[1])
+        fresh = music.music_store(music.store.path)
+        with fresh.transaction() as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 1)
+        orphan = music.MEDIA / 'audio' / ('f'*32 + '.m4a')
+        orphan.write_bytes(b'orphan')
+        os.utime(orphan, (time.time()-3*86400,)*2)
+        linked = orphan.with_name('e'*32 + '.m4a')
+        linked.symlink_to(orphan)
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()):
+            cleanup(Cleanup(), Path(music.app.root_path))
+            self.assertTrue(orphan.exists())
+            cleanup(Cleanup(apply=True), Path(music.app.root_path))
+        self.assertFalse(orphan.exists())
+        self.assertTrue(linked.is_symlink())
+        linked.unlink()
+        # A missing reference column fails closed before touching files.
+        incomplete = Path('incomplete')
+        (incomplete / 'instance').mkdir(parents=True)
+        with sqlite3.connect(incomplete/'instance/music.sqlite3') as db:
+            db.execute('PRAGMA user_version=1')
+            db.execute('CREATE TABLE tracks(audio TEXT)')
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()), self.assertRaises(ValueError):
+            cleanup(Cleanup(apply=True), incomplete)
+
+    def test_08_downloader_canonicalizes_and_validates_actual_media(self):
+        with music.store.transaction() as db:
+            sample = db.execute('SELECT audio FROM tracks LIMIT 1').fetchone()[0]
+        fixture_audio = media_path(music.MEDIA, sample).read_bytes()
+        class FakeProcess:
+            def __init__(inner, command, **options):
+                self.assertIn('--no-playlist', command)
+                self.assertIn('--no-plugin-dirs', command)
+                self.assertEqual(command[-1], 'https://www.youtube.com/watch?v=download001')
+                folder = Path(command[command.index('--output')+1]).parent
+                (folder/'source.m4a').write_bytes(fixture_audio)
+                (folder/'source.png').write_bytes(self.png)
+                (folder/'source.info.json').write_text(json.dumps(dict(id='download001',track='Actual downloader path',
+                    artist='Downloader Artist', channel_id='stable-source')))
+                inner.returncode = 0
+            def __enter__(inner): return inner
+            def __exit__(inner, *args): pass
+            def poll(inner): return 0
+            def wait(inner): return 0
+        created = []
+        real_process = downloads.subprocess.Popen
+        def fake_process(command, **options):
+            # Only replace yt-dlp. FFprobe/FFmpeg still process real local media.
+            if command[:3] == [downloads.sys.executable, '-m', 'yt_dlp']:
+                return FakeProcess(command, **options)
+            return real_process(command, **options)
+        with patch.object(downloads.subprocess, 'Popen', side_effect=fake_process):
+            result = downloads.download('download001', music.MEDIA, created)
+        self.assertEqual(result['artist'], 'Downloader Artist')
+        self.assertEqual(result['source_key'], 'youtube:stable-source')
+        self.assertGreater(result['duration'], 0)
+        self.assertTrue(media_path(music.MEDIA,result['audio']).is_file())
+        discard(music.MEDIA, created)
+
+
+if __name__ == '__main__':
+    suite = unittest.defaultTestLoader.loadTestsFromTestCase(MusicHTTPChecks)
+    result = unittest.TextTestRunner(verbosity=2).run(suite)
+    if not result.wasSuccessful():
+        raise SystemExit(1)
+    print('Dodo Music: isolated HTTP, real audio/ranges, privacy, ownership, CSRF, imports, recovery and cleanup passed.')

@@ -211,13 +211,14 @@ class CleanupTests(unittest.TestCase):
 
     def test_root_runs_all_services_without_initializing_data_or_apps(self):
         self.runner_workspace()
+        service_count = len(list((self.base / 'services').glob('*/service.json')))
         env = {k: v for k, v in os.environ.items() if k not in ('DATABASE_URL', 'UPLOAD_FOLDER', 'PYTHONPATH')}
         for flag in ('--dry-run', '--apply'):
             result = subprocess.run([sys.executable, str(self.base / 'cleanup.py'), flag],
                                     cwd=self.base, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            self.assertEqual(result.stdout.count('Database absent'), 7)
-            self.assertIn('7/7 (100%)', result.stderr)
+            self.assertEqual(result.stdout.count('Database absent'), service_count)
+            self.assertIn(f'{service_count}/{service_count} (100%)', result.stderr)
             self.assertFalse(list(self.base.rglob('*.db')))
             self.assertFalse(list(self.base.rglob('*.sqlite3')))
 
