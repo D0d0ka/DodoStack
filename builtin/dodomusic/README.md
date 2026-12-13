@@ -65,3 +65,7 @@ node --check builtin/dodomusic/static/music.js
 
 Checks use temporary workspaces/accounts, real loopback HTTP, FFmpeg/FFprobe and
 stubbed YouTube downloads. They never use personal stores or external networks.
+
+Music discovery includes a personal Feed, likes/dislikes, artist channels, searchable public playlists and saved playlists. The Playlists collection contains only owned and saved still-public lists. Listening positions are stored per account on the server every ten seconds and on pause/page exit; the last track restores paused. Autoplay tries another accessible track when the queue ends, preferring the current artist and excluding dislikes. Imported structured artist credits create separate linked channels; legacy comma/ampersand-separated credits migrate without duplicating audio.
+
+The automatic private Liked music collection follows positive reactions; unliking or disliking removes the track immediately on the next collection load. Player and track-page thumb controls share the same rating. Artist search shows round artwork and public-track counts, without invented subscriber counts. Service form submissions keep the audio element alive. Autoplay transitions start from zero; manual track selection and page restoration can resume saved positions. The two playback modes are Autoplay and Repeat one. Run `node --test checks/test_music_player.cjs` for client regressions.

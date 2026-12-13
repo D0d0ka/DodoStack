@@ -13,6 +13,8 @@
   let pageQueueUrl = '', playRequest = 0;
   const note = value => { $('player-status').textContent = value; };
   audio.volume = 0.8;
+  let activeTrack = null, switching = false, playGeneration = 0;
+  let progressWrites = Promise.resolve();
 
   function pageReady() {
     pageQueueUrl = $('page-data')?.dataset.queueUrl || '';
@@ -87,33 +89,56 @@
     catch { note('Playback could not start. Press Play; if this happens again, check your access to the track.'); }
   }
 
-  function playAt(position) {
+  async function playAt(position, autoplay = true, resumePosition = null) {
+    saveProgress();
     if (!queue[position]) return;
+    const generation = ++playGeneration;
+    switching = true;
+    audio.pause();
+    activeTrack = null;
     index = position;
     const track = queue[index];
+    if(resumePosition===null){
+      try {const response=await fetch('/api/progress/'+track.id,{cache:'no-store'});resumePosition=(await response.json()).position||0;}catch{resumePosition=0;}
+      if(generation!==playGeneration)return;
+    }
+    activeTrack = track;
     audio.src = track.url;
+    refreshReaction(track.id);
     $('now-cover').src = track.cover;
     $('now-title').textContent = track.title;
     $('now-title').href = track.href; $('now-title').dataset.nav = '';
     $('now-artist').textContent = track.artist;
     for (const id of ['toggle','prev','next','seek']) $(id).disabled = false;
-    mediaMetadata(); renderQueue(); startAudio();
+    mediaMetadata(); renderQueue();
+    audio.onloadedmetadata = () => {
+      if(generation!==playGeneration)return;
+      audio.currentTime = resumePosition > 0 && resumePosition < audio.duration - 2 ? resumePosition : 0;
+      switching = false;
+    };
+    if (autoplay) startAudio();
   }
 
   function advance(direction, ended = false) {
     if (!queue.length) return;
-    if (ended && repeat === 2) { audio.currentTime = 0; startAudio(); return; }
+    if (ended && repeat === 1) { audio.currentTime = 0; startAudio(); return; }
     if (shuffled && queue.length > 1 && direction > 0) {
       let candidate = Math.floor(Math.random() * (queue.length - 1));
       if (candidate >= index) candidate++;
-      playAt(candidate); return;
+      playAt(candidate, true, 0); return;
     }
     let position = index + direction;
     if (position < 0 || position >= queue.length) {
-      if (repeat === 1 || !ended) position = (position + queue.length) % queue.length;
-      else { controls(); return; }
+      if (!ended) position = (position + queue.length) % queue.length;
+      else {
+        const finished=queue[index].id;
+        fetch('/api/next/'+finished,{cache:'no-store'}).then(r=>r.json()).then(data=>{
+          if(data.track && queue[index]?.id===finished){queue.push(data.track);playAt(queue.length-1,true,0);}
+        }).catch(()=>note('Could not find the next track.'));
+        controls(); return;
+      }
     }
-    playAt(position);
+    playAt(position,true,0);
   }
 
   $('toggle').addEventListener('click', () => audio.paused ? startAudio() : audio.pause());
@@ -124,8 +149,8 @@
     $('queue-shuffle').setAttribute('aria-pressed', String(shuffled));
   });
   $('repeat').addEventListener('click', () => {
-    repeat = (repeat + 1) % 3;
-    const label = ['Repeat: off', 'Repeat: all tracks', 'Repeat: one track'][repeat];
+    repeat = (repeat + 1) % 2;
+    const label = ['Autoplay', 'Repeat: one track'][repeat];
     $('repeat').setAttribute('aria-pressed', String(repeat !== 0));
     $('repeat').setAttribute('aria-label', label); $('repeat').title = label;
     $('queue-repeat').setAttribute('aria-pressed', String(repeat !== 0));
@@ -153,7 +178,7 @@
   });
   for (const name of ['play','pause']) audio.addEventListener(name, controls);
   audio.addEventListener('loadedmetadata', mediaMetadata);
-  audio.addEventListener('ended', () => advance(1, true));
+  audio.addEventListener('ended', () => {saveProgress(true); advance(1, true);});
   audio.addEventListener('error', () => { note('This track cannot be played. It may have been removed or you may no longer have access.'); controls(); });
   const toggleQueue = open => {
     $('queue-panel').hidden = !open; $('queue-toggle').setAttribute('aria-expanded', String(open));
@@ -214,19 +239,86 @@
     if (url.origin !== location.origin || url.pathname.startsWith('/admin/')) return;
     event.preventDefault(); navigate(url.href);
   });
-  document.addEventListener('submit', event => {
+  document.addEventListener('submit', async event => {
     const form = event.target;
     if (form.matches('.search') && new URL(form.action).origin === location.origin) {
       event.preventDefault(); const url = new URL(form.action); url.search = new URLSearchParams(new FormData(form)).toString(); navigate(url.href); return;
     }
     if (form.dataset.confirm && !confirm(form.dataset.confirm)) { event.preventDefault(); return; }
-    if (form.matches('.editor')) {
-      const progress = form.querySelector('.form-progress');
-      if (progress) progress.hidden = false;
-      form.querySelectorAll('button[type=submit],button:not([type])').forEach(button => { button.disabled = true; });
+    if(form.dataset.reactionTrack){
+      event.preventDefault();
+      const button=form.querySelector('[data-rating]');
+      await rateTrack(Number(form.dataset.reactionTrack),button.getAttribute('aria-pressed')==='true'?0:Number(button.dataset.rating));
+      return;
     }
+    const destination=new URL(form.action);
+    if(form.method.toLowerCase()!=='post' || destination.origin!==location.origin || destination.pathname.startsWith('/_auth/') || destination.pathname.startsWith('/admin/'))return;
+    event.preventDefault();
+    const body=new FormData(form);
+    if(event.submitter?.name)body.append(event.submitter.name,event.submitter.value);
+    const buttons=[...form.querySelectorAll('button')];
+    buttons.forEach(button=>button.disabled=true);
+    const progress=form.querySelector('.form-progress');
+    if(progress)progress.hidden=false;
+    const from=location.href;
+    try{
+      const response=await fetch(destination.href,{method:'POST',body,credentials:'same-origin'});
+      if(new URL(response.url).origin!==location.origin){location.assign(response.url);return;}
+      const doc=new DOMParser().parseFromString(await response.text(),'text/html');
+      const content=doc.querySelector('.music-content');
+      if(!content){note('The action could not be completed. Refresh the page and try again.');return;}
+      if(location.href!==from){note(response.ok?'Saved.':'The action could not be completed.');return;}
+      document.querySelector('.music-content').replaceWith(content);
+      if(response.redirected)history.pushState({},'',response.url);
+      document.title=doc.title;
+      const token=doc.querySelector('meta[name=csrf-token]')?.content;
+      if(token)document.querySelector('meta[name=csrf-token]').content=token;
+      pageReady();
+      if(activeTrack)refreshReaction(activeTrack.id);
+    }catch{note('Connection lost. Check whether the action completed before trying again.');}
+    finally{buttons.forEach(button=>button.disabled=false);if(progress)progress.hidden=true;}
+
   });
   window.addEventListener('popstate', () => navigate(location.href, false));
   window.addEventListener('pageshow', () => document.querySelectorAll('.editor button').forEach(button => { button.disabled = false; }));
+  function saveProgress(ended=false) {
+    if(!activeTrack || !audio.src || switching)return;
+    const id=activeTrack.id;
+    const body=new URLSearchParams({position:String(ended||audio.ended?0:audio.currentTime),csrf_token:document.querySelector('meta[name=csrf-token]').content});
+    progressWrites=progressWrites.catch(()=>{}).then(()=>fetch('/api/progress/'+id,{method:'POST',body,keepalive:true})).catch(()=>{});
+  }
+  function showReaction(id,value){
+    document.querySelectorAll('[data-reaction-track="'+id+'"] [data-rating]').forEach(button=>{
+      const selected=Number(button.dataset.rating)===value;
+      button.setAttribute('aria-pressed',String(selected));
+      button.closest('form').querySelector('[name=value]').value=selected?0:button.dataset.rating;
+    });
+    if(activeTrack?.id===id){
+      for(const [name,rating] of [['player-like',1],['player-dislike',-1]]){
+        $(name).disabled=false;$(name).setAttribute('aria-pressed',String(value===rating));
+      }
+    }
+  }
+  async function refreshReaction(id){
+    try{const response=await fetch('/api/reaction/'+id,{cache:'no-store'});if(response.ok)showReaction(id,(await response.json()).value);}catch{}
+  }
+  async function rateTrack(id,value){
+    try{
+      const response=await fetch('/track/'+id+'/reaction',{method:'POST',headers:{Accept:'application/json'},
+        body:new URLSearchParams({value:String(value),csrf_token:document.querySelector('meta[name=csrf-token]').content})});
+      if(!response.ok || response.redirected)throw new Error('rating_failed');
+      showReaction(id,(await response.json()).value);
+    }catch{note('Could not save your rating. Please try again.');}
+  }
+  for(const name of ['player-like','player-dislike'])$(name).addEventListener('click',()=>{
+    if(activeTrack)rateTrack(activeTrack.id,$(name).getAttribute('aria-pressed')==='true'?0:Number($(name).dataset.playerRating));
+  });
+  setInterval(()=>{if(!audio.paused)saveProgress();},10000);
+  audio.addEventListener('pause',()=>saveProgress());
+  document.addEventListener('visibilitychange',()=>{if(document.hidden)saveProgress();});
+  window.addEventListener('pagehide',()=>saveProgress());
+  fetch('/api/resume',{cache:'no-store'}).then(r=>r.json()).then(data=>{
+    if(data.track && index<0){queue=[data.track];playAt(0,false,data.position);}
+  }).catch(()=>{});
   pageReady(); renderQueue();
 })();

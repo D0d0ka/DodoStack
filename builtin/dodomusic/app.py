@@ -3,6 +3,8 @@ from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 import sqlite3
+import time
+import math
 
 from dodo.auth import can_admin
 from dodo.pagination import paginate
@@ -22,7 +24,7 @@ imports = ImportQueue(store, MEDIA)
 app.admin_tab('Dodo Music', '/imports', endpoints=('admin_imports', 'admin_enqueue', 'admin_retry'), assets=('static',))
 
 VISIBLE = "(t.visibility='public' OR t.owner_id=?)"
-TRACK_SELECT = 'SELECT t.*,c.name AS artist FROM tracks t JOIN channels c ON c.id=t.channel_id '
+TRACK_SELECT = "SELECT t.*,coalesce((SELECT group_concat(ac.name, ', ') FROM track_artists ta JOIN channels ac ON ac.id=ta.channel_id WHERE ta.track_id=t.id),c.name) AS artist FROM tracks t JOIN channels c ON c.id=t.channel_id "
 
 
 @app.before_request
@@ -124,15 +126,15 @@ def index():
         abort(400)
     where, args = ('t.owner_id=?', [current_user.id]) if library else (VISIBLE, [current_user.id])
     if query:
-        where += " AND (t.title LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\')"
+        where += " AND (t.title LIKE ? ESCAPE '\\' OR c.name LIKE ? ESCAPE '\\' OR EXISTS (SELECT 1 FROM track_artists ta JOIN channels ac ON ac.id=ta.channel_id WHERE ta.track_id=t.id AND ac.name LIKE ? ESCAPE '\\'))"
         pattern = '%' + query.replace('\\', '\\\\').replace('%', '\\%').replace('_', '\\_') + '%'
-        args += [pattern, pattern]
+        args += [pattern, pattern, pattern]
     with store.transaction() as db:
         tracks, paging = page_tracks(db, where, args)
-        lists = db.execute("SELECT * FROM playlists WHERE " + ('owner_id=?' if library else "(visibility='public' OR owner_id=?)") +
-                           ' ORDER BY id DESC LIMIT 8', (current_user.id,)).fetchall()
+        lists = db.execute("SELECT * FROM playlists WHERE (visibility='public' OR owner_id=?) AND instr(lower(title),lower(?))>0 ORDER BY id DESC LIMIT 24", (current_user.id,query)).fetchall() if query else []
+        channels = db.execute("SELECT channels.*, (SELECT count(*) FROM tracks t WHERE t.visibility='public' AND (t.channel_id=channels.id OR EXISTS (SELECT 1 FROM track_artists a WHERE a.track_id=t.id AND a.channel_id=channels.id))) AS public_tracks FROM channels WHERE instr(lower(name),lower(?))>0 ORDER BY id DESC LIMIT 24", (query,)).fetchall() if query else []
     return render_template('index.html', tracks=tracks, paging=paging, playlists=lists,
-        query=query, library=library, page_data=[packed(t) for t in tracks])
+        query=query, library=library, channels=channels, page_data=[packed(t) for t in tracks])
 
 
 @app.get('/channel')
@@ -150,8 +152,9 @@ def channel(channel_id):
         row = db.execute('SELECT * FROM channels WHERE id=?', (channel_id,)).fetchone()
         if not row:
             abort(404)
-        tracks, paging = page_tracks(db, 't.channel_id=? AND ' + VISIBLE, [channel_id, current_user.id])
-    return render_template('channel.html', channel=row, tracks=tracks, paging=paging, page_data=[packed(t) for t in tracks])
+        tracks, paging = page_tracks(db, '(t.channel_id=? OR EXISTS (SELECT 1 FROM track_artists a WHERE a.track_id=t.id AND a.channel_id=?)) AND ' + VISIBLE, [channel_id, channel_id, current_user.id])
+        lists = db.execute("SELECT * FROM playlists WHERE owner_id=? AND visibility='public' ORDER BY id DESC LIMIT 100",(row['owner_id'],)).fetchall()
+    return render_template('channel.html', channel=row, playlists=lists, tracks=tracks, paging=paging, page_data=[packed(t) for t in tracks])
 
 
 @app.get('/channel/edit')
@@ -195,7 +198,9 @@ def track(track_id):
     with store.transaction() as db:
         row = get_track(db, track_id)
         lists = db.execute('SELECT * FROM playlists WHERE owner_id=? ORDER BY title,id LIMIT 200', (current_user.id,)).fetchall()
-    return render_template('track.html', track=row, playlists=lists, page_data=[packed(row)])
+        artists = db.execute('SELECT c.* FROM channels c JOIN track_artists a ON a.channel_id=c.id WHERE a.track_id=? ORDER BY c.id',(track_id,)).fetchall()
+        reaction = db.execute('SELECT value FROM reactions WHERE account_id=? AND track_id=?',(current_user.id,track_id)).fetchone()
+    return render_template('track.html', track=row, artists=artists, reaction=reaction[0] if reaction else 0, playlists=lists, page_data=[packed(row)])
 
 
 @app.get('/track/<int:track_id>/edit')
@@ -260,13 +265,13 @@ def track_delete(track_id):
 @app.get('/playlists')
 @require_login
 def playlists():
-    mine = request.args.get('view') == 'library'
-    where = 'owner_id=?' if mine else "(visibility='public' OR owner_id=?)"
+    mine = True
+    where = "(owner_id=? OR (visibility='public' AND id IN (SELECT playlist_id FROM saved_playlists WHERE account_id=?)))"
     with store.transaction() as db:
-        total = db.execute('SELECT count(*) FROM playlists WHERE ' + where, (current_user.id,)).fetchone()[0]
+        total = db.execute('SELECT count(*) FROM playlists WHERE ' + where, (current_user.id,current_user.id)).fetchone()[0]
         paging = paginate(total, page=request.args.get('page'), per_page=24, max_per_page=24)
         rows = db.execute('SELECT * FROM playlists WHERE ' + where + ' ORDER BY id DESC LIMIT ? OFFSET ?',
-                          (current_user.id, paging.per_page, paging.offset)).fetchall()
+                          (current_user.id, current_user.id, paging.per_page, paging.offset)).fetchall()
     return render_template('playlists.html', playlists=rows, paging=paging, library=mine)
 
 
@@ -476,3 +481,106 @@ def admin_retry(job_id):
         db.execute("UPDATE import_jobs SET state='queued',code='',owner_id=? WHERE id=?", (current_user.id, job_id))
     wake_imports()
     return redirect(url_for('admin_imports'), 303)
+
+
+@app.post('/track/<int:track_id>/reaction')
+@require_login
+def react(track_id):
+    value = request.form.get('value')
+    if value not in {'-1','0','1'}: abort(400)
+    with store.transaction() as db:
+        get_track(db,track_id)
+        db.execute('DELETE FROM reactions WHERE account_id=? AND track_id=?',(current_user.id,track_id))
+        if value != '0': db.execute('INSERT INTO reactions VALUES (?,?,?)',(current_user.id,track_id,int(value)))
+    if request.headers.get('Accept') == 'application/json':
+        return {'value':int(value)}
+    return redirect(url_for('track',track_id=track_id),303)
+
+
+@app.post('/playlist/<int:playlist_id>/bookmark')
+@require_login
+def bookmark(playlist_id):
+    with store.transaction() as db:
+        row=get_playlist(db,playlist_id)
+        if request.form.get('action') == 'remove':
+            db.execute('DELETE FROM saved_playlists WHERE account_id=? AND playlist_id=?',(current_user.id,playlist_id))
+        elif row['visibility']=='public':
+            db.execute('INSERT OR IGNORE INTO saved_playlists VALUES (?,?)',(current_user.id,playlist_id))
+        else: abort(404)
+    return redirect(url_for('playlists'),303)
+
+
+@app.post('/api/progress/<int:track_id>')
+@require_login
+def progress(track_id):
+    try: position=float(request.form.get('position','0'))
+    except (ValueError,TypeError): abort(400)
+    if not math.isfinite(position) or position<0: abort(400)
+    with store.transaction() as db:
+        track=get_track(db,track_id)
+        db.execute('INSERT INTO listening VALUES (?,?,?,?) ON CONFLICT(account_id,track_id) DO UPDATE SET position=excluded.position,updated=excluded.updated',
+            (current_user.id,track_id,min(position,track['duration']),time.time()))
+    return {'ok':True}
+
+
+@app.get('/api/resume')
+@require_login
+def resume():
+    with store.transaction() as db:
+        rows=db.execute(TRACK_SELECT+' JOIN listening l ON l.track_id=t.id WHERE l.account_id=? AND '+VISIBLE+' ORDER BY l.updated DESC LIMIT 1',(current_user.id,current_user.id)).fetchall()
+        if not rows:return {'track':None}
+        track=packed(rows[0])
+        position=db.execute('SELECT position FROM listening WHERE account_id=? AND track_id=?',(current_user.id,rows[0]['id'])).fetchone()[0]
+    return {'track':track,'position':position}
+
+
+@app.get('/api/next/<int:track_id>')
+@require_login
+def next_track(track_id):
+    with store.transaction() as db:
+        current=get_track(db,track_id)
+        rows=db.execute(TRACK_SELECT+" WHERE "+VISIBLE+" AND t.id!=? AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1) ORDER BY (t.channel_id=?) DESC, coalesce((SELECT updated FROM listening l WHERE l.account_id=? AND l.track_id=t.id),0),t.id DESC LIMIT 1",
+            (current_user.id,track_id,current_user.id,current['channel_id'],current_user.id)).fetchall()
+    return {'track':packed(rows[0]) if rows else None}
+
+
+@app.get('/feed')
+@require_login
+def feed():
+    with store.transaction() as db:
+        tracks,paging=page_tracks(db,VISIBLE+" AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1)",[current_user.id,current_user.id],
+            order="coalesce((SELECT value FROM reactions r WHERE r.account_id="+str(int(current_user.id))+" AND r.track_id=t.id),0) DESC,t.id DESC")
+    return render_template('index.html',tracks=tracks,paging=paging,playlists=[],channels=[],query='',library=False,page_data=[packed(t) for t in tracks])
+
+@app.get('/api/progress/<int:track_id>')
+@require_login
+def track_position(track_id):
+    with store.transaction() as db:
+        get_track(db,track_id)
+        row=db.execute('SELECT position FROM listening WHERE account_id=? AND track_id=?',(current_user.id,track_id)).fetchone()
+    return {'position':row[0] if row else 0}
+
+
+@app.get('/api/reaction/<int:track_id>')
+@require_login
+def reaction_state(track_id):
+    with store.transaction() as db:
+        get_track(db,track_id)
+        row=db.execute('SELECT value FROM reactions WHERE account_id=? AND track_id=?',(current_user.id,track_id)).fetchone()
+    return {'value':row[0] if row else 0}
+
+
+@app.get('/liked')
+@require_login
+def liked_music():
+    with store.transaction() as db:
+        tracks,paging=page_tracks(db,VISIBLE+' AND EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=1)',[current_user.id,current_user.id])
+    return render_template('liked.html',tracks=tracks,paging=paging,page_data=[packed(t) for t in tracks],queue_url=url_for('liked_queue'))
+
+
+@app.get('/api/liked/queue')
+@require_login
+def liked_queue():
+    with store.transaction() as db:
+        tracks=db.execute(TRACK_SELECT+' WHERE '+VISIBLE+' AND EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=1) ORDER BY t.id DESC LIMIT 2000',(current_user.id,current_user.id)).fetchall()
+    return {'tracks':[packed(t) for t in tracks]}

@@ -320,7 +320,7 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertNotIn(b'Paging song', self.call('/?q=%25')[1])
         fresh = music.music_store(music.store.path)
         with fresh.transaction() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 1)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 3)
         orphan = music.MEDIA / 'audio' / ('f'*32 + '.m4a')
         orphan.write_bytes(b'orphan')
         os.utime(orphan, (time.time()-3*86400,)*2)
@@ -341,6 +341,64 @@ class MusicHTTPChecks(unittest.TestCase):
             db.execute('CREATE TABLE tracks(audio TEXT)')
         with redirect_stdout(StringIO()), redirect_stderr(StringIO()), self.assertRaises(ValueError):
             cleanup(Cleanup(apply=True), incomplete)
+
+    def test_075_social_discovery_and_progress(self):
+        track=self.upload('Social public track',visibility='public')
+        secret=self.upload('Secret progress')
+        playlist=self.new_playlist('Discoverable mix',visibility='public')
+        token=self.token(user=2)
+        self.assertNotIn(b'Discoverable mix',self.call('/playlists',user=2)[1])
+        self.assertIn(b'Discoverable mix',self.call('/?q=Discoverable',user=2)[1])
+        self.assertEqual(self.call(f'/playlist/{playlist}/bookmark',user=2,form={'csrf_token':token})[0],303)
+        self.assertIn(b'Discoverable mix',self.call('/playlists',user=2)[1])
+        self.assertEqual(self.call(f'/track/{track}/reaction',user=2,form={'csrf_token':token,'value':'-1'})[0],303)
+        self.assertNotIn(b'Social public track',self.call('/feed',user=2)[1])
+        self.assertEqual(self.call(f'/api/progress/{secret}',user=2,form={'csrf_token':token,'position':'0.5'})[0],404)
+        self.assertEqual(self.call(f'/api/progress/{track}',user=2,form={'csrf_token':token,'position':'0.5'})[0],200)
+        result=json.loads(self.call('/api/resume',user=2)[1])
+        self.assertEqual(result['track']['id'],track)
+        self.assertEqual(result['position'],0.5)
+        self.assertIsNone(json.loads(self.call('/api/resume',user=1)[1])['track'])
+        self.assertEqual(self.call(f'/api/progress/{track}',user=2,form={'csrf_token':token,'position':'nan'})[0],400)
+        self.assertEqual(downloads.artist_names({'artists':['Artist A','Artist B']}),['Artist A','Artist B'])
+        self.assertEqual(downloads.artist_names({'artist':'Artist A & Artist B'}),['Artist A','Artist B'])
+
+    def test_076_existing_multi_artist_migration(self):
+        from services.dodomusic.models import music_store
+        from dodo.storage import SQLiteStore
+        path=Path('legacy-music.sqlite3')
+        full=music_store(path)
+        legacy=SQLiteStore(path,migrations=full.migrations[:1])
+        with legacy.transaction() as db:
+            channel=db.execute("INSERT INTO channels(source_key,name) VALUES ('youtube:combined','Artist A & Artist B')").lastrowid
+            db.execute("INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,duration,source_id) VALUES (1,?,'Duet','public','audio/test.m4a',10,'duet0000001')",(channel,))
+        with full.transaction() as db:
+            names=[r[0] for r in db.execute('SELECT c.name FROM channels c JOIN track_artists a ON a.channel_id=c.id ORDER BY c.name')]
+            self.assertEqual(names,['Artist A','Artist B'])
+            self.assertEqual(db.execute('SELECT count(*) FROM tracks').fetchone()[0],1)
+
+    def test_077_liked_collection_and_artist_search(self):
+        track=self.upload('Liked collection public',visibility='public')
+        secret=self.upload('Liked collection secret')
+        token=self.token(user=2)
+        status,payload,_=self.call(f'/track/{track}/reaction',user=2,form={'csrf_token':token,'value':'1'},extra={'Accept':'application/json'})
+        self.assertEqual(status,200)
+        self.assertEqual(json.loads(payload)['value'],1)
+        self.assertEqual(json.loads(self.call(f'/api/reaction/{track}',user=2)[1])['value'],1)
+        self.assertIn(b'Liked collection public',self.call('/liked',user=2)[1])
+        self.assertNotIn(b'Liked collection public',self.call('/liked',user=1)[1])
+        self.assertIn(b'Liked music',self.call('/playlists',user=2)[1])
+        ids=[t['id'] for t in json.loads(self.call('/api/liked/queue',user=2)[1])['tracks']]
+        self.assertIn(track,ids)
+        self.assertEqual(self.call(f'/track/{secret}/reaction',user=2,form={'csrf_token':token,'value':'1'})[0],404)
+        self.assertEqual(self.call(f'/api/reaction/{secret}',user=2)[0],404)
+        self.assertEqual(self.call('/api/liked/queue',user=None)[0],401)
+        self.call(f'/track/{track}/reaction',user=2,form={'csrf_token':token,'value':'-1'})
+        self.assertNotIn(b'Liked collection public',self.call('/liked',user=2)[1])
+        status,body,_=self.call('/?q=Alice')
+        self.assertEqual(status,200)
+        self.assertIn(b'artist-result',body)
+        self.assertIn(b'public tracks',body)
 
     def test_08_downloader_canonicalizes_and_validates_actual_media(self):
         with music.store.transaction() as db:

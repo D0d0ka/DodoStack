@@ -48,4 +48,25 @@ def music_store(path):
             track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
             created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')))""",
         "CREATE INDEX import_queue ON import_jobs(state,id)",
-    ),))
+    ), (
+        "CREATE TABLE track_artists(track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE, channel_id INTEGER REFERENCES channels(id), PRIMARY KEY(track_id,channel_id))",
+        "INSERT INTO track_artists SELECT id,channel_id FROM tracks",
+        "CREATE INDEX artist_tracks ON track_artists(channel_id,track_id)",
+        "CREATE TABLE reactions(account_id INTEGER,track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE,value INTEGER CHECK(value IN (-1,1)),PRIMARY KEY(account_id,track_id))",
+        "CREATE TABLE saved_playlists(account_id INTEGER,playlist_id INTEGER REFERENCES playlists(id) ON DELETE CASCADE,PRIMARY KEY(account_id,playlist_id))",
+        "CREATE TABLE listening(account_id INTEGER,track_id INTEGER REFERENCES tracks(id) ON DELETE CASCADE,position REAL NOT NULL DEFAULT 0,updated REAL NOT NULL,PRIMARY KEY(account_id,track_id))",
+        "CREATE INDEX listening_recent ON listening(account_id,updated DESC)",
+    ), (
+        "CREATE TEMP TABLE split_artists(track_id INTEGER,name TEXT)",
+        """WITH RECURSIVE names(track_id,name,rest) AS (
+          SELECT t.id,'',replace(replace(replace(replace(c.name,' & ',','),' feat. ',','),' ft. ',','),';',',')||',' FROM tracks t JOIN channels c ON c.id=t.channel_id WHERE t.source_id IS NOT NULL
+          UNION ALL SELECT track_id,trim(substr(rest,1,instr(rest,',')-1)),substr(rest,instr(rest,',')+1) FROM names WHERE rest!='')
+          INSERT INTO split_artists SELECT track_id,name FROM names WHERE name!=''""",
+        "DELETE FROM split_artists WHERE track_id IN (SELECT track_id FROM split_artists GROUP BY track_id HAVING count(*)<2)",
+        "INSERT OR IGNORE INTO channels(source_key,name) SELECT DISTINCT 'youtube:artist:'||lower(name),name FROM split_artists",
+        "DELETE FROM track_artists WHERE track_id IN (SELECT track_id FROM split_artists)",
+        "INSERT OR IGNORE INTO track_artists SELECT s.track_id,c.id FROM split_artists s JOIN channels c ON c.source_key='youtube:artist:'||lower(s.name)",
+        "UPDATE tracks SET channel_id=(SELECT min(channel_id) FROM track_artists a WHERE a.track_id=tracks.id) WHERE id IN (SELECT track_id FROM split_artists)",
+        "DELETE FROM channels WHERE source_key IS NOT NULL AND id NOT IN (SELECT channel_id FROM tracks) AND id NOT IN (SELECT channel_id FROM track_artists)",
+        "DROP TABLE split_artists",
+    )))

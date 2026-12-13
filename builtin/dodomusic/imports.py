@@ -1,4 +1,5 @@
 """One durable import queue; only fixed error codes survive download failures."""
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -29,6 +30,22 @@ def youtube_id(value):
         return video
     except (ValueError, AttributeError):
         raise MediaError('invalid_url') from None
+
+
+def artist_names(info):
+    raw = info.get('artists') or info.get('artist') or info.get('creator') or info.get('channel') or info.get('uploader') or 'YouTube artist'
+    values = raw if isinstance(raw, list) else [raw]
+    names = []
+    for value in values:
+        for name in re.split(r'\s*(?:,|;| & | feat\.? | ft\.? | featuring | x )\s*', str(value), flags=re.I):
+            name = name.strip()[:120]
+            if name and name.casefold() not in {n.casefold() for n in names}:
+                names.append(name)
+    return names[:30] or ['YouTube artist']
+
+
+def artist_key(name):
+    return 'youtube:artist:' + name.lower()
 
 
 def download(video_id, root, created):
@@ -84,7 +101,7 @@ def download(video_id, root, created):
         # The source channel ID is stable; never merge with an account-owned channel by name.
         channel_key = str(info.get('channel_id') or info.get('uploader_id') or artist.casefold())[:200]
         return dict(title=str(info.get('track') or info.get('title') or 'YouTube music')[:200],
-                    artist=artist, source_key='youtube:' + channel_key,
+                    artist=artist, artists=artist_names(info), source_key='youtube:' + channel_key,
                     audio=audio, cover=cover, duration=duration)
 
 
@@ -132,6 +149,10 @@ class ImportQueue:
                 result = download(job['video_id'], self.root, created)
                 if not permitted(job['owner_id']):
                     raise MediaError('permission')
+                names = result.get('artists') or [result['artist']]
+                if len(names)>1:
+                    result['source_key']=artist_key(names[0])
+                    result['artist']=names[0]
                 with self.store.transaction() as db:
                     existing = db.execute('SELECT id FROM channels WHERE source_key=?', (result['source_key'],)).fetchone()
                 channel_cover = None
@@ -147,6 +168,15 @@ class ImportQueue:
                     track = db.execute('INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,cover,duration,source_id) '
                         'VALUES (?,?,?,?,?,?,?,?)', (job['owner_id'], channel, result['title'], job['visibility'],
                             result['audio'], result['cover'], result['duration'], job['video_id'])).lastrowid
+                    names = result.get('artists') or [result['artist']]
+                    for name in names:
+                        key = result['source_key'] if len(names)==1 else artist_key(name)
+                        known=db.execute('SELECT source_key FROM channels WHERE owner_id IS NULL AND lower(name)=lower(?) ORDER BY id LIMIT 1',(name,)).fetchone()
+                        if known: key=known[0]
+                        db.execute('INSERT INTO channels(source_key,name) VALUES (?,?) ON CONFLICT(source_key) DO NOTHING', (key,name))
+                        artist_id = db.execute('SELECT id FROM channels WHERE source_key=?',(key,)).fetchone()[0]
+                        db.execute('INSERT OR IGNORE INTO track_artists VALUES (?,?)',(track,artist_id))
+                    db.execute('UPDATE tracks SET channel_id=? WHERE id=?', (db.execute('SELECT channel_id FROM track_artists WHERE track_id=? ORDER BY channel_id LIMIT 1',(track,)).fetchone()[0],track))
                     db.execute("UPDATE import_jobs SET state='done',track_id=? WHERE id=?", (track, job['id']))
                 saved = True
             except Exception as error:
