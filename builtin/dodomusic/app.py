@@ -6,6 +6,8 @@ import sqlite3
 import time
 import math
 
+from werkzeug.utils import secure_filename
+
 from dodo.auth import can_admin
 from dodo.pagination import paginate
 from dodo.web import (WebApplication, abort, admin_only, current_user, redirect,
@@ -120,6 +122,8 @@ def page_tracks(db, where, args, *, join='', order='t.id DESC'):
 @app.get('/')
 @require_login
 def index():
+    if not request.args:
+        return feed()
     library = request.args.get('view') == 'library'
     query = request.args.get('q', '').strip()
     if len(query) > 200:
@@ -222,6 +226,7 @@ def track_save():
     track_id = int(raw_id) if raw_id else None
     with store.transaction() as db:
         old = get_track(db, track_id, own=True) if track_id else None
+    allow_download = int(bool(old and old['source_id']) or request.form.get('download_enabled') == '1')
     with files() as created:
         cover = uploaded_cover(created, old['cover'] if old else None)
         upload = request.files.get('audio')
@@ -238,14 +243,14 @@ def track_save():
         with store.transaction() as db:
             if old:
                 get_track(db, track_id, own=True)
-                db.execute('UPDATE tracks SET title=?,description=?,visibility=?,audio=?,cover=?,duration=? WHERE id=? AND owner_id=?',
-                           (title, description, access, audio, cover, duration, track_id, current_user.id))
+                db.execute('UPDATE tracks SET title=?,description=?,visibility=?,audio=?,cover=?,duration=?,download_enabled=? WHERE id=? AND owner_id=?',
+                           (title, description, access, audio, cover, duration, allow_download, track_id, current_user.id))
             else:
                 db.execute('INSERT INTO channels(owner_id,name) VALUES (?,?) ON CONFLICT(owner_id) DO NOTHING',
                            (current_user.id, current_user.username[:120]))
                 channel_id = db.execute('SELECT id FROM channels WHERE owner_id=?', (current_user.id,)).fetchone()[0]
-                track_id = db.execute('INSERT INTO tracks(owner_id,channel_id,title,description,visibility,audio,cover,duration) '
-                    'VALUES (?,?,?,?,?,?,?,?)', (current_user.id, channel_id, title, description, access, audio, cover, duration)).lastrowid
+                track_id = db.execute('INSERT INTO tracks(owner_id,channel_id,title,description,visibility,audio,cover,duration,download_enabled) '
+                    'VALUES (?,?,?,?,?,?,?,?,?)', (current_user.id, channel_id, title, description, access, audio, cover, duration, allow_download)).lastrowid
     if old:
         discard(MEDIA, [old[key] for key, new in [('audio', audio), ('cover', cover)] if old[key] and old[key] != new])
     return redirect(url_for('track', track_id=track_id), 303)
@@ -547,10 +552,34 @@ def next_track(track_id):
 @app.get('/feed')
 @require_login
 def feed():
+    account=current_user.id
     with store.transaction() as db:
-        tracks,paging=page_tracks(db,VISIBLE+" AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1)",[current_user.id,current_user.id],
-            order="coalesce((SELECT value FROM reactions r WHERE r.account_id="+str(int(current_user.id))+" AND r.track_id=t.id),0) DESC,t.id DESC")
-    return render_template('index.html',tracks=tracks,paging=paging,playlists=[],channels=[],query='',library=False,page_data=[packed(t) for t in tracks])
+        def select(extra='', parameters=(), order='t.id DESC', limit=12):
+            return db.execute(TRACK_SELECT+" WHERE "+VISIBLE+" AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1) "+extra+' ORDER BY '+order+' LIMIT ?',
+                (account,account,*parameters,limit)).fetchall()
+        continuing=select('AND EXISTS (SELECT 1 FROM listening l WHERE l.account_id=? AND l.track_id=t.id AND l.position>0 AND l.position<t.duration-2)',(account,),
+            order='(SELECT updated FROM listening l WHERE l.account_id='+str(int(account))+' AND l.track_id=t.id) DESC')
+        favorites=select('AND EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=1)',(account,))
+        # Shared artist credits work for both manual uploads and collaborations.
+        suggested=db.execute("""WITH credits AS (
+              SELECT id AS track_id,channel_id FROM tracks UNION SELECT track_id,channel_id FROM track_artists
+            ), preferences AS (
+              SELECT a.channel_id,sum(CASE WHEN r.value=1 THEN 4 ELSE 0 END + CASE WHEN l.track_id IS NOT NULL THEN 1 ELSE 0 END) AS weight
+              FROM credits a LEFT JOIN reactions r ON r.track_id=a.track_id AND r.account_id=?
+              LEFT JOIN listening l ON l.track_id=a.track_id AND l.account_id=?
+              WHERE (r.value=1 OR l.track_id IS NOT NULL) AND coalesce(r.value,0)!=-1 GROUP BY a.channel_id
+            ) """+TRACK_SELECT+" WHERE "+VISIBLE+" AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1) ORDER BY coalesce((SELECT sum(p.weight) FROM credits a JOIN preferences p ON p.channel_id=a.channel_id WHERE a.track_id=t.id),0) DESC, EXISTS(SELECT 1 FROM listening l WHERE l.account_id=? AND l.track_id=t.id), t.id DESC LIMIT 48",
+            (account,account,account,account,account)).fetchall()
+        fresh=select(limit=24)
+        playlists=db.execute("SELECT * FROM playlists WHERE owner_id=? OR (visibility='public' AND id IN (SELECT playlist_id FROM saved_playlists WHERE account_id=?)) ORDER BY id DESC LIMIT 6",(account,account)).fetchall()
+    seen={t['id'] for t in continuing+favorites}
+    recommended=[t for t in suggested if t['id'] not in seen][:12]
+    seen.update(t['id'] for t in recommended)
+    discoveries=[t for t in fresh if t['id'] not in seen][:12]
+    sections=[('Continue listening','Pick up where you left off',continuing),('Made for you','Inspired by the artists you like and listen to',recommended),('Your favorites','The tracks you keep coming back to',favorites),('Fresh discoveries','Something new for your next listen',discoveries)]
+    tracks={t['id']:t for _,_,rows in sections for t in rows}
+    return render_template('feed.html',sections=sections,playlists=playlists,page_data=[packed(t) for t in tracks.values()])
+
 
 @app.get('/api/progress/<int:track_id>')
 @require_login
@@ -584,3 +613,20 @@ def liked_queue():
     with store.transaction() as db:
         tracks=db.execute(TRACK_SELECT+' WHERE '+VISIBLE+' AND EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=1) ORDER BY t.id DESC LIMIT 2000',(current_user.id,current_user.id)).fetchall()
     return {'tracks':[packed(t) for t in tracks]}
+
+
+@app.get('/track/<int:track_id>/download')
+@require_login
+@form_errors
+def download_track(track_id):
+    with store.transaction() as db:
+        track=get_track(db,track_id)
+    if not track['download_enabled'] and not track['source_id']:
+        abort(404)
+    path=media_path(MEDIA,track['audio'])
+    if not path.is_file(): abort(404)
+    response=send_file(path,mimetype='audio/mp4',as_attachment=True,
+        download_name=(secure_filename(track['title']) or 'track')+'.m4a',conditional=True,etag=False,max_age=0)
+    response.headers['Cache-Control']='no-store'
+    response.headers['Vary']='Cookie'
+    return response

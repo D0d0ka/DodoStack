@@ -69,4 +69,9 @@ def music_store(path):
         "UPDATE tracks SET channel_id=(SELECT min(channel_id) FROM track_artists a WHERE a.track_id=tracks.id) WHERE id IN (SELECT track_id FROM split_artists)",
         "DELETE FROM channels WHERE source_key IS NOT NULL AND id NOT IN (SELECT channel_id FROM tracks) AND id NOT IN (SELECT channel_id FROM track_artists)",
         "DROP TABLE split_artists",
+    ), (
+        "ALTER TABLE tracks ADD COLUMN download_enabled INTEGER NOT NULL DEFAULT 0 CHECK(download_enabled IN (0,1))",
+        "UPDATE tracks SET download_enabled=1 WHERE source_id IS NOT NULL",
+        "CREATE TRIGGER imported_download_insert AFTER INSERT ON tracks WHEN NEW.source_id IS NOT NULL AND NEW.download_enabled=0 BEGIN UPDATE tracks SET download_enabled=1 WHERE id=NEW.id; END",
+        "CREATE TRIGGER imported_download_update AFTER UPDATE OF download_enabled,source_id ON tracks WHEN NEW.source_id IS NOT NULL AND NEW.download_enabled=0 BEGIN UPDATE tracks SET download_enabled=1 WHERE id=NEW.id; END",
     )))

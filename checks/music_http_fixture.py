@@ -320,7 +320,7 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertNotIn(b'Paging song', self.call('/?q=%25')[1])
         fresh = music.music_store(music.store.path)
         with fresh.transaction() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 3)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 4)
         orphan = music.MEDIA / 'audio' / ('f'*32 + '.m4a')
         orphan.write_bytes(b'orphan')
         os.utime(orphan, (time.time()-3*86400,)*2)
@@ -399,6 +399,33 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertEqual(status,200)
         self.assertIn(b'artist-result',body)
         self.assertIn(b'public tracks',body)
+
+    def test_078_download_permissions_and_feed(self):
+        track=self.upload('Downloadable song',visibility='public')
+        token=self.token()
+        self.assertEqual(self.call(f'/track/{track}/download')[0],404)
+        self.assertEqual(self.call('/track/save',form=dict(csrf_token=token,id=track,title='Downloadable song',visibility='public',download_enabled='1'))[0],303)
+        status,body,headers=self.call(f'/track/{track}/download',user=2)
+        self.assertEqual(status,200)
+        self.assertIn('attachment',headers['Content-Disposition'])
+        self.assertIn('Downloadable_song.m4a',headers['Content-Disposition'])
+        self.assertEqual(headers['Cache-Control'],'no-store')
+        self.assertEqual(self.call(f'/track/{track}/download',user=None)[0],303)
+        self.assertEqual(self.call('/track/save',form=dict(csrf_token=token,id=track,title='Downloadable song',visibility='private',download_enabled='1'))[0],303)
+        self.assertEqual(self.call(f'/track/{track}/download',user=2)[0],404)
+        with music.store.transaction() as db:
+            db.execute("UPDATE tracks SET source_id='forced00001',duration=180,download_enabled=0 WHERE id=?",(track,))
+            self.assertEqual(db.execute('SELECT download_enabled FROM tracks WHERE id=?',(track,)).fetchone()[0],1)
+        self.call('/track/save',form=dict(csrf_token=token,id=track,title='Downloadable song',visibility='private'))
+        self.assertEqual(self.call(f'/track/{track}/download')[0],200)
+        self.assertIn(b'Download audio',self.call(f'/track/{track}')[1])
+        self.assertEqual(self.call(f'/api/progress/{track}',form=dict(csrf_token=token,position='0.5'))[0],200)
+        status,body,_=self.call('/feed')
+        self.assertEqual(status,200)
+        self.assertIn(b'Continue listening',body)
+        self.assertIn(b'Downloadable song',body)
+        self.assertNotIn(b'Downloadable song',self.call('/feed',user=2)[1])
+        self.assertIn(b'A little more you.',self.call('/')[1])
 
     def test_08_downloader_canonicalizes_and_validates_actual_media(self):
         with music.store.transaction() as db:

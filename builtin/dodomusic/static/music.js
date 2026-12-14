@@ -216,6 +216,13 @@
   }
 
   document.addEventListener('click', async event => {
+    const shelfPlay=event.target.closest('[data-feed-play]');
+    if(shelfPlay){
+      const ids=[...shelfPlay.closest('.feed-section').querySelectorAll('[data-play]')].map(button=>Number(button.dataset.play));
+      queue=ids.map(id=>pageTracks.find(track=>track.id===id)).filter(Boolean);
+      if(queue.length)playAt(0);
+      return;
+    }
     const play = event.target.closest('[data-play]');
     if (play) {
       const id = Number(play.dataset.play);
