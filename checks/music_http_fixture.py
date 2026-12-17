@@ -267,6 +267,34 @@ class MusicHTTPChecks(unittest.TestCase):
             save_audio(disguised, music.MEDIA, created)
         discard(music.MEDIA, created)
 
+    def test_05b_member_import_setting_and_isolation(self):
+        self.assertFalse(music.app.config['YOUTUBE_IMPORT_ALL'])
+        self.assertEqual(self.call('/youtube-imports', user=1)[0], 403)
+        self.assertEqual(self.call('/youtube-imports', user=None)[0], 303)
+        with patch.dict(music.app.config, YOUTUBE_IMPORT_ALL=True), patch.object(music.imports, 'wake'):
+            self.assertIn(b'YouTube import', self.call('/', user=1)[1])
+            token = self.token(user=1)
+            self.assertEqual(self.call('/admin/dodomusic/imports', user=1, admin=True)[0], 403)
+            self.assertEqual(self.call('/youtube-imports', user=1, form={'url':'https://youtu.be/member00001'})[0], 400)
+            self.assertEqual(self.call('/youtube-imports', user=1,
+                form=dict(csrf_token=token, url='https://youtu.be/member00001',visibility='private'))[0], 303)
+            with music.store.transaction() as db:
+                job = db.execute("SELECT * FROM import_jobs WHERE video_id='member00001'").fetchone()
+                self.assertEqual(job['owner_id'], self.users[1]['id'])
+                db.execute("UPDATE import_jobs SET state='failed',code='download_failed' WHERE id=?", (job['id'],))
+            own = self.call('/youtube-imports', user=1)[1]
+            other = self.call('/youtube-imports', user=2)[1]
+            self.assertIn(('Import #' + str(job['id'])).encode(), own)
+            self.assertNotIn(('Import #' + str(job['id'])).encode(), other)
+            route = '/youtube-imports/' + str(job['id']) + '/retry'
+            self.assertEqual(self.call(route, user=2, form=dict(csrf_token=self.token(user=2)))[0], 404)
+            self.assertEqual(self.call(route, user=1, form=dict(csrf_token=token))[0], 303)
+            with music.store.transaction() as db:
+                db.execute('DELETE FROM import_jobs WHERE id=?', (job['id'],))
+        self.assertFalse(music.can_import(server.accounts.account(self.users[1]['id'])))
+        with patch.dict(music.app.config, YOUTUBE_IMPORT_ALL=True):
+            self.assertFalse(music.can_import({'approved': False}))
+
     def test_06_admin_import_queue_permissions_recovery_and_rollback(self):
         for user in (1, 2, 4):
             self.assertEqual(self.call('/admin/dodomusic/imports', user=user, admin=True)[0], 403)
@@ -379,7 +407,7 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertEqual(self.call(f'/api/progress/{track}',user=2,form={'csrf_token':token,'position':'0.5'})[0],200)
         result=json.loads(self.call('/api/resume',user=2)[1])
         self.assertEqual(result['track']['id'],track)
-        self.assertEqual(result['position'],0)
+        self.assertEqual(result['position'],0.5)
         self.assertIsNone(json.loads(self.call('/api/resume',user=1)[1])['track'])
         self.assertEqual(self.call(f'/api/progress/{track}',user=2,form={'csrf_token':token,'position':'nan'})[0],400)
         self.assertEqual(downloads.artist_names({'artists':['Artist A','Artist B']}),['Artist A','Artist B'])
@@ -459,7 +487,7 @@ class MusicHTTPChecks(unittest.TestCase):
         with music.store.transaction() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM play_events WHERE track_id=?',(track,)).fetchone()[0],3)
         self.call(f'/api/progress/{track}',form=dict(csrf_token=token,position='0.8'))
-        self.assertEqual(json.loads(self.call(f'/api/progress/{track}')[1])['position'],0)
+        self.assertEqual(json.loads(self.call(f'/api/progress/{track}')[1])['position'],0.8)
         self.call(f'/track/{track}/reaction',form=dict(csrf_token=token,value='1'))
         bob=self.token(user=2)
         self.call(f'/track/{track}/reaction',user=2,form=dict(csrf_token=bob,value='-1'))

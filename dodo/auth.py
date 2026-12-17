@@ -137,6 +137,8 @@ class AccountStore:
             )""")
 
             columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
+            if "about" not in columns:
+                db.execute("ALTER TABLE users ADD COLUMN about TEXT NOT NULL DEFAULT ''")
             if "is_owner" not in columns:
                 db.execute("ALTER TABLE users ADD COLUMN is_owner INTEGER NOT NULL DEFAULT 0")
                 db.execute("ALTER TABLE users ADD COLUMN admin_permissions TEXT NOT NULL DEFAULT '[]'")
@@ -336,6 +338,26 @@ class AccountStore:
             db.execute("UPDATE users SET is_admin=?, is_owner=?, admin_permissions=?, approved=CASE WHEN ? THEN 1 ELSE approved END WHERE id=?",
                        (role != "member", role == "owner", json.dumps(sorted(set(permissions)) if role == "admin" else []),
                         role != "member", user["id"]))
+
+    def admin_account_info(self, actor_id, account_id):
+        with closing(self.connect()) as db:
+            actor = db.execute("SELECT * FROM users WHERE id=?", (actor_id,)).fetchone()
+            if not actor or not can_admin(self.account_roles(actor), "accounts"):
+                raise PermissionError
+            row = db.execute("SELECT id,username,email,real_name,birth_date,dmail_address,about,created_at "
+                             "FROM users WHERE id=?", (account_id,)).fetchone()
+            return dict(row) if row else None
+
+    def set_pending_about(self, user_id, about):
+        if len(about) > 4000 or "\x00" in about:
+            raise ValueError("Please use at most 4000 characters without null characters.")
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE users SET about=? WHERE id=? AND approved=0", (about.strip(), user_id))
+
+    def pending_about(self, user_id):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT about FROM users WHERE id=?", (user_id,)).fetchone()
+            return row["about"] if row else ""
 
     def list_accounts(self):
         with closing(self.connect()) as db, db:
@@ -747,7 +769,23 @@ class Identity:
                 return redirect("/login")
             if user["approved"]:
                 return redirect("/")
-            response = Response.html(pages.pending_page(self.form_token(request), user["username"]))
+            if request.method not in {"GET", "HEAD", "POST"}:
+                return Response(b"", 405, {"Allow": "GET, HEAD, POST"})
+            token = self.form_token(request)
+            message = "Information saved." if request.query.get("saved") == ["1"] else ""
+            about = self.accounts.pending_about(user["id"])
+            status = 200
+            if request.method == "POST":
+                if not self.valid_form(request, token):
+                    return Response.text("Invalid security token.", 403)
+                about = request.value("about")
+                try:
+                    self.accounts.set_pending_about(user["id"], about)
+                    return redirect("/account/pending?saved=1")
+                except ValueError as error:
+                    message, status = str(error), 400
+            response = Response.html(pages.pending_page(token, user["username"], about, message), status)
+            response.headers["Referrer-Policy"] = "strict-origin"
             response.headers["Cache-Control"] = "no-store"
             return response
         if path == "/auth/authorize":

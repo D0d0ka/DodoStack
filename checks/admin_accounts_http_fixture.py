@@ -78,6 +78,40 @@ try:
     assert parse_qs(urlsplit(response[2]['Location']).query)['role'] == ['member']
     assert call('/admin/delete', form=dict(csrf=owner_csrf, account_id=users[3]['id']))[0] == 303
     assert server.accounts.account(users[3]['id']) is None
+    # Pending users can save only their own introduction; private details are fetched separately.
+    pending = server.accounts.register('pending', 'fixture-password', 'pending@example.com',
+        birth_date='2000-01-01', first_name='Pending', last_name='Person', dmail_local='pending',
+        approved=False, terms_version=version)
+    sessions.append(server.accounts.issue(dict(sub=pending['id'], name='pending', aud='server',
+        ver=server.accounts.session_version(pending['id']), exp=int(time.time()) + 600)))
+    pending_index = len(sessions) - 1
+    assert call('/account/pending', user=None)[2]['Location'] == '/login'
+    status, body, headers = call('/account/pending', user=pending_index)
+    assert status == 200 and 'name="about"' in body and headers['Referrer-Policy'] == 'strict-origin'
+    pending_csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
+    assert call('/account/pending', user=pending_index, form=dict(about='Rejected'))[0] == 403
+    intro = '<script>alert(1)</script>\nPlease approve me.'
+    assert call('/account/pending', user=pending_index,
+        form=dict(csrf=pending_csrf, about=intro, account_id=users[0]['id']))[0] == 303
+    assert server.accounts.pending_about(users[0]['id']) == ''
+    assert server.accounts.pending_about(pending['id']) == intro
+    assert '&lt;script&gt;' in call('/account/pending', user=pending_index)[1]
+    assert call('/account/pending', user=pending_index,
+        form=dict(csrf=pending_csrf, about='x' * 4001))[0] == 400
+    info_path = '/admin/info?account_id=' + str(pending['id'])
+    assert call(info_path, user=None)[2]['Location'] == '/login'
+    sessions[2] = server.accounts.issue(dict(sub=users[2]['id'], name='member', aud='server',
+        ver=server.accounts.session_version(users[2]['id']), exp=int(time.time()) + 600))
+    assert call(info_path, user=2)[0] == 403
+    assert call('/admin/info?account_id=999999')[0] == 404
+    assert call(info_path, form={})[0] == 405
+    for actor in (0, 1):
+        status, body, headers = call(info_path, user=actor)
+        assert status == 200 and headers['Cache-Control'] == 'no-store'
+        assert 'pending@example.com' in body and 'Pending Person' in body and intro not in body
+        assert '&lt;script&gt;' in body and 'Please approve me.' in body
+    assert info_path in call('/admin')[1]
+    assert 'pending@example.com' not in call('/admin')[1]
     assert call('/admin/terms', form=dict(csrf=owner_csrf, body='Updated owner terms', terms_version=version))[0] == 303
     assert server.accounts.current_terms()['body'] == 'Updated owner terms'
     print('Owner-only terms/deletion and searchable compact accounts passed through HTTP routes.')

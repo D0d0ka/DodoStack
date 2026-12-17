@@ -302,6 +302,7 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
           <div class="account-badges"><span class="account-badge">{role}</span>
           <span class="account-badge {badge_class}">{state}</span>
           {'<span class="account-badge pending">Password reset requested</span>' if account['password_reset_requested'] else ''}</div></div>'''
+        heading += f'<p><a class="button" href="/admin/info?account_id={account["id"]}">Info</a></p>'
         if not owner and (account["is_admin"] or account["is_owner"]):
             rows.append(f'<section class="account-row">{heading}<p class="account-readonly">Managed by owners</p></section>')
             continue
@@ -698,14 +699,33 @@ def reset_request_page(submitted, token):
 
 
 
-def pending_page(token, username):
+def admin_account_info(account, token, *, username):
+    fields = (("Username", "username"), ("Full name", "real_name"), ("Email", "email"),
+              ("Birth date", "birth_date"), ("DodoMail address", "dmail_address"),
+              ("Created", "created_at"), ("About", "about"))
+    details = ''.join(f'<dt>{label}</dt><dd style="white-space:pre-wrap;overflow-wrap:anywhere">{safe(str(account[key])) or "—"}</dd>'
+                      for label, key in fields)
+    return document("Account info", f"""{header(account_menu(username, token))}
+<main class="workspace"><section class="service-detail"><h1>Info: {safe(account['username'])}</h1>
+<dl>{details}</dl><a class="button" href="/admin">Back to accounts</a></section></main>""")
+
+
+def pending_page(token, username, about="", message=""):
     return document("Approval pending", f"""
 {header(account_menu(username, token))}
 <main class="workspace">
   <section class="service-detail">
     <h1>Approval pending</h1>
     <p>A DodoStack administrator needs to approve your account before you can open the services.</p>
-    <a class="button primary" href="/account/pending">Check approval status</a>
+    <p>Tell the administrators about yourself and why you would like access.</p>
+    {f'<p role="status">{safe(message)}</p>' if message else ''}
+    <form method="post" action="/account/pending">
+      <input type="hidden" name="csrf" value="{safe(token)}">
+      <label for="about">About you (visible to account administrators)</label>
+      <textarea id="about" name="about" rows="6" maxlength="4000" style="width:100%;box-sizing:border-box">{safe(about)}</textarea>
+      <button class="button primary" type="submit">Save information</button>
+    </form>
+    <a class="button" href="/account/pending">Check approval status</a>
   </section>
 </main>""")
 

@@ -117,7 +117,7 @@
     mediaMetadata(); renderQueue();
     audio.onloadedmetadata = () => {
       if(generation!==playGeneration)return;
-      audio.currentTime = 0;
+      audio.currentTime = Number.isFinite(resumePosition) && resumePosition>0 && resumePosition<audio.duration ? resumePosition : 0;
       switching = false;
     };
     if (autoplay) startAudio();
@@ -308,7 +308,7 @@
   function saveProgress(ended=false) {
     if(!activeTrack || !audio.src || switching)return;
     const id=activeTrack.id;
-    const body=new URLSearchParams({position:'0',csrf_token:document.querySelector('meta[name=csrf-token]').content});
+    const body=new URLSearchParams({position:String(ended||audio.ended?0:audio.currentTime),csrf_token:document.querySelector('meta[name=csrf-token]').content});
     progressWrites=progressWrites.catch(()=>{}).then(()=>fetch('/api/progress/'+id,{method:'POST',body,keepalive:true})).catch(()=>{});
   }
   function showReaction(id,value,counts={}){
@@ -408,5 +408,15 @@
   audio.addEventListener('pause',()=>saveProgress());
   document.addEventListener('visibilitychange',()=>{if(document.hidden)saveProgress();});
   window.addEventListener('pagehide',()=>saveProgress());
+  // Only the bottom player's initial restoration may use a saved offset.
+  // A user selection wins even if this request finishes afterwards.
+  fetch('/api/resume',{cache:'no-store'}).then(response=>{
+    if(!response.ok || response.redirected)return null;
+    return response.json();
+  }).then(data=>{
+    if(data?.track && playGeneration===0 && index<0){
+      queue=[data.track];playAt(0,false,Number(data.position)||0);
+    }
+  }).catch(()=>{});
   pageReady(); renderQueue();
 })();

@@ -2,7 +2,9 @@ const {test}=require('node:test');
 const assert=require('node:assert/strict');
 const vm=require('node:vm');
 const fs=require('node:fs');
-function fixture(){
+function fixture(options={}){
+  let resolveResume;
+  const resume=options.deferred?new Promise(resolve=>{resolveResume=resolve;}):Promise.resolve(options.resume||{track:null});
   class Element{
     constructor(){this.listeners={};this.dataset={};this.attributes={};this.classList={add(){},toggle(){}};this.disabled=false;this.textContent='';this.content='token';this.value='0';this.hidden=true;this.style={};this.offsetHeight=280;}
     addEventListener(name,fn){(this.listeners[name]??=[]).push(fn);}
@@ -31,13 +33,13 @@ function fixture(){
     FormData:class{append(){}},history:{pushState(){}},DOMParser:class{parseFromString(){return {title:'Playlist',querySelector:s=>s==='.music-content'?new Element():null};}},
     window:{innerWidth:1280,innerHeight:900,addEventListener(){},scrollTo(){}},confirm:()=>true,
     fetch:async(url,options={})=>{requests.push({url,options});return {ok:true,redirected:false,url:new URL(url,location.href).href,
-      json:async()=>url==='/api/resume'?{track:null}:url.startsWith('/api/next/')?{track:{id:3,url:'/audio/3',cover:'/cover/3',title:'Three',artist:'Artist'}}:url.startsWith('/api/reaction/')?{value:0}:{position:41},text:async()=>'<main></main>'};}};
+      json:async()=>url==='/api/resume'?resume:url.startsWith('/api/next/')?{track:{id:3,url:'/audio/3',cover:'/cover/3',title:'Three',artist:'Artist'}}:url.startsWith('/api/reaction/')?{value:0}:{position:41},text:async()=>'<main></main>'};}};
   const source=fs.readFileSync('builtin/dodomusic/static/music.js','utf8').replace(/\}\)\(\);\s*$/,"globalThis.player={playAt,advance,saveProgress,setQueue:q=>{queue=q;pageTracks=q},queueIds:()=>queue.map(t=>t.id)};})();");
   vm.runInNewContext(source,context);
   const tracks=[1,2].map(id=>({id,url:'/audio/'+id,cover:'/cover/'+id,title:'Track '+id,artist:'Artist'}));
   context.player.setQueue(tracks);
   const settle=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
-  return {context,audio,el,requests,listeners,settle,main,replaced:()=>replaced,tick:seconds=>{clock+=seconds*1000;audio.fire('timeupdate');}};
+  return {resolveResume,context,audio,el,requests,listeners,settle,main,replaced:()=>replaced,tick:seconds=>{clock+=seconds*1000;audio.fire('timeupdate');}};
 }
 test('every selection and automatic transition starts at zero without requesting resume data',async()=>{
   const f=fixture();await f.context.player.playAt(0);f.audio.fire('loadedmetadata');assert.equal(f.audio.currentTime,0);
@@ -81,4 +83,21 @@ test('right click opens the same actions and Play next inserts after the current
   await f.el('song-menu').listeners.click[0]({target:{closest:()=>({dataset:{menuAction:'next'}})}});
   assert.deepEqual(Array.from(f.context.player.queueIds()),[1,2,2]);
   assert.equal(f.audio.src,'/audio/1');assert.equal(f.audio.paused,false);
+});
+
+test('only the initial bottom player restores the saved position and remains paused',async()=>{
+  const track={id:9,url:'/audio/9',cover:'/cover/9',title:'Saved track',artist:'Artist'};
+  const f=fixture({resume:{track,position:41}});await f.settle();f.audio.fire('loadedmetadata');
+  assert.equal(f.audio.src,'/audio/9');assert.equal(f.audio.currentTime,41);assert.equal(f.audio.paused,true);
+  f.el('toggle').click();await f.settle();assert.equal(f.audio.currentTime,41);assert.equal(f.audio.paused,false);
+  f.audio.currentTime=47;f.audio.pause();await f.settle();
+  const saved=f.requests.filter(r=>r.url==='/api/progress/9'&&r.options.method==='POST');
+  assert.equal(saved.at(-1).options.body.get('position'),'47');
+  f.context.player.setQueue([track]);await f.context.player.playAt(0);f.audio.fire('loadedmetadata');
+  assert.equal(f.audio.currentTime,0);
+});
+test('a delayed restoration cannot replace a track selected by the listener',async()=>{
+  const f=fixture({deferred:true});await f.context.player.playAt(1);f.audio.fire('loadedmetadata');
+  f.resolveResume({track:{id:9,url:'/audio/9',title:'Old'},position:41});await f.settle();
+  assert.equal(f.audio.src,'/audio/2');assert.equal(f.audio.currentTime,0);
 });

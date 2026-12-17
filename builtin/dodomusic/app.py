@@ -5,12 +5,13 @@ from pathlib import Path
 import sqlite3
 import time
 import math
+import os
 
 from werkzeug.utils import secure_filename
 
 from dodo.auth import can_admin
 from dodo.pagination import paginate
-from dodo.web import (WebApplication, abort, admin_only, current_user, redirect,
+from dodo.web import (WebApplication, abort, current_user, redirect,
     render_template, request, require_login, send_file, url_for, verify_form_token)
 
 from .imports import ImportQueue, youtube_id
@@ -19,6 +20,7 @@ from .media import (AUDIO_EXTENSIONS, MAX_BYTES, MediaError, copy_limited, disca
 from .models import music_store
 
 app = WebApplication(__name__)
+app.config['YOUTUBE_IMPORT_ALL'] = os.environ.get('DODOMUSIC_YOUTUBE_IMPORT_ALL', 'false').strip().lower() in {'true', '1', 'yes', 'on'}
 app.config['MAX_CONTENT_LENGTH'] = MAX_BYTES + 14 * 1024 * 1024
 store = music_store(Path(app.instance_path) / 'music.sqlite3')
 MEDIA = Path(app.instance_path) / 'media'
@@ -44,7 +46,10 @@ def headers(response):
 
 @app.context_processor
 def common():
-    return {'can_import': can_admin(request.shared_user, 'dodomusic'),
+    return {'can_import': can_import(request.shared_user),
+            'import_list_endpoint': 'admin_imports' if request.admin_mount else 'member_imports',
+            'import_enqueue_endpoint': 'admin_enqueue' if request.admin_mount else 'member_enqueue',
+            'import_retry_endpoint': 'admin_retry' if request.admin_mount else 'member_retry',
             'format_time': lambda seconds: f'{int(seconds) // 60}:{int(seconds) % 60:02d}'}
 
 
@@ -449,23 +454,43 @@ def channel_cover(channel_id):
     return private_file(row['cover'], 'image/jpeg')
 
 
+def can_import(user):
+    return bool(user and user.get('approved') and (
+        app.config['YOUTUBE_IMPORT_ALL'] or can_admin(user, 'dodomusic')))
+
+
+def import_allowed(view):
+    @require_login
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        if not can_import(request.shared_user):
+            abort(403)
+        return view(*args, **kwargs)
+    return wrapped
+
+
 def wake_imports():
     accounts = request.identity.accounts
-    imports.wake(lambda account_id: can_admin(accounts.account(account_id), 'dodomusic'))
+    imports.wake(lambda account_id: can_import(accounts.account(account_id)))
 
 
+@app.route('/youtube-imports', endpoint='member_imports')
 @app.get('/imports')
-@admin_only
+@import_allowed
 def admin_imports():
     wake_imports()
     with store.transaction() as db:
-        jobs = db.execute('SELECT * FROM import_jobs ORDER BY id DESC LIMIT 100').fetchall()
+        jobs = db.execute('SELECT * FROM import_jobs ' +
+            ('' if can_admin(request.shared_user, 'dodomusic') else 'WHERE owner_id=? ') +
+            'ORDER BY id DESC LIMIT 100',
+            () if can_admin(request.shared_user, 'dodomusic') else (current_user.id,)).fetchall()
     return render_template('imports.html', jobs=jobs, message=message,
         states={'queued': 'Queued', 'running': 'Downloading and processing', 'done': 'Done', 'failed': 'Failed'})
 
 
+@app.route('/youtube-imports', methods=('POST',), endpoint='member_enqueue')
 @app.post('/imports')
-@admin_only
+@import_allowed
 @form_errors
 def admin_enqueue():
     video_id, access = youtube_id(field('url', 2048, required=True)), visibility('public')
@@ -477,22 +502,23 @@ def admin_enqueue():
         if not db.execute("SELECT 1 FROM import_jobs WHERE video_id=? AND state IN ('queued','running')", (video_id,)).fetchone():
             db.execute('INSERT INTO import_jobs(owner_id,video_id,visibility) VALUES (?,?,?)', (current_user.id, video_id, access))
     wake_imports()
-    return redirect(url_for('admin_imports'), 303)
+    return redirect(url_for('admin_imports' if request.admin_mount else 'member_imports'), 303)
 
 
+@app.route('/youtube-imports/<int:job_id>/retry', methods=('POST',), endpoint='member_retry')
 @app.post('/imports/<int:job_id>/retry')
-@admin_only
+@import_allowed
 @form_errors
 def admin_retry(job_id):
     with store.transaction() as db:
         job = db.execute("SELECT * FROM import_jobs WHERE id=? AND state='failed'", (job_id,)).fetchone()
-        if not job:
+        if not job or (not can_admin(request.shared_user, 'dodomusic') and job['owner_id'] != current_user.id):
             abort(404)
         if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0] >= 20:
             abort(429)
         db.execute("UPDATE import_jobs SET state='queued',code='',owner_id=? WHERE id=?", (current_user.id, job_id))
     wake_imports()
-    return redirect(url_for('admin_imports'), 303)
+    return redirect(url_for('admin_imports' if request.admin_mount else 'member_imports'), 303)
 
 
 @app.post('/track/<int:track_id>/reaction')
@@ -533,7 +559,7 @@ def progress(track_id):
     with store.transaction() as db:
         track=get_track(db,track_id)
         db.execute('INSERT INTO listening VALUES (?,?,?,?) ON CONFLICT(account_id,track_id) DO UPDATE SET position=excluded.position,updated=excluded.updated',
-            (current_user.id,track_id,0,time.time()))
+            (current_user.id,track_id,min(position,track['duration']),time.time()))
     return {'ok':True}
 
 
@@ -545,7 +571,7 @@ def resume():
         if not rows:return {'track':None}
         track=packed(rows[0])
         position=db.execute('SELECT position FROM listening WHERE account_id=? AND track_id=?',(current_user.id,rows[0]['id'])).fetchone()[0]
-    return {'track':track,'position':0}
+    return {'track':track,'position':position}
 
 
 @app.get('/api/next/<int:track_id>')
@@ -593,7 +619,7 @@ def track_position(track_id):
     with store.transaction() as db:
         get_track(db,track_id)
         row=db.execute('SELECT position FROM listening WHERE account_id=? AND track_id=?',(current_user.id,track_id)).fetchone()
-    return {'position':0}
+    return {'position':row[0] if row else 0}
 
 
 @app.get('/api/reaction/<int:track_id>')

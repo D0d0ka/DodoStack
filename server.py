@@ -206,7 +206,7 @@ environment.validate = lambda env: host_routes(env.get('DODO_WORKSPACE_HOSTS', '
     localhost_enabled=env.get('DODO_LOCALHOST_ENABLED', 'true').strip().lower() in {'true', '1', 'yes', 'on'})
 CONTROL_PATHS = {
     "/admin", "/admin/role", "/admin/password", "/admin/approve", "/admin/pending",
-    "/admin/terms", "/admin/delete", "/account/password", "/account/email", "/account/profile",
+    "/admin/terms", "/admin/info", "/admin/delete", "/account/password", "/account/email", "/account/profile",
     "/admin/updates", "/admin/updates/check", "/admin/updates/install",
     "/admin/servicestore", "/admin/servicestore/install",
     "/admin/servicestore/toggle", "/admin/servicestore/maintenance",
@@ -400,6 +400,18 @@ def control_panel(request, identity):
         return Response.text("Owner access required.", 403)
     if admin and path != "/admin/role" and not can_admin(user, "accounts"):
         return Response.text("Account administration permission required.", 403)
+    if path == "/admin/info":
+        if request.method not in {"GET", "HEAD"}:
+            return Response(b"", 405, {"Allow": "GET, HEAD"})
+        account_id = request.query.get("account_id", [""])[0]
+        if not re.fullmatch(r"[0-9]{1,19}", account_id) or not 0 < int(account_id) < 2**63:
+            return Response.text("Account not found.", 404)
+        account = accounts.admin_account_info(user["id"], int(account_id))
+        if not account:
+            return Response.text("Account not found.", 404)
+        response = Response.html(pages.admin_account_info(account, identity.form_token(request), username=user["username"]))
+        response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "strict-origin"})
+        return response
     if path == "/admin/terms":
         return identity.terms_page(request, user, admin=True)
     token = identity.form_token(request)
