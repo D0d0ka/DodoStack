@@ -449,8 +449,16 @@ def dodo_media_embed(url):
             src = url_for('linked_media', service=service, kind=kind, content_id=int(content_id))
             info = url_for('linked_media_info', service=service, kind=kind, content_id=int(content_id))
             tag = 'audio' if service == 'dodomusic' else 'video'
-            return Markup(f'<div class="dodo-media" data-media-info="{html_escape(info)}"><div class="dodo-media-heading"><img class="dodo-media-cover" alt="" hidden loading="lazy"><strong class="dodo-media-title"></strong></div><{tag} class="post-video" controls preload="none" src="{html_escape(src)}"></{tag}>'
-                          f'<a href="{html_escape(url)}" target="_blank" rel="noopener noreferrer">Open in {"Dodo Music" if tag == "audio" else "Dodo TV"}</a></div>')
+            label = 'Dodo Music' if tag == 'audio' else 'Dodo TV'
+            return Markup(
+                f'<div class="dodo-media dodo-media--{tag}" data-media-info="{html_escape(info)}">'
+                f'<div class="dodo-media-heading"><img class="dodo-media-cover" alt="" hidden loading="lazy">'
+                f'<div class="dodo-media-info"><span class="dodo-media-service">{label}</span>'
+                f'<strong class="dodo-media-title">Shared {"track" if tag == "audio" else "video"}</strong></div>'
+                f'<a class="dodo-media-link" href="{html_escape(url)}" target="_blank" '
+                f'rel="noopener noreferrer" aria-label="Open in {label}">Open <span aria-hidden="true">↗</span></a></div>'
+                f'<{tag} class="post-video" controls preload="none" src="{html_escape(src)}"></{tag}></div>'
+            )
     except ValueError:
         pass
     return None

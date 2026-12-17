@@ -110,9 +110,20 @@
         .file-card-dl:hover{background:rgba(30,102,176,0.3)}
         .yt-embed{margin:10px 0;border-radius:8px;overflow:hidden;aspect-ratio:16/9}
         .yt-embed iframe{width:100%;height:100%;border:0}
-        .dodo-media-heading{display:flex;align-items:center;gap:12px;margin:12px 0}
-        .dodo-media-cover{width:88px;height:110px;object-fit:contain;border-radius:8px}
-        .dodo-media-title{overflow-wrap:anywhere}
+        .dodo-media{margin:14px 0;overflow:hidden;border:1px solid rgba(146,183,219,.18);border-radius:14px;background:#091b2b;box-shadow:0 6px 20px rgba(0,0,0,.12)}
+        .dodo-media-heading{display:flex;align-items:center;gap:12px;padding:14px 16px}
+        .dodo-media-info{flex:1;min-width:0;display:flex;flex-direction:column;gap:4px}
+        .dodo-media-service{font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:#8fb4d5}
+        .dodo-media-title{display:block;font-size:15px;line-height:1.4;font-weight:600;overflow-wrap:anywhere;color:var(--text)}
+        .dodo-media-cover{width:56px;height:56px;object-fit:cover;border-radius:8px;flex-shrink:0}
+        .dodo-media-cover[hidden]{display:none}
+        .dodo-media-link{display:inline-flex;align-items:center;gap:6px;flex-shrink:0;padding:7px 10px;border:1px solid rgba(146,183,219,.2);border-radius:8px;color:#b9daf7;text-decoration:none;font-size:12px;font-weight:600;transition:background .15s}
+        .dodo-media-link:hover{background:rgba(146,183,219,.12);color:#fff}
+        .dodo-media-link:focus-visible{outline:2px solid #8fc9ff;outline-offset:3px}
+        .dodo-media.dodo-media--video video{display:block;width:100%;height:auto;aspect-ratio:16/9;max-height:480px;object-fit:contain;margin:0;border-radius:0;background:#030a11}
+        .dodo-media.dodo-media--audio audio{display:block;width:calc(100% - 28px);height:44px;margin:0 14px 14px;border-radius:24px;background:transparent;color-scheme:dark}
+        .post-content{margin:0 0 8px;line-height:1.55;overflow-wrap:anywhere}
+        @media(max-width:480px){.dodo-media-heading{padding:12px;gap:10px}.dodo-media-title{font-size:14px}.dodo-media-link{padding:6px 8px}.dodo-media-cover{width:46px;height:46px}}
         .post-video{width:100%;border-radius:8px;display:block;margin:10px 0;max-height:480px;background:#000}
         .video-link-fallback{margin:8px 0;padding:8px 12px;background:rgba(0,0,0,0.15);border:1px solid rgba(255,255,255,0.06);border-radius:8px;font-size:13px}
         .video-link-fallback a{color:var(--accent)}
@@ -360,7 +371,7 @@
                 {% endif %}
 
                 {% if item.post.content %}
-                <p>{{ item.post.content | post_content }}</p>
+                <div class="post-content">{{ item.post.content | post_content }}</div>
                 {% endif %}
 
                 {% set post_files = item.files %}
@@ -1223,10 +1234,16 @@
                     if (!data) return;
                     target.querySelector('.dodo-media-title').textContent = data.title;
                     if (data.has_cover) {
-                        const image = target.querySelector('.dodo-media-cover');
-                        image.addEventListener('error', () => { image.hidden = true; });
-                        image.src = info.replace('/linked-media-info/', '/linked-media-cover/');
-                        image.hidden = false;
+                        const coverUrl = info.replace('/linked-media-info/', '/linked-media-cover/');
+                        const video = target.querySelector('video');
+                        if (video) {
+                            video.poster = coverUrl;
+                        } else {
+                            const image = target.querySelector('.dodo-media-cover');
+                            image.addEventListener('error', () => { image.hidden = true; });
+                            image.src = coverUrl;
+                            image.hidden = false;
+                        }
                     }
                 });
             });
