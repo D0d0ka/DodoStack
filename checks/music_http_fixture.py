@@ -200,6 +200,16 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertIn(b'Alice tunes', self.call(headers['Location'])[1])
         self.assertNotIn(b'Private sound', self.call(headers['Location'], user=2)[1])
 
+    def test_catalog_search_respects_track_ownership(self):
+        private = self.upload('Catalog fixture private', visibility='private')
+        public = self.upload('Catalog fixture public', visibility='public')
+        provider = server.service_apps['dodomusic'].catalog_search
+        owner = provider('Catalog fixture', self.users[1]['id'])
+        other = provider('Catalog fixture', self.users[2]['id'])
+        self.assertEqual({row['path'] for row in owner}, {f'/track/{private}', f'/track/{public}'})
+        self.assertEqual([row['path'] for row in other], [f'/track/{public}'])
+        self.assertEqual(provider('%', self.users[2]['id']), [])
+
     def test_03_playlist_privacy_and_track_visibility_intersection(self):
         private_track = self.upload('Only Alice can hear this')
         public_track = self.upload('Everyone can hear this', visibility='public', cover=False)

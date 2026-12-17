@@ -685,3 +685,40 @@ def my_playlists_api():
     with store.transaction() as db:
         rows=db.execute('SELECT id,title FROM playlists WHERE owner_id=? ORDER BY title,id LIMIT 200',(current_user.id,)).fetchall()
     return {'playlists':[dict(row) for row in rows]}
+
+
+def catalog_search(query, account_id, limit=12):
+    """Search visible tracks without borrowing the calling service's profile."""
+    with store.transaction() as db:
+        rows = db.execute(TRACK_SELECT +
+            "WHERE (t.visibility='public' OR t.owner_id=?) "
+            "AND (instr(lower(t.title),lower(?))>0 OR instr(lower(c.name),lower(?))>0 "
+            "OR EXISTS (SELECT 1 FROM track_artists ta JOIN channels ac ON ac.id=ta.channel_id "
+            "WHERE ta.track_id=t.id AND instr(lower(ac.name),lower(?))>0)) "
+            "ORDER BY t.title,t.id LIMIT ?", (account_id, query, query, query, limit)).fetchall()
+        return [dict(title=row['title'], snippet=row['artist'],
+                     path=f"/track/{row['id']}", kind='music', id=row['id'], has_cover=bool(row['cover'])) for row in rows]
+
+
+app.catalog_search = catalog_search
+
+
+def linked_media(kind, content_id, account_id, action='stream'):
+    if kind != 'track':
+        abort(404)
+    with store.transaction() as db:
+        row = db.execute("SELECT audio,title,cover FROM tracks WHERE id=? AND (visibility='public' OR owner_id=?)",
+                         (content_id, account_id)).fetchone()
+    if not row:
+        abort(404)
+    if action == 'metadata':
+        return dict(title=row['title'], has_cover=bool(row['cover']))
+    if action == 'cover' and not row['cover']:
+        abort(404)
+    try:
+        return private_file(row['cover'], 'image/jpeg') if action == 'cover' else private_file(row['audio'], 'audio/mp4')
+    except MediaError:
+        abort(404)
+
+
+app.linked_media = linked_media

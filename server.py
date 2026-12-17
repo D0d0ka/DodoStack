@@ -128,6 +128,20 @@ for service_name, definition in SERVICES.items():
               (perf_counter() - started) * 1000)
 
 
+# Publish search capabilities only after every active application has loaded.
+for loaded_app in service_apps.values():
+    if not isinstance(loaded_app, WebApplication):
+        continue
+    loaded_app.state['linked_media'] = {
+        key: candidate.linked_media for key, candidate in service_apps.items()
+        if callable(getattr(candidate, 'linked_media', None))
+    }
+    loaded_app.state['catalog_search'] = {
+        key: candidate.catalog_search for key, candidate in service_apps.items()
+        if callable(getattr(candidate, 'catalog_search', None))
+    }
+
+
 admin_tabs = {
     key: (app.admin.label, f"/admin/{key}{app.admin.entry}")
     for key, app in service_apps.items() if isinstance(app, WebApplication) and app.admin

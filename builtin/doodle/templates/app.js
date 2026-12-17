@@ -573,6 +573,7 @@ async function doSearch(q, preferredTab = 'all', optionsOverride = null, page = 
   _isSearching = true;
   $('resultsSummary').textContent = 'Searching…';
   $('resultsList').innerHTML = '';
+  if ($('catalogResults')) { $('catalogResults').innerHTML = ''; $('catalogResults').classList.add('hidden'); }
   const pagination = $('searchPagination');
   if (pagination) hide(pagination);
 
@@ -630,8 +631,21 @@ function syncSearchInUrl(tab, q, options = {}, page = 1) {
   history.replaceState(null, '', `${searchPage}?${params.toString()}`);
 }
 
-function renderResults({ results, count, total, page, page_size, total_pages, query, sort, filters, recommended }) {
+function renderResults({ results, count, total, page, page_size, total_pages, query, sort, filters, recommended, catalog_results }) {
   renderRecommendedBlock(query, recommended);
+  const catalogs = $('catalogResults');
+  if (catalogs) {
+    catalogs.classList.toggle('hidden', !catalog_results?.length);
+    catalogs.innerHTML = (catalog_results || []).map(item =>
+      `<article class="result-item catalog-result">` +
+      (item.cover_url ? `<img class="catalog-cover" src="${escapeWebLink(item.cover_url)}" alt="" loading="lazy">` : '') +
+      `<div class="catalog-copy"><div class="result-url">${escapeHtml(item.service_name)} · ${escapeHtml(item.kind)}</div>` +
+      `<a class="result-title" href="${escapeWebLink(item.url)}">${escapeHtml(item.title)}</a>` +
+      `<div class="result-snippet">${escapeHtml(item.snippet || '')}</div></div></article>`).join('');
+    catalogs.querySelectorAll('.catalog-cover').forEach(image => {
+      image.addEventListener('error', () => { image.hidden = true; });
+    });
+  }
 
   const currentPage = Math.max(1, Number(page || 1));
   const pageSize = Math.max(1, Number(page_size || results?.length || 1));
@@ -646,9 +660,9 @@ function renderResults({ results, count, total, page, page_size, total_pages, qu
   };
 
   if (!totalResults) {
-    $('resultsSummary').textContent = `No results for "${query}"`;
+    $('resultsSummary').textContent = `No web results for "${query}"`;
     $('resultsList').innerHTML =
-      '<p class="no-results">Nothing found — try crawling some pages first.</p>';
+      '<p class="no-results">No indexed web pages found — try crawling some pages first.</p>';
     renderSearchPagination();
     return;
   }

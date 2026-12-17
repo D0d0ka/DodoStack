@@ -1,6 +1,6 @@
 from dodo.web import (
     WebApplication, request, jsonify, send_from_directory, Response, shared_admin,
-    render_template, shared_signin, shared_signout, verify_form_token,
+    render_template, shared_signin, shared_signout, verify_form_token, url_for, require_login,
 )
 import requests
 import re
@@ -564,6 +564,32 @@ def search_suggestions():
     suggestions = database.get_search_suggestions(q, limit=limit)
     return jsonify({'query': q, 'suggestions': suggestions, 'count': len(suggestions), 'limit': limit})
 
+def search_catalogs(query):
+    results = []
+    identity = request.identity
+    for service, provider in app.state.get('catalog_search', {}).items():
+        if service not in identity.services:
+            continue
+        for item in provider(query, request.shared_user['id']):
+            cover_kind = 'track' if service == 'dodomusic' else item['kind']
+            cover_url = url_for('catalog_cover', service=service, kind=cover_kind, content_id=item['id']) if item.get('has_cover') else None
+            results.append({**item, 'service': service, 'service_name': service_name(service), 'cover_url': cover_url,
+                            'url': identity.service_url(service, item['path'])})
+    return results
+
+
+@app.get('/catalog-cover/<service>/<kind>/<int:content_id>')
+@require_login
+def catalog_cover(service, kind, content_id):
+    provider = app.state.get('linked_media', {}).get(service)
+    if provider is None or service not in request.identity.services:
+        abort(404)
+    response = provider(kind, content_id, request.shared_user['id'], action='cover')
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
 @app.get('/api/search')
 def search():
     q = _search_argument()
@@ -618,6 +644,7 @@ def search():
         'has_more': page_data['has_more'],
         'sort': sort,
         'filters': filters,
+        'catalog_results': search_catalogs(q),
         'recommended': recommended,
         'recommended_count': len(recommended),
     })

@@ -259,6 +259,49 @@ def create_app(config_object=Config) -> WebApplication:
             seed_genres()
             app.state['episode_uploads'].recover()
 
+    def catalog_search(query, account_id, limit=12):
+        from .models import Movie, TVShow
+        from sqlalchemy import func, select
+        results = []
+        with app.app_context():
+            for model, path, kind in ((Movie, 'movie', 'movie'), (TVShow, 'show', 'show')):
+                rows = db.session.execute(select(model.id, model.title, model.description, model.poster_path)
+                    .where(model.published.is_(True), func.instr(func.lower(model.title), query.lower()) > 0)
+                    .order_by(model.title, model.id).limit(limit)).all()
+                results.extend(dict(title=row.title, snippet=(row.description or '')[:300],
+                                    path=f"/{path}/{row.id}", kind=kind, id=row.id, has_cover=bool(row.poster_path)) for row in rows)
+        return results
+
+    def linked_media(kind, content_id, account_id, action='stream'):
+        from .models import Movie, Episode, TVShow
+        from .utils.streaming import send_video
+        from dodo.web import abort
+        with app.app_context():
+            model = {'movie': Movie, 'episode': Episode, 'show': TVShow}.get(kind)
+            if model is None:
+                abort(404)
+            row = db.session.get(model, content_id)
+            if row is None or not row.published:
+                abort(404)
+            if kind == 'episode' and not row.show.published:
+                abort(404)
+            cover = row.poster_path if kind != 'episode' else (row.thumbnail_path or row.show.poster_path)
+            title = row.title if kind != 'episode' else f'{row.show.title} — {row.title}'
+            if action == 'metadata':
+                return dict(title=title, has_cover=bool(cover))
+            if action == 'cover':
+                from .utils.media import resolve_path, IMAGE_EXTENSIONS
+                from dodo.web import send_file
+                path = resolve_path(cover)
+                if path is None or path.suffix.lower() not in IMAGE_EXTENSIONS or not path.is_file():
+                    abort(404)
+                return send_file(path, conditional=True, max_age=0)
+            if kind == 'show' or not row.video_path:
+                abort(404)
+            return send_video(row.video_path)
+
+    app.linked_media = linked_media
+    app.catalog_search = catalog_search
     return app
 
 

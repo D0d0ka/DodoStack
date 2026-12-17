@@ -2197,3 +2197,8 @@ body {
   .header-search-box input[type="text"], .search-box input[type="text"] { min-width: 0; font-size: 16px; }
   .header-search-box input[type="text"] { width: 0; padding-inline: 10px; }
 }
+
+.catalog-result{display:flex;align-items:flex-start;gap:14px}
+.catalog-cover{width:88px;height:120px;object-fit:contain;flex-shrink:0;border-radius:6px}
+.catalog-cover[hidden]{display:none}
+.catalog-copy{min-width:0;overflow-wrap:anywhere}

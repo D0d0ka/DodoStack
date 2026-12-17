@@ -246,6 +246,183 @@ class ServiceChecks(unittest.TestCase):
         self.assertIn('Sort a', body)
         self.assertNotIn('Sort Z', body)
 
+    def test_doodle_tv_catalog_search(self):
+        def cleanup_catalog():
+            with server.service_apps['dodotv'].app_context():
+                for model in (Movie, TVShow):
+                    model.query.filter(model.title.like('Catalog fixture%')).delete()
+                tvdb.session.commit()
+        self.addCleanup(cleanup_catalog)
+        with server.service_apps['dodotv'].app_context():
+            tvdb.session.add_all([
+                Movie(title='Catalog fixture movie', published=True),
+                TVShow(title='Catalog fixture series', published=True),
+                Movie(title='Catalog fixture secret', published=False),
+            ])
+            tvdb.session.commit()
+        status, body, _ = self.call('doodle', '/api/search?q=Catalog+fixture')
+        self.assertEqual(status, 200)
+        results = json.loads(body)['catalog_results']
+        tv = [row for row in results if row['service'] == 'dodotv']
+        self.assertEqual({row['title'] for row in tv}, {'Catalog fixture movie', 'Catalog fixture series'})
+        self.assertTrue(all('dodotv.localhost' in row['url'] for row in tv))
+        self.assertNotEqual(self.call('doodle', '/api/search?q=Catalog', user=None)[0], 200)
+        providers = server.service_apps['doodle'].state['catalog_search']
+        with patch.dict(providers, {}, clear=True):
+            status, body, _ = self.call('doodle', '/api/search?q=Catalog+fixture')
+            self.assertEqual(json.loads(body)['catalog_results'], [])
+
+    def test_doodle_music_catalog_search(self):
+        from services.dodomusic.app import store
+        with store.transaction() as db:
+            channel = db.execute("INSERT INTO channels(owner_id,name) VALUES (?,?)",
+                                 (self.users[0]['id'], 'Catalog artist')).lastrowid
+            for visibility in ('public', 'private'):
+                db.execute("INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,duration) VALUES (?,?,?,?,?,?)",
+                           (self.users[0]['id'], channel, 'Catalog music ' + visibility, visibility, 'fixture.mp3', 10))
+        status, body, _ = self.call('doodle', '/api/search?q=Catalog+music')
+        self.assertEqual(status, 200)
+        self.assertEqual({row['title'] for row in json.loads(body)['catalog_results']},
+                         {'Catalog music public', 'Catalog music private'})
+        status, body, _ = self.call('doodle', '/api/search?q=Catalog+music', user=1)
+        self.assertEqual(status, 200)
+        results = json.loads(body)['catalog_results']
+        self.assertEqual([row['title'] for row in results], ['Catalog music public'])
+        self.assertIn('dodomusic.localhost', results[0]['url'])
+        providers = server.service_apps['doodle'].state['catalog_search']
+        with patch.dict(providers, {'dodomusic': providers['dodomusic']}, clear=True):
+            status, body, _ = self.call('doodle', '/api/search?q=Catalog+music', user=1)
+            self.assertEqual(len(json.loads(body)['catalog_results']), 1)
+
+    def test_book_linked_media_privacy_and_rendering(self):
+        from services.dodomusic.app import store, MEDIA
+        (MEDIA / 'audio').mkdir(parents=True, exist_ok=True)
+        (MEDIA / ('audio/' + 'a' * 32 + '.m4a')).write_bytes(b'fixture audio bytes')
+        with store.transaction() as db:
+            channel = db.execute("INSERT INTO channels(owner_id,name) VALUES (?,?)",
+                                 (self.users[0]['id'], 'Book media artist')).lastrowid
+            track = db.execute("INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,duration) VALUES (?,?,?,?,?,?)",
+                (self.users[0]['id'], channel, 'Book media song', 'private', 'audio/' + 'a' * 32 + '.m4a', 10)).lastrowid
+        def cleanup_music():
+            with store.transaction() as db:
+                db.execute('DELETE FROM tracks WHERE id=?', (track,))
+                db.execute('DELETE FROM channels WHERE id=?', (channel,))
+        self.addCleanup(cleanup_music)
+        path = f'/linked-media/dodomusic/track/{track}'
+        self.assertEqual(self.call('dodobook', path)[0], 200)
+        self.assertEqual(self.call('dodobook', path, user=1)[0], 404)
+        info = f'/linked-media-info/dodomusic/track/{track}'
+        cover = f'/linked-media-cover/dodomusic/track/{track}'
+        self.assertEqual(json.loads(self.call('dodobook', info)[1]), {'title': 'Book media song', 'has_cover': False})
+        self.assertEqual(self.call('dodobook', info, user=1)[0], 404)
+        self.assertEqual(self.call('dodobook', cover, user=1)[0], 404)
+        (MEDIA / 'covers').mkdir(exist_ok=True)
+        (MEDIA / ('covers/' + 'a' * 32 + '.jpg')).write_bytes(b'fixture cover')
+        with store.transaction() as db:
+            db.execute('UPDATE tracks SET cover=? WHERE id=?', ('covers/' + 'a' * 32 + '.jpg', track))
+        self.assertTrue(json.loads(self.call('dodobook', info)[1])['has_cover'])
+        self.assertEqual(self.call('dodobook', cover)[:2], (200, 'fixture cover'))
+        status, payload, _ = self.call('doodle', '/api/search?q=Book+media+song')
+        self.assertEqual(status, 200)
+        result = json.loads(payload)['catalog_results'][0]
+        self.assertEqual(result['cover_url'], f'/catalog-cover/dodomusic/track/{track}')
+        self.assertEqual(self.call('doodle', result['cover_url'])[:2], (200, 'fixture cover'))
+        self.assertEqual(self.call('doodle', result['cover_url'], user=1)[0], 404)
+        self.assertNotEqual(self.call('doodle', result['cover_url'], user=None)[0], 200)
+
+
+        self.assertNotEqual(self.call('dodobook', path, user=None)[0], 200)
+        with store.transaction() as db:
+            db.execute("UPDATE tracks SET visibility='public' WHERE id=?", (track,))
+        self.assertEqual(self.call('dodobook', path, user=1)[0], 200)
+        with book.app.app_context():
+            post = book.Post(user_id=self.profiles[0], title='Linked media fixture',
+                content=self.identity.service_url('dodomusic', f'/track/{track}'), visibility='public')
+            book.db.session.add(post)
+            book.db.session.flush()
+            book.db.session.add(book.PostVideoLink(post_id=post.id,
+                url=self.identity.service_url('dodotv', '/watch/movie/1'), order=0))
+            book.db.session.commit()
+        status, body, _ = self.call('dodobook')
+        self.assertEqual(status, 200)
+        self.assertIn(f'src="{path}"', body)
+        self.assertIn('src="/linked-media/dodotv/movie/1"', body)
+        self.assertIn('<audio', body)
+        with patch.dict(book.app.state['linked_media'], {}, clear=True):
+            self.assertEqual(self.call('dodobook', path)[0], 404)
+            self.assertNotIn('src="/linked-media/', self.call('dodobook')[1])
+        self.assertEqual(self.call('dodobook', '/linked-media/dodotv/movie/151')[0], 404)
+        from services.DodoTV.app.utils.media import upload_root
+        with server.service_apps['dodotv'].app_context():
+            (upload_root() / 'book-fixture.mp4').write_bytes(b'fixture video bytes')
+            movie = tvdb.session.get(Movie, 1)
+            movie.video_path = 'book-fixture.mp4'
+            tvdb.session.commit()
+        status, body, headers = self.call('dodobook', '/linked-media/dodotv/movie/1')
+        self.assertEqual((status, body), (200, 'fixture video bytes'))
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        with server.service_apps['dodotv'].app_context():
+            movie = tvdb.session.get(Movie, 1)
+            movie.video_path = None
+            tvdb.session.commit()
+        before = self.call('dodobook')[1].count('<audio')
+        with book.app.app_context():
+            post = book.Post(user_id=self.profiles[0], title='Untrusted media fixture',
+                content='http://dodomusic.localhost.attacker.invalid:8000/track/1', visibility='public')
+            book.db.session.add(post)
+            book.db.session.commit()
+        self.assertEqual(self.call('dodobook')[1].count('<audio'), before)
+
+
+    def test_book_tv_preview_metadata_and_cover(self):
+        from services.DodoTV.app.models import Season, Episode
+        from services.DodoTV.app.utils.media import upload_root
+        with server.service_apps['dodotv'].app_context():
+            root = upload_root()
+            (root / 'preview-show.jpg').write_bytes(b'show cover')
+            (root / 'preview-episode.jpg').write_bytes(b'episode cover')
+            show = TVShow(title='Preview show', published=True, poster_path='preview-show.jpg')
+            tvdb.session.add(show)
+            tvdb.session.flush()
+            season = Season(show_id=show.id, number=1)
+            tvdb.session.add(season)
+            tvdb.session.flush()
+            episode = Episode(show_id=show.id, season_id=season.id, title='Preview episode', published=True)
+            tvdb.session.add(episode)
+            tvdb.session.commit()
+            episode_id, show_id = episode.id, show.id
+        def cleanup_preview():
+            with server.service_apps['dodotv'].app_context():
+                tvdb.session.delete(tvdb.session.get(TVShow, show_id))
+                tvdb.session.commit()
+        self.addCleanup(cleanup_preview)
+        info = f'/linked-media-info/dodotv/episode/{episode_id}'
+        cover = f'/linked-media-cover/dodotv/episode/{episode_id}'
+        self.assertEqual(json.loads(self.call('dodobook', info)[1]),
+                         {'title': 'Preview show — Preview episode', 'has_cover': True})
+        self.assertEqual(self.call('dodobook', cover)[:2], (200, 'show cover'))
+        status, payload, _ = self.call('doodle', '/api/search?q=Preview+show')
+        self.assertEqual(status, 200)
+        result = json.loads(payload)['catalog_results'][0]
+        self.assertEqual(result['cover_url'], f'/catalog-cover/dodotv/show/{show_id}')
+        status, payload, headers = self.call('doodle', result['cover_url'])
+        self.assertEqual((status, payload), (200, 'show cover'))
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+
+        self.assertEqual(json.loads(self.call('dodobook', '/linked-media-info/dodotv/movie/1')[1])['title'], 'Film 000')
+        with server.service_apps['dodotv'].app_context():
+            episode = tvdb.session.get(Episode, episode_id)
+            episode.thumbnail_path = 'preview-episode.jpg'
+            tvdb.session.commit()
+        self.assertEqual(self.call('dodobook', cover)[:2], (200, 'episode cover'))
+        with server.service_apps['dodotv'].app_context():
+            tvdb.session.get(TVShow, show_id).published = False
+            tvdb.session.commit()
+        self.assertEqual(self.call('dodobook', info)[0], 404)
+        self.assertEqual(self.call('doodle', result['cover_url'])[0], 404)
+        self.assertEqual(self.call('dodobook', cover)[0], 404)
+        self.assertNotEqual(self.call('dodobook', info, user=None)[0], 200)
+
     def test_mail_listing_omits_bodies_but_details_remain_private(self):
         with closing(server.accounts.connect()) as db, db:
             cursor = db.execute('INSERT INTO user_mail(sender_id,recipient_id,subject,body) VALUES (?,?,?,?)',

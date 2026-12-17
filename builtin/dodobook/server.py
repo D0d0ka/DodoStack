@@ -430,6 +430,65 @@ _URL_RE = re.compile(r'https?://[^\s<>"\')\]]+')
 _VIMEO_RE = re.compile(r'https?://(?:www\.)?vimeo\.com/(?:video/)?(\d+)(?:[/?#]|$)')
 
 
+def dodo_media_embed(url):
+    """Recognize exact configured service origins; never fetch a supplied URL."""
+    try:
+        parsed = urlsplit(url)
+        if parsed.username or parsed.password or parsed.query or parsed.fragment:
+            return None
+        for service, kinds in (('dodotv', 'movie|episode'), ('dodomusic', 'track')):
+            if service not in app.state.get('linked_media', {}) or service not in request.identity.services:
+                continue
+            origin = urlsplit(request.identity.service_url(service))
+            if (parsed.scheme, parsed.hostname, parsed.port) != (origin.scheme, origin.hostname, origin.port):
+                continue
+            match = re.fullmatch(r'/(?:watch/)?(' + kinds + r')/([1-9][0-9]{0,17})/?', parsed.path)
+            if not match:
+                continue
+            kind, content_id = match.groups()
+            src = url_for('linked_media', service=service, kind=kind, content_id=int(content_id))
+            info = url_for('linked_media_info', service=service, kind=kind, content_id=int(content_id))
+            tag = 'audio' if service == 'dodomusic' else 'video'
+            return Markup(f'<div class="dodo-media" data-media-info="{html_escape(info)}"><div class="dodo-media-heading"><img class="dodo-media-cover" alt="" hidden loading="lazy"><strong class="dodo-media-title"></strong></div><{tag} class="post-video" controls preload="none" src="{html_escape(src)}"></{tag}>'
+                          f'<a href="{html_escape(url)}" target="_blank" rel="noopener noreferrer">Open in {"Dodo Music" if tag == "audio" else "Dodo TV"}</a></div>')
+    except ValueError:
+        pass
+    return None
+
+
+@app.get('/linked-media/<service>/<kind>/<int:content_id>')
+@require_login
+def linked_media(service, kind, content_id):
+    provider = app.state.get('linked_media', {}).get(service)
+    if provider is None or service not in request.identity.services:
+        abort(404)
+    response = provider(kind, content_id, request.shared_user['id'])
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
+@app.get('/linked-media-info/<service>/<kind>/<int:content_id>')
+@require_login
+def linked_media_info(service, kind, content_id):
+    provider = app.state.get('linked_media', {}).get(service)
+    if provider is None or service not in request.identity.services:
+        abort(404)
+    return jsonify(provider(kind, content_id, request.shared_user['id'], action='metadata'))
+
+
+@app.get('/linked-media-cover/<service>/<kind>/<int:content_id>')
+@require_login
+def linked_media_cover(service, kind, content_id):
+    provider = app.state.get('linked_media', {}).get(service)
+    if provider is None or service not in request.identity.services:
+        abort(404)
+    response = provider(kind, content_id, request.shared_user['id'], action='cover')
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    return response
+
+
 @app.template_filter('post_content')
 def post_content_filter(text):
     """Render post text: escape HTML, embed YouTube/Vimeo iframes, and link plain URLs."""
@@ -475,7 +534,7 @@ def post_content_filter(text):
             ))
         else:
             clean_url = url.rstrip('.,;:!?)]}')
-            parts.append(Markup(
+            parts.append(dodo_media_embed(clean_url) or Markup(
                 f'<a href="{html_escape(clean_url)}" target="_blank" '
                 f'rel="noopener noreferrer">{html_escape(clean_url)}</a>'
             ))
@@ -495,6 +554,9 @@ def video_embed_filter(url):
         return ''
     if parsed.scheme not in ('http', 'https') or not parsed.netloc:
         return ''
+    local_media = dodo_media_embed(url)
+    if local_media:
+        return local_media
     yt = _YT_RE.search(url)
     if yt:
         vid = yt.group(1)

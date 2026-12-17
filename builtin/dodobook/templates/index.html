@@ -110,6 +110,9 @@
         .file-card-dl:hover{background:rgba(30,102,176,0.3)}
         .yt-embed{margin:10px 0;border-radius:8px;overflow:hidden;aspect-ratio:16/9}
         .yt-embed iframe{width:100%;height:100%;border:0}
+        .dodo-media-heading{display:flex;align-items:center;gap:12px;margin:12px 0}
+        .dodo-media-cover{width:88px;height:110px;object-fit:contain;border-radius:8px}
+        .dodo-media-title{overflow-wrap:anywhere}
         .post-video{width:100%;border-radius:8px;display:block;margin:10px 0;max-height:480px;background:#000}
         .video-link-fallback{margin:8px 0;padding:8px 12px;background:rgba(0,0,0,0.15);border:1px solid rgba(255,255,255,0.06);border-radius:8px;font-size:13px}
         .video-link-fallback a{color:var(--accent)}
@@ -1204,6 +1207,31 @@
             });
             document.addEventListener('mouseup', () => { isDragging = false; });
         });
+
+        // Resolve previews lazily, once per distinct link on this page.
+        const mediaPreviews = new Map();
+        const mediaObserver = new IntersectionObserver(entries => {
+            entries.forEach(({target, isIntersecting}) => {
+                if (!isIntersecting) return;
+                mediaObserver.unobserve(target);
+                const info = target.dataset.mediaInfo;
+                if (!mediaPreviews.has(info)) {
+                    mediaPreviews.set(info, fetch(info, {credentials: 'same-origin'})
+                        .then(response => response.ok ? response.json() : null).catch(() => null));
+                }
+                mediaPreviews.get(info).then(data => {
+                    if (!data) return;
+                    target.querySelector('.dodo-media-title').textContent = data.title;
+                    if (data.has_cover) {
+                        const image = target.querySelector('.dodo-media-cover');
+                        image.addEventListener('error', () => { image.hidden = true; });
+                        image.src = info.replace('/linked-media-info/', '/linked-media-cover/');
+                        image.hidden = false;
+                    }
+                });
+            });
+        });
+        document.querySelectorAll('[data-media-info]').forEach(card => mediaObserver.observe(card));
 
         // ── Helpers ───────────────────────────────────────────────────────────
         function escapeHtml(text) {
