@@ -4,7 +4,7 @@ const vm=require('node:vm');
 const fs=require('node:fs');
 function fixture(){
   class Element{
-    constructor(){this.listeners={};this.dataset={};this.attributes={};this.classList={add(){},toggle(){}};this.disabled=false;this.textContent='';this.content='token';this.value='0';this.hidden=true;}
+    constructor(){this.listeners={};this.dataset={};this.attributes={};this.classList={add(){},toggle(){}};this.disabled=false;this.textContent='';this.content='token';this.value='0';this.hidden=true;this.style={};this.offsetHeight=280;}
     addEventListener(name,fn){(this.listeners[name]??=[]).push(fn);}
     fire(name){this['on'+name]?.();for(const fn of this.listeners[name]||[])fn({target:this});}
     setAttribute(k,v){this.attributes[k]=v;}
@@ -15,7 +15,7 @@ function fixture(){
     click(){this.fire('click');}
   }
   const elements=new Map();const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
-  const audio=el('audio');audio.paused=true;audio.currentTime=0;audio.duration=100;audio.ended=false;
+  const audio=el('audio');audio.readyState=4;audio.paused=true;audio.currentTime=0;audio.duration=100;audio.ended=false;
   Object.defineProperty(audio,'src',{get(){return this.source||'';},set(value){this.source=value;this.currentTime=0;this.ended=false;}});
   audio.pause=()=>{if(!audio.paused){audio.paused=true;audio.fire('pause');}};
   audio.play=async()=>{audio.paused=false;audio.fire('play');};
@@ -26,25 +26,26 @@ function fixture(){
     querySelector:selector=>selector==='.music-content'?main:new Element(),querySelectorAll:()=>[],createElement:()=>new Element(),
     addEventListener:(name,fn)=>{(listeners[name]??=[]).push(fn);}};
   const location={href:'http://music.test/track/1',origin:'http://music.test',pathname:'/track/1',assign(){throw Error('Unexpected full navigation');}};
-  const context={document,location,URL,URLSearchParams,AbortController,console,navigator:{},setInterval(){},setTimeout(){},clearTimeout(){},
+  let clock=0;
+  const context={crypto:require('node:crypto').webcrypto,performance:{now:()=>clock},document,location,URL,URLSearchParams,AbortController,console,navigator:{},setInterval(){},setTimeout(){},clearTimeout(){},
     FormData:class{append(){}},history:{pushState(){}},DOMParser:class{parseFromString(){return {title:'Playlist',querySelector:s=>s==='.music-content'?new Element():null};}},
-    window:{addEventListener(){},scrollTo(){}},confirm:()=>true,
+    window:{innerWidth:1280,innerHeight:900,addEventListener(){},scrollTo(){}},confirm:()=>true,
     fetch:async(url,options={})=>{requests.push({url,options});return {ok:true,redirected:false,url:new URL(url,location.href).href,
       json:async()=>url==='/api/resume'?{track:null}:url.startsWith('/api/next/')?{track:{id:3,url:'/audio/3',cover:'/cover/3',title:'Three',artist:'Artist'}}:url.startsWith('/api/reaction/')?{value:0}:{position:41},text:async()=>'<main></main>'};}};
-  const source=fs.readFileSync('builtin/dodomusic/static/music.js','utf8').replace(/\}\)\(\);\s*$/,"globalThis.player={playAt,advance,saveProgress,setQueue:q=>queue=q};})();");
+  const source=fs.readFileSync('builtin/dodomusic/static/music.js','utf8').replace(/\}\)\(\);\s*$/,"globalThis.player={playAt,advance,saveProgress,setQueue:q=>{queue=q;pageTracks=q},queueIds:()=>queue.map(t=>t.id)};})();");
   vm.runInNewContext(source,context);
   const tracks=[1,2].map(id=>({id,url:'/audio/'+id,cover:'/cover/'+id,title:'Track '+id,artist:'Artist'}));
   context.player.setQueue(tracks);
   const settle=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
-  return {context,audio,el,requests,listeners,settle,main,replaced:()=>replaced};
+  return {context,audio,el,requests,listeners,settle,main,replaced:()=>replaced,tick:seconds=>{clock+=seconds*1000;audio.fire('timeupdate');}};
 }
-test('manual resume is separate from zero-position automatic queue and recommendation transitions',async()=>{
-  const f=fixture();await f.context.player.playAt(0);f.audio.fire('loadedmetadata');assert.equal(f.audio.currentTime,41);
+test('every selection and automatic transition starts at zero without requesting resume data',async()=>{
+  const f=fixture();await f.context.player.playAt(0);f.audio.fire('loadedmetadata');assert.equal(f.audio.currentTime,0);
   f.audio.currentTime=100;f.audio.ended=true;f.audio.fire('ended');await f.settle();f.audio.fire('loadedmetadata');
   assert.equal(f.audio.src,'/audio/2');assert.equal(f.audio.currentTime,0);
   f.audio.currentTime=100;f.audio.ended=true;f.audio.fire('ended');await f.settle();f.audio.fire('loadedmetadata');
   assert.equal(f.audio.src,'/audio/3');assert.equal(f.audio.currentTime,0);
-  assert.equal(f.requests.filter(r=>r.url.startsWith('/api/progress/')&&!r.options.method).length,1);
+  assert.equal(f.requests.filter(r=>r.url.startsWith('/api/progress/')&&!r.options.method).length,0);
   const writes=f.requests.filter(r=>r.options.method==='POST'&&r.url==='/api/progress/1');
   assert.ok(writes.length);assert.equal(writes.at(-1).options.body.get('position'),'0');
 });
@@ -60,4 +61,24 @@ test('repeat toggles between autoplay and one-track repeat without an off mode',
   assert.equal(f.el('repeat').getAttribute('aria-label'),'Repeat: one track');
   f.audio.currentTime=100;f.audio.ended=true;f.audio.fire('ended');await f.settle();assert.equal(f.audio.src,'/audio/1');assert.equal(f.audio.currentTime,0);
   f.el('repeat').click();assert.equal(f.el('repeat').getAttribute('aria-label'),'Autoplay');
+});
+
+test('qualified listening is counted once per playback and seeking cannot instantly inflate it',async()=>{
+  const f=fixture();await f.context.player.playAt(0);f.audio.fire('loadedmetadata');
+  f.audio.currentTime=90;f.tick(1);await f.settle();
+  assert.equal(f.requests.filter(r=>r.url==='/api/listen/1').length,0);
+  for(let i=0;i<30;i++)f.tick(1);
+  await f.settle();
+  assert.equal(f.requests.filter(r=>r.url==='/api/listen/1').length,1);
+  for(let i=0;i<30;i++)f.tick(1);
+  assert.equal(f.requests.filter(r=>r.url==='/api/listen/1').length,1);
+});
+test('right click opens the same actions and Play next inserts after the current track without interrupting playback',async()=>{
+  const f=fixture();await f.context.player.playAt(0);f.audio.fire('loadedmetadata');
+  let prevented=false;
+  f.listeners.contextmenu[0]({target:{closest:()=>({dataset:{trackMenu:'2'}})},clientX:100,clientY:100,preventDefault(){prevented=true;}});
+  await f.settle();assert.equal(prevented,true);assert.equal(f.el('song-menu').hidden,false);
+  await f.el('song-menu').listeners.click[0]({target:{closest:()=>({dataset:{menuAction:'next'}})}});
+  assert.deepEqual(Array.from(f.context.player.queueIds()),[1,2,2]);
+  assert.equal(f.audio.src,'/audio/1');assert.equal(f.audio.paused,false);
 });

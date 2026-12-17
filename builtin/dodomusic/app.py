@@ -105,6 +105,11 @@ def get_playlist(db, playlist_id, *, own=False):
     return row
 
 
+def rating_counts(db,track_id):
+    row=db.execute('SELECT coalesce(sum(value=1),0) AS likes,coalesce(sum(value=-1),0) AS dislikes FROM reactions WHERE track_id=?',(track_id,)).fetchone()
+    return dict(row)
+
+
 def packed(track):
     return dict(id=track['id'], title=track['title'], artist=track['artist'], duration=track['duration'],
         url=url_for('audio', track_id=track['id']), cover=url_for('track_cover', track_id=track['id']),
@@ -204,7 +209,8 @@ def track(track_id):
         lists = db.execute('SELECT * FROM playlists WHERE owner_id=? ORDER BY title,id LIMIT 200', (current_user.id,)).fetchall()
         artists = db.execute('SELECT c.* FROM channels c JOIN track_artists a ON a.channel_id=c.id WHERE a.track_id=? ORDER BY c.id',(track_id,)).fetchall()
         reaction = db.execute('SELECT value FROM reactions WHERE account_id=? AND track_id=?',(current_user.id,track_id)).fetchone()
-    return render_template('track.html', track=row, artists=artists, reaction=reaction[0] if reaction else 0, playlists=lists, page_data=[packed(row)])
+        counts = rating_counts(db,track_id)
+    return render_template('track.html', track=row, artists=artists, counts=counts, reaction=reaction[0] if reaction else 0, playlists=lists, page_data=[packed(row)])
 
 
 @app.get('/track/<int:track_id>/edit')
@@ -499,7 +505,9 @@ def react(track_id):
         db.execute('DELETE FROM reactions WHERE account_id=? AND track_id=?',(current_user.id,track_id))
         if value != '0': db.execute('INSERT INTO reactions VALUES (?,?,?)',(current_user.id,track_id,int(value)))
     if request.headers.get('Accept') == 'application/json':
-        return {'value':int(value)}
+        with store.transaction() as db:
+            counts=rating_counts(db,track_id)
+        return {'value':int(value),**counts}
     return redirect(url_for('track',track_id=track_id),303)
 
 
@@ -525,7 +533,7 @@ def progress(track_id):
     with store.transaction() as db:
         track=get_track(db,track_id)
         db.execute('INSERT INTO listening VALUES (?,?,?,?) ON CONFLICT(account_id,track_id) DO UPDATE SET position=excluded.position,updated=excluded.updated',
-            (current_user.id,track_id,min(position,track['duration']),time.time()))
+            (current_user.id,track_id,0,time.time()))
     return {'ok':True}
 
 
@@ -537,7 +545,7 @@ def resume():
         if not rows:return {'track':None}
         track=packed(rows[0])
         position=db.execute('SELECT position FROM listening WHERE account_id=? AND track_id=?',(current_user.id,rows[0]['id'])).fetchone()[0]
-    return {'track':track,'position':position}
+    return {'track':track,'position':0}
 
 
 @app.get('/api/next/<int:track_id>')
@@ -555,29 +563,26 @@ def next_track(track_id):
 def feed():
     account=current_user.id
     with store.transaction() as db:
-        def select(extra='', parameters=(), order='t.id DESC', limit=12):
-            return db.execute(TRACK_SELECT+" WHERE "+VISIBLE+" AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1) "+extra+' ORDER BY '+order+' LIMIT ?',
-                (account,account,*parameters,limit)).fetchall()
-        continuing=select('AND EXISTS (SELECT 1 FROM listening l WHERE l.account_id=? AND l.track_id=t.id AND l.position>0 AND l.position<t.duration-2)',(account,),
-            order='(SELECT updated FROM listening l WHERE l.account_id='+str(int(account))+' AND l.track_id=t.id) DESC')
-        favorites=select('AND EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=1)',(account,))
-        # Shared artist credits work for both manual uploads and collaborations.
-        suggested=db.execute("""WITH credits AS (
-              SELECT id AS track_id,channel_id FROM tracks UNION SELECT track_id,channel_id FROM track_artists
-            ), preferences AS (
-              SELECT a.channel_id,sum(CASE WHEN r.value=1 THEN 4 ELSE 0 END + CASE WHEN l.track_id IS NOT NULL THEN 1 ELSE 0 END) AS weight
-              FROM credits a LEFT JOIN reactions r ON r.track_id=a.track_id AND r.account_id=?
-              LEFT JOIN listening l ON l.track_id=a.track_id AND l.account_id=?
-              WHERE (r.value=1 OR l.track_id IS NOT NULL) AND coalesce(r.value,0)!=-1 GROUP BY a.channel_id
-            ) """+TRACK_SELECT+" WHERE "+VISIBLE+" AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1) ORDER BY coalesce((SELECT sum(p.weight) FROM credits a JOIN preferences p ON p.channel_id=a.channel_id WHERE a.track_id=t.id),0) DESC, EXISTS(SELECT 1 FROM listening l WHERE l.account_id=? AND l.track_id=t.id), t.id DESC LIMIT 48",
-            (account,account,account,account,account)).fetchall()
-        fresh=select(limit=24)
-        playlists=db.execute("SELECT * FROM playlists WHERE owner_id=? OR (visibility='public' AND id IN (SELECT playlist_id FROM saved_playlists WHERE account_id=?)) ORDER BY id DESC LIMIT 6",(account,account)).fetchall()
-    seen={t['id'] for t in continuing+favorites}
-    recommended=[t for t in suggested if t['id'] not in seen][:12]
-    seen.update(t['id'] for t in recommended)
-    discoveries=[t for t in fresh if t['id'] not in seen][:12]
-    sections=[('Continue listening','Pick up where you left off',continuing),('Made for you','Inspired by the artists you like and listen to',recommended),('Your favorites','The tracks you keep coming back to',favorites),('Fresh discoveries','Something new for your next listen',discoveries)]
+        def select(extra='', parameters=(), order='t.id DESC', limit=12, exclude_dislikes=True):
+            return db.execute(TRACK_SELECT+" WHERE "+VISIBLE+(" AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1) " if exclude_dislikes else " ")+extra+' ORDER BY '+order+' LIMIT ?',
+                ((account,account) if exclude_dislikes else (account,))+(*parameters,limit)).fetchall()
+        recent=select('AND EXISTS (SELECT 1 FROM listening l WHERE l.account_id=? AND l.track_id=t.id)',(account,),
+            order='(SELECT updated FROM listening l WHERE l.account_id='+str(int(account))+' AND l.track_id=t.id) DESC',exclude_dislikes=False)
+        popular=select('AND EXISTS (SELECT 1 FROM play_events e WHERE e.account_id=? AND e.track_id=t.id AND e.played_at>=?)',(account,time.time()-30*86400),
+            order='(SELECT count(*) FROM play_events e WHERE e.account_id='+str(int(account))+' AND e.track_id=t.id AND e.played_at>='+str(time.time()-30*86400)+') DESC,t.id DESC',exclude_dislikes=False)
+        random_tracks=select(order='random()',limit=12)
+        # Score only visible, non-disliked playlist entries using this account's listening.
+        playlists=db.execute("""WITH affinity AS (
+            SELECT t.id,1+count(DISTINCT l.track_id) AS score FROM tracks t
+            LEFT JOIN listening l ON l.account_id=? AND (l.track_id=t.id OR EXISTS (
+              SELECT 1 FROM track_artists a JOIN track_artists b ON a.channel_id=b.channel_id WHERE a.track_id=t.id AND b.track_id=l.track_id)
+              OR l.track_id IN (SELECT id FROM tracks WHERE channel_id=t.channel_id))
+            WHERE (t.visibility='public' OR t.owner_id=?) AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1)
+            GROUP BY t.id
+        ) SELECT p.*,sum(a.score) AS relevance FROM playlists p JOIN playlist_tracks pt ON pt.playlist_id=p.id
+          JOIN affinity a ON a.id=pt.track_id WHERE (p.visibility='public' OR p.owner_id=?)
+          GROUP BY p.id HAVING max(a.score)>1 ORDER BY relevance DESC,p.id DESC LIMIT 8""",(account,account,account,account)).fetchall()
+    sections=[('Last listened','Your recent listens · always from the beginning',recent),('Most listened','Your most played tracks in the last 30 days',popular),('Try these','A fresh random selection on every visit',random_tracks)]
     tracks={t['id']:t for _,_,rows in sections for t in rows}
     return render_template('feed.html',sections=sections,playlists=playlists,page_data=[packed(t) for t in tracks.values()])
 
@@ -588,7 +593,7 @@ def track_position(track_id):
     with store.transaction() as db:
         get_track(db,track_id)
         row=db.execute('SELECT position FROM listening WHERE account_id=? AND track_id=?',(current_user.id,track_id)).fetchone()
-    return {'position':row[0] if row else 0}
+    return {'position':0}
 
 
 @app.get('/api/reaction/<int:track_id>')
@@ -597,7 +602,8 @@ def reaction_state(track_id):
     with store.transaction() as db:
         get_track(db,track_id)
         row=db.execute('SELECT value FROM reactions WHERE account_id=? AND track_id=?',(current_user.id,track_id)).fetchone()
-    return {'value':row[0] if row else 0}
+        counts=rating_counts(db,track_id)
+    return {'value':row[0] if row else 0,**counts}
 
 
 @app.get('/liked')
@@ -631,3 +637,25 @@ def download_track(track_id):
     response.headers['Cache-Control']='no-store'
     response.headers['Vary']='Cookie'
     return response
+
+
+@app.post('/api/listen/<int:track_id>')
+@require_login
+def record_listen(track_id):
+    token=request.form.get('token','')
+    if len(token)!=32 or any(c not in '0123456789abcdef' for c in token): abort(400)
+    try: seconds=float(request.form.get('seconds','0'))
+    except (ValueError,TypeError): abort(400)
+    with store.transaction() as db:
+        track=get_track(db,track_id)
+        if not math.isfinite(seconds) or seconds<min(30,track['duration']/2) or seconds>21600: abort(400)
+        db.execute('INSERT OR IGNORE INTO play_events VALUES (?,?,?,?)',(current_user.id,track_id,token,time.time()))
+    return {'ok':True}
+
+
+@app.get('/api/my-playlists')
+@require_login
+def my_playlists_api():
+    with store.transaction() as db:
+        rows=db.execute('SELECT id,title FROM playlists WHERE owner_id=? ORDER BY title,id LIMIT 200',(current_user.id,)).fetchall()
+    return {'playlists':[dict(row) for row in rows]}

@@ -342,7 +342,7 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertNotIn(b'Paging song', self.call('/?q=%25')[1])
         fresh = music.music_store(music.store.path)
         with fresh.transaction() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 4)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 5)
         orphan = music.MEDIA / 'audio' / ('f'*32 + '.m4a')
         orphan.write_bytes(b'orphan')
         os.utime(orphan, (time.time()-3*86400,)*2)
@@ -379,7 +379,7 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertEqual(self.call(f'/api/progress/{track}',user=2,form={'csrf_token':token,'position':'0.5'})[0],200)
         result=json.loads(self.call('/api/resume',user=2)[1])
         self.assertEqual(result['track']['id'],track)
-        self.assertEqual(result['position'],0.5)
+        self.assertEqual(result['position'],0)
         self.assertIsNone(json.loads(self.call('/api/resume',user=1)[1])['track'])
         self.assertEqual(self.call(f'/api/progress/{track}',user=2,form={'csrf_token':token,'position':'nan'})[0],400)
         self.assertEqual(downloads.artist_names({'artists':['Artist A','Artist B']}),['Artist A','Artist B'])
@@ -444,10 +444,40 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertEqual(self.call(f'/api/progress/{track}',form=dict(csrf_token=token,position='0.5'))[0],200)
         status,body,_=self.call('/feed')
         self.assertEqual(status,200)
-        self.assertIn(b'Continue listening',body)
+        self.assertIn(b'Last listened',body)
         self.assertIn(b'Downloadable song',body)
         self.assertNotIn(b'Downloadable song',self.call('/feed',user=2)[1])
         self.assertIn(b'A little more you.',self.call('/')[1])
+
+    def test_079_recent_plays_public_counts_and_playlist_recommendations(self):
+        track=self.upload('Recent most listened',visibility='public')
+        token=self.token()
+        for number in range(3):
+            status,body,_=self.call(f'/api/listen/{track}',form=dict(csrf_token=token,token=f'{number:032x}',seconds='1'))
+            self.assertEqual(status,200,body[:300])
+        self.call(f'/api/listen/{track}',form=dict(csrf_token=token,token=f'{0:032x}',seconds='1'))
+        with music.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM play_events WHERE track_id=?',(track,)).fetchone()[0],3)
+        self.call(f'/api/progress/{track}',form=dict(csrf_token=token,position='0.8'))
+        self.assertEqual(json.loads(self.call(f'/api/progress/{track}')[1])['position'],0)
+        self.call(f'/track/{track}/reaction',form=dict(csrf_token=token,value='1'))
+        bob=self.token(user=2)
+        self.call(f'/track/{track}/reaction',user=2,form=dict(csrf_token=bob,value='-1'))
+        counts=json.loads(self.call(f'/api/reaction/{track}',user=2)[1])
+        self.assertEqual((counts['likes'],counts['dislikes']),(1,1))
+        playlist=self.new_playlist('Recommended public mix',user=2,visibility='public')
+        self.call(f'/track/{track}/playlist',user=2,form=dict(csrf_token=bob,playlist_id=playlist))
+        status,body,_=self.call('/feed')
+        self.assertEqual(status,200)
+        self.assertLess(body.index(b'Last listened'),body.index(b'Most listened'))
+        self.assertLess(body.index(b'Most listened'),body.index(b'Try these'))
+        self.assertIn(b'Recommended public mix',body)
+        self.assertIn(b'Playlists for you',body)
+        self.assertIn(b'data-open-menu',body)
+        self.assertIn(b'data-track-menu',body)
+        with music.store.transaction() as db:
+            db.execute("UPDATE playlists SET visibility='private' WHERE id=?",(playlist,))
+        self.assertNotIn(b'Recommended public mix',self.call('/feed')[1])
 
     def test_08_downloader_canonicalizes_and_validates_actual_media(self):
         with music.store.transaction() as db:

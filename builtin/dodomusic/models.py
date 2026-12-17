@@ -74,4 +74,10 @@ def music_store(path):
         "UPDATE tracks SET download_enabled=1 WHERE source_id IS NOT NULL",
         "CREATE TRIGGER imported_download_insert AFTER INSERT ON tracks WHEN NEW.source_id IS NOT NULL AND NEW.download_enabled=0 BEGIN UPDATE tracks SET download_enabled=1 WHERE id=NEW.id; END",
         "CREATE TRIGGER imported_download_update AFTER UPDATE OF download_enabled,source_id ON tracks WHEN NEW.source_id IS NOT NULL AND NEW.download_enabled=0 BEGIN UPDATE tracks SET download_enabled=1 WHERE id=NEW.id; END",
+    ), (
+        "CREATE TABLE play_events(account_id INTEGER NOT NULL,track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,token TEXT NOT NULL,played_at REAL NOT NULL,PRIMARY KEY(account_id,token))",
+        "CREATE INDEX recent_plays ON play_events(account_id,played_at,track_id)",
+        "INSERT INTO play_events SELECT account_id,track_id,'legacy:'||track_id,updated FROM listening",
+        "CREATE INDEX reaction_totals ON reactions(track_id,value)",
+        "UPDATE listening SET position=0",
     )))
