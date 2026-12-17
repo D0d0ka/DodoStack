@@ -1,7 +1,7 @@
 {% macro icon(name) -%}<svg class="icon" aria-hidden="true"><use href="#i-{{ name }}"></use></svg>{%- endmacro %}
 {% macro csrf() -%}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{%- endmacro %}
 {% macro privacy(value='private') %}
-<label>Visibility<select name="visibility"><option value="private" {% if value != 'public' %}selected{% endif %}>Private · only me</option><option value="public" {% if value == 'public' %}selected{% endif %}>Public · all signed-in members</option></select></label>
+<label>Visibility<select name="visibility"><option value="private" {% if value != 'public' %}selected{% endif %}>Private · only me</option><option value="public" {% if value == 'public' %}selected{% endif %}>Everyone · all signed-in members</option></select></label>
 {% endmacro %}
 {% macro cover_input() %}<label>Cover image<input type="file" name="cover" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG or WebP, up to 12 MiB. Without an image, the Dodo Music logo is used.</small></label>{% endmacro %}
 {% macro pagination(paging) %}

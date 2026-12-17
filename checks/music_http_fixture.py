@@ -148,6 +148,28 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn(b'Dodo Music', body)
 
+    def test_09_new_music_defaults_to_everyone(self):
+        self.assertIn(b'value="public" selected',self.call('/upload')[1])
+        token=self.token()
+        status,body,headers=self.call('/track/save',form=dict(csrf_token=token,title='Default public upload'),
+            uploads={'audio':('default.wav',self.wav,'audio/wav')})
+        self.assertEqual(status,303,body[:300])
+        track=int(headers['Location'].rsplit('/',1)[-1])
+        self.assertEqual(self.call(f'/track/{track}',user=2)[0],200)
+        private=self.upload('Still private',visibility='private')
+        self.call('/track/save',form=dict(csrf_token=token,id=private,title='Still private'))
+        self.assertEqual(self.call(f'/track/{private}',user=2)[0],404)
+        self.assertIn(b'value="private" selected',self.call(f'/track/{private}/edit')[1])
+        with patch.object(music.imports,'wake'):
+            admin_token=self.token(user=0,admin=True)
+            self.assertIn(b'value="public" selected',self.call('/admin/dodomusic/imports',user=0,admin=True)[1])
+            status,body,_=self.call('/admin/dodomusic/imports',user=0,admin=True,
+                form=dict(csrf_token=admin_token,url='https://music.youtube.com/watch?v=default0001'))
+            self.assertEqual(status,303,body[:300])
+        with music.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT visibility FROM import_jobs WHERE video_id='default0001'").fetchone()[0],'public')
+            db.execute("DELETE FROM import_jobs WHERE video_id='default0001'")
+
     def test_02_real_audio_private_media_range_and_channel(self):
         track = self.upload('Private sound <script>alert(1)</script>')
         status, body, _ = self.call(f'/track/{track}')

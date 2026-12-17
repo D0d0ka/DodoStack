@@ -77,8 +77,8 @@ def field(name, maximum, *, default='', required=False):
     return value
 
 
-def visibility():
-    value = request.form.get('visibility', 'private')
+def visibility(default='private'):
+    value = request.form.get('visibility', default)
     if value not in {'public', 'private'}:
         abort(400)
     return value
@@ -219,13 +219,14 @@ def track_edit(track_id):
 @require_login
 @form_errors
 def track_save():
-    title, description, access = field('title', 200, required=True), field('description', 4000), visibility()
+    title, description = field('title', 200, required=True), field('description', 4000)
     raw_id = request.form.get('id', '')
     if raw_id and (not raw_id.isascii() or not raw_id.isdigit() or len(raw_id) > 18):
         abort(400)
     track_id = int(raw_id) if raw_id else None
     with store.transaction() as db:
         old = get_track(db, track_id, own=True) if track_id else None
+    access = visibility(old['visibility'] if old else 'public')
     allow_download = int(bool(old and old['source_id']) or request.form.get('download_enabled') == '1')
     with files() as created:
         cover = uploaded_cover(created, old['cover'] if old else None)
@@ -461,7 +462,7 @@ def admin_imports():
 @admin_only
 @form_errors
 def admin_enqueue():
-    video_id, access = youtube_id(field('url', 2048, required=True)), visibility()
+    video_id, access = youtube_id(field('url', 2048, required=True)), visibility('public')
     with store.transaction() as db:
         if db.execute('SELECT 1 FROM tracks WHERE source_id=?', (video_id,)).fetchone():
             raise MediaError('duplicate')

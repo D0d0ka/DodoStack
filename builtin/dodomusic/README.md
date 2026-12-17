@@ -15,8 +15,8 @@ hours per track. FFmpeg and FFprobe must be available on PATH. Audio is validate
 and encoded as AAC in an M4A container with two threads; conversion has a 15-minute
 timeout. Uploaded images accept JPG/PNG/WebP up to 12 MiB and 25 megapixels, are
 re-encoded locally and resized to at most 1600 pixels. If omitted, artwork uses
-the supplied Dodo Music logo. Each account owns one editable channel. New tracks
-and playlists default to private. Owners can edit/delete their own items, add
+the supplied Dodo Music logo. Each account owns one editable channel. New uploads and YouTube imports default to Everyone (all signed-in members).
+Playlists default to private; existing track visibility is preserved when editing. Owners can edit/delete their own items, add
 accessible tracks to playlists, remove/reorder tracks and change visibility.
 
 The player supports seeking, volume, previous/next, shuffle, repeat, an in-memory
