@@ -221,3 +221,10 @@ a.service-card:hover { border-color: #779665; }
 
 .profile-settings { width: min(720px, calc(100% - 28px)); margin: 40px auto; display: grid; gap: 20px; }
 .profile-settings > h1 { font-size: clamp(2rem, 4vw, 3.2rem); }
+
+.account-quick-actions { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px; margin-top: 12px; }
+.account-quick-actions form { margin: 0; }
+.account-row .account-about summary { display: inline-flex; padding: 10px 18px; list-style: none; }
+.account-about summary::-webkit-details-marker { display: none; }
+.account-about { min-width: 0; max-width: 100%; }
+.account-about p { white-space: pre-wrap; overflow-wrap: anywhere; max-width: 600px; margin-top: 12px; }

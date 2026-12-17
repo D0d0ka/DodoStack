@@ -302,9 +302,10 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
           <div class="account-badges"><span class="account-badge">{role}</span>
           <span class="account-badge {badge_class}">{state}</span>
           {'<span class="account-badge pending">Password reset requested</span>' if account['password_reset_requested'] else ''}</div></div>'''
+        about_section = f'<details class="account-about"><summary class="button">About<span class="visually-hidden"> {name}</span></summary><p>{safe(account.get("about", "")) or "No introduction provided."}</p></details>'
         info_section = f'<details class="account-action"><summary>Info</summary><dl>{account_info_fields(info[account["id"]])}</dl></details>' if owner and info and account['id'] in info else ''
         if not owner and (account["is_admin"] or account["is_owner"]):
-            rows.append(f'<section class="account-row">{heading}<p class="account-readonly">Managed by owners</p></section>')
+            rows.append(f'<section class="account-row">{heading}<div class="account-quick-actions">{about_section}</div><p class="account-readonly">Managed by owners</p></section>')
             continue
         reason_field = '<label>Reason for this request<textarea name="reason" rows="3" maxlength="2000" style="width:100%;box-sizing:border-box"></textarea></label><small>Visible to workspace owners reviewing this request.</small>'
         role_form = ""
@@ -344,7 +345,7 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
           </form></details>''' if owner else ''
         rows.append(f'''<section class="account-row">
           {heading}
-          {approval if not account['approved'] else ''}
+          <div class="account-quick-actions">{approval if not account['approved'] else ''}{about_section}</div>
           <details class="account-manage"><summary>Manage account <span class="visually-hidden">{name}</span></summary>
             {info_section}
             {role_form}
@@ -744,7 +745,7 @@ def pending_page(token, username, about="", message=""):
     {f'<p role="status">{safe(message)}</p>' if message else ''}
     <form method="post" action="/account/pending">
       <input type="hidden" name="csrf" value="{safe(token)}">
-      <label for="about">About you (visible to workspace owners)</label>
+      <label for="about">About you (visible to account administrators and workspace owners)</label>
       <textarea id="about" name="about" rows="6" maxlength="4000" style="width:100%;box-sizing:border-box">{safe(about)}</textarea>
       <button class="button primary" type="submit">Save information</button>
     </form>

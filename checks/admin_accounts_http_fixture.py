@@ -124,7 +124,15 @@ try:
         assert '&lt;script&gt;' in body and 'Please approve me.' in body
     assert '<summary>Info</summary>' in call('/admin')[1]
     assert 'pending@example.com' in call('/admin')[1]
-    assert 'pending@example.com' not in call('/admin', user=1)[1]
+    admin_accounts = call('/admin', user=1)[1]
+    assert 'pending@example.com' not in admin_accounts
+    assert '<summary class="button">About' in admin_accounts
+    assert '&lt;script&gt;alert(1)&lt;/script&gt;' in admin_accounts
+    assert '<script>alert(1)</script>' not in admin_accounts
+    assert 'Please approve me.' in admin_accounts
+    assert '<summary>Info</summary>' not in admin_accounts
+    assert 'Pending Person' not in admin_accounts
+    assert '<summary class="button">About' in call('/admin')[1]
     assert call('/admin/terms', form=dict(csrf=owner_csrf, body='Updated owner terms', terms_version=version))[0] == 303
     assert server.accounts.current_terms()['body'] == 'Updated owner terms'
     print('Owner-only terms/deletion and searchable compact accounts passed through HTTP routes.')

@@ -402,7 +402,7 @@ class AccountStore:
         with closing(self.connect()) as db, db:
             pagination = paginate(db.execute("SELECT count(*) FROM users" + where, values).fetchone()[0], page=page)
             rows = db.execute(
-                "SELECT id, username, is_admin, is_owner, admin_permissions, approved, password_reset_requested "
+                "SELECT id, username, is_admin, is_owner, admin_permissions, approved, password_reset_requested, about "
                 "FROM users" + where + " ORDER BY approved, password_reset_requested DESC, username, id LIMIT ? OFFSET ?",
                 [*values, pagination.per_page, pagination.offset])
             return [self.account_roles(row) for row in rows], pagination
