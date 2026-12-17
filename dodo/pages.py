@@ -132,6 +132,8 @@ def dashboard(user, services, *, private=False, token=""):
 
     cards = []
     for service, url in services.items():
+        if service in SERVICES and SERVICES[service].admin_only:
+            continue
         name = safe(service_name(service))
         content = f"""
   {brand_logo(service)}

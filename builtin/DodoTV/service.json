@@ -10,6 +10,7 @@
     "filmid"
   ],
   "admin_label": "Dodo TV",
+  "admin_only": false,
   "order": 50,
   "commands": {
     "seed-tv-demo": {

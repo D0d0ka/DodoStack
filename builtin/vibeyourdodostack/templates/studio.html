@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin"><meta name="csrf-token" content="{{ csrf_token() }}">
+  <title>VibeYourDodoStack · Studio</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo.png') }}">
+  <link rel="stylesheet" href="/static/account-menu.css">
+  <link rel="stylesheet" href="/static/admin-navigation.css">
+  <link rel="stylesheet" href="{{ url_for('static', filename='studio.css') }}">
+  <script defer src="{{ url_for('static', filename='studio.js') }}"></script>
+</head>
+<body data-base="{{ admin_base }}">
+  <header class="topbar"><a class="brand" href="{{ workspace_url }}/"><img src="{{ url_for('static', filename='logo.png') }}" alt=""><span>VibeYourDodoStack<small>Your service workshop</small></span></a><div class="top-actions"><button id="connections-open">AI connections</button>{{ account_menu() }}</div></header>
+  {{ admin_navigation }}
+  <div id="notice" role="status" aria-live="polite" hidden></div>
+  <main class="studio">
+    <aside class="sidebar" aria-label="Projects and conversations">
+      <div class="section-title"><h2>Projects</h2><button id="new-project" aria-label="New project">＋</button></div>
+      <div id="projects" class="nav-list"><p class="muted">Loading your workshop…</p></div>
+      <div class="section-title"><h2>Conversations</h2><button id="new-chat" disabled aria-label="New conversation">＋</button></div>
+      <div id="chats" class="nav-list"><p class="muted">Choose a project.</p></div>
+      <div class="sidebar-footer"><span class="dot"></span>Private to your account<br><small>Other members see a maintenance break while your agent works.</small></div>
+    </aside>
+    <section class="workspace" aria-label="Development conversation">
+      <div class="project-header"><div><span class="eyebrow">SERVICE STUDIO</span><h1 id="project-title">A little idea. A working service.</h1><p id="project-description">Create a project, connect a model, and build together.</p></div><div class="project-actions"><button id="project-settings" disabled>Instructions</button><button id="files-open" disabled>Files</button><a id="export" class="button" hidden>Export source</a><button id="publish" class="primary" hidden>Review &amp; publish</button></div></div>
+      <div id="welcome" class="welcome"><div class="welcome-mark">⌘</div><h2>What would you like to make?</h2><p>Your agent understands DodoStack. Give it an idea, share a sketch, then review the changes as they happen.</p><div class="welcome-features"><span>One project, many conversations</span><span>You approve the actions</span><span>Your files stay in their project</span></div><button id="welcome-create" class="primary">Create your first project</button></div>
+      <div id="thread" class="thread" aria-live="polite"></div>
+      <section id="job-panel" class="job-panel" hidden aria-label="Agent job"><div class="job-heading"><strong id="job-status">Agent</strong><div><button id="pause">Pause</button><button id="resume" hidden>Resume</button><button id="cancel" class="danger">Cancel</button></div></div><p id="job-note" class="muted"></p><div id="approvals"></div><details><summary>Activity &amp; tool results</summary><div id="events" class="event-list"></div></details><pre id="stream" class="stream" aria-live="polite"></pre></section>
+      <form id="composer" class="composer">
+        <div class="model-row"><label>Connection<select id="connection" required><option value="">Connect an AI provider</option></select></label><label>Model<input id="model" list="models" placeholder="Choose or enter a model ID" required maxlength="180"><datalist id="models"></datalist></label><label>Approvals<select id="approval"><option value="all">Every action</option><option value="mutations">Changes &amp; checks</option></select></label></div>
+        <p id="capabilities" class="capabilities">Select a model to see supported inputs and actions.</p>
+        <div id="verify-capabilities" hidden><label class="check"><input type="checkbox" id="verified-tools"> I checked this model’s documentation: it supports tools.</label><label class="check"><input type="checkbox" id="verified-images"> It also supports image input.</label></div>
+        <div id="attachment-list" class="attachments"></div>
+        <label class="sr-only" for="prompt">Message to your agent</label><textarea id="prompt" placeholder="Describe the service or the next change…" rows="3" required maxlength="32000" disabled></textarea>
+        <div class="composer-bottom"><div><label class="button attach" for="attachment-file">＋ Add files</label><input id="attachment-file" type="file" multiple accept="image/*,.txt,.md,.py,.json,.html,.css,.js,.csv,.svg" hidden><span id="sandbox-note" class="muted"></span></div><button id="send" class="primary" disabled>Start building <span aria-hidden="true">↗</span></button></div>
+        <small>Starting sends this conversation and selected files to your chosen provider. The agent may read filtered DodoStack source.</small>
+      </form>
+    </section>
+    <aside id="file-panel" class="file-panel" hidden aria-label="Project source editor"><div class="section-title"><h2>Project files</h2><button id="files-close" aria-label="Close files">×</button></div><div id="file-list" class="file-list"></div><form id="file-editor"><label>Source path<input id="file-path" placeholder="templates/index.html" required></label><textarea id="file-content" rows="20" spellcheck="false" aria-label="File source"></textarea><button class="primary" id="file-save">Save reviewed file</button><p class="muted">Manual editing is available while the project has no unfinished job. New paths use revision “new”.</p></form></aside>
+  </main>
+  <dialog id="project-dialog"><form id="project-form"><div class="section-title"><h2>New service project</h2><button type="button" data-close>×</button></div><label>Project name<input name="name" required maxlength="100" placeholder="My next idea"></label><label>Starting point<select name="source_id" id="project-source"><option value="">New service from the DodoStack template</option></select></label><label id="service-id-label">Service ID<input name="service_id" id="service-id" pattern="[a-z][a-z0-9]*(?:-[a-z0-9]+)*" maxlength="63" required placeholder="my-service"></label><label>Project instructions<textarea name="instructions" rows="4" maxlength="20000" placeholder="What should every conversation know?"></textarea></label><p class="muted">Installed services are copied as source only. Their live data stays in place.</p><button class="primary">Create project</button></form></dialog>
+  <dialog id="chat-dialog"><form id="chat-form"><div class="section-title"><h2>New conversation</h2><button type="button" data-close>×</button></div><label>Conversation name<input name="name" required maxlength="100" placeholder="Build the first version"></label><button class="primary">Create conversation</button></form></dialog>
+  <dialog id="settings-dialog"><form id="settings-form"><div class="section-title"><h2>Project instructions</h2><button type="button" data-close>×</button></div><label>Name<input name="name" required maxlength="100"></label><label>Instructions<textarea name="instructions" rows="10" maxlength="20000"></textarea></label><button class="primary">Save instructions</button></form></dialog>
+  <dialog id="connections-dialog" class="wide-dialog"><div class="section-title"><h2>AI connections</h2><button type="button" data-close>×</button></div><p class="muted">Credentials stay on your server and are never returned to this page.</p><label>Edit connection<select id="connection-edit"><option value="">New connection</option></select></label><form id="connection-form"><input name="id" type="hidden"><label>Name<input name="name" required maxlength="100" placeholder="My development model"></label><label>Provider<select name="provider" id="provider">{% for key,label in labels.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label><label>Endpoint<input name="endpoint" id="provider-endpoint" placeholder="Official provider endpoint"></label><label>API key / GitHub token<input name="key" type="password" autocomplete="new-password" maxlength="4096" placeholder="Leave empty to keep an existing credential"></label><p id="provider-help" class="muted"></p><button class="primary">Save connection</button><button type="button" id="connection-test" disabled>Test &amp; list models</button></form><pre id="connection-result"></pre></dialog>
+  <dialog id="publish-dialog" class="wide-dialog"><div class="section-title"><h2>Review publication</h2><button type="button" data-close>×</button></div><p id="publish-summary"></p><p id="publish-warning" class="warning"></p><details open><summary>Source changes</summary><pre id="publish-diff"></pre></details><details><summary>Dependencies</summary><pre id="publish-requirements"></pre></details><form id="publish-form"><label class="check"><input id="publish-reviewed" type="checkbox" required> I reviewed the complete source and dependencies. I authorize host execution and a workspace restart.</label><button class="primary">Publish reviewed version</button></form></dialog>
+</body>
+</html>

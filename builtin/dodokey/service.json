@@ -9,6 +9,7 @@
     "paroolihaldur"
   ],
   "admin_label": null,
+  "admin_only": false,
   "order": 60,
   "backup": {
     "description": "Encrypted vaults, revisions and local configuration; vault passwords and decrypted entries are never stored.",

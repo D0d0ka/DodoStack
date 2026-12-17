@@ -86,7 +86,7 @@ main{max-width:34rem;margin:2rem;padding:2.5rem;background:white;
 border:1px solid #dfe5d6;border-radius:20px}h1{line-height:1.2}
 a{color:#365d39}.brand{font-weight:700;color:#537247}</style></head>
 <body><main><p class="brand">DodoStack</p><h1>Maintenance break</h1>
-<p>We are preparing DodoStack and its services. Please try again shortly.</p>
+<p>We are preparing DodoStack and it's services. Please try again shortly.</p>
 <p>This page checks again automatically. <a href="">Try again</a></p>
 </main></body></html>''', headers
 

@@ -11,6 +11,7 @@
     "Dodo Kalender"
   ],
   "admin_label": "Dodo Calender",
+  "admin_only": false,
   "order": 70,
   "backup": {
     "description": "Events, invitations, calendar settings and local configuration. Shared invitation mail is included with workspace accounts.",

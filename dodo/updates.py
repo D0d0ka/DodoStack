@@ -45,6 +45,7 @@ class UpdateManager:
         self.requests = Condition()
         self.active_requests = 0
         self.maintenance = False
+        self.interactive_job = None
         self.stopped = Event()
         self.restart = None
         self.thread = None
@@ -157,18 +158,42 @@ class UpdateManager:
         self.thread.start()
 
     @contextmanager
-    def request_slot(self):
+    def request_slot(self, *, interactive=False):
         with self.requests:
-            allowed = not self.maintenance
-            if allowed:
+            counted = not self.maintenance
+            allowed = counted or bool(interactive and interactive == self.interactive_job)
+            if counted:
                 self.active_requests += 1
         try:
             yield allowed
         finally:
-            if allowed:
+            if counted:
                 with self.requests:
                     self.active_requests -= 1
                     self.requests.notify_all()
+
+    @contextmanager
+    def interactive_operation(self, service, account_id, job_id):
+        """An authenticated controller may poll while an exclusive job drains traffic.
+
+        The HTTP host verifies the controller on every request. Bypass requests
+        are not counted in the drain, and cannot access other workspace routes.
+        The lease is process-local: a crashed worker never strands maintenance.
+        """
+        if not self.operation.acquire(blocking=False):
+            raise UpdateError("Another workspace operation is in progress. Try again shortly.")
+        try:
+            with self.requests:
+                self.interactive_job = (service, int(account_id), str(job_id))
+                self.maintenance = True
+            self.drain(timeout=30)
+            yield
+        finally:
+            with self.requests:
+                self.interactive_job = None
+                self.maintenance = False
+                self.requests.notify_all()
+            self.operation.release()
 
     def drain(self, timeout=300):
         deadline = time.monotonic() + timeout

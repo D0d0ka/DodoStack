@@ -10,6 +10,7 @@
     "otsing"
   ],
   "admin_label": "Doodle",
+  "admin_only": false,
   "order": 30,
   "backup": {
     "description": "Indexed pages and media, hidden domains, crawler state, settings and local configuration.",

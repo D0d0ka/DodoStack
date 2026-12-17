@@ -201,7 +201,7 @@ class ServiceStore:
         if (not isinstance(data, dict) or any(not isinstance(item, dict)
                 or not {'kind', 'source', 'revision'} <= set(item) or set(item) - {'kind', 'source', 'revision', 'files', 'fingerprint'}
                 or not isinstance(item['kind'], str)
-                or item['kind'] not in {'builtin', 'git'}
+                or item['kind'] not in {'builtin', 'git', 'local'}
                 or not isinstance(item['source'], str) or not isinstance(item['revision'], str)
                 or item['revision'] and not re.fullmatch(r'[0-9a-f]{40,64}', item['revision'])
                 or 'fingerprint' in item and (not isinstance(item['fingerprint'], str)
@@ -322,6 +322,9 @@ class ServiceStore:
         if not source:
             return dict(status='unknown', message='Set the update source to check this service.')
         kind, value, current = source['kind'], source['source'], source['revision']
+        if kind == 'local':
+            return dict(status='unknown', kind=kind,
+                        message='Locally reviewed project source. Publish another reviewed project version to update.')
         if kind == 'builtin':
             if value != service.id or value not in builtins:
                 return dict(status='unknown', kind=kind, message='This built-in source is no longer available.')
@@ -425,6 +428,53 @@ class ServiceStore:
                 self.updates.maintenance = False
             self.updates.operation.release()
             raise StoreError("The installer could not start. Try again shortly.") from None
+
+    def start_local_source(self, directory, expected, installed_fingerprint=''):
+        """Trusted owner integration: publish a reviewed, fixed local source tree.
+
+        This is not a browser-supplied path endpoint. Calling services must check
+        ownership, CSRF and explicit source review. The same source validator,
+        dependency handling, rollback journal and restart as Store are reused.
+        """
+        if not self.updates.restart:
+            raise StoreError('Start DodoStack with .venv/bin/python server.py to publish a service.')
+        if not re.fullmatch('[a-f0-9]{64}', expected or ''):
+            raise StoreError('Review the project source before publishing.')
+        directory = Path(directory).absolute()
+        if directory.is_symlink() or not directory.is_relative_to(self.root / 'services'):
+            raise StoreError('Local project source must belong to an installed service.')
+        if not self.updates.operation.acquire(blocking=False):
+            raise StoreError('Another workspace operation is in progress. Try again shortly.')
+        try:
+            found = discover_services(directory.parent)
+            service = next((item for item in found.values() if item.directory == directory), None)
+            if service is None or source_revision(service) != expected:
+                raise StoreError('The project source changed. Review it again before publishing.')
+            installed, _ = self.catalog()
+            previous = installed.get(service.id)
+            if previous:
+                if installed_fingerprint != source_revision(previous):
+                    raise StoreError('Installed source changed. Review the current installation before publishing.')
+                source = dict(kind='local', source='reviewed-local-source', _directory=directory,
+                              fingerprint=installed_fingerprint,
+                              files=[p.relative_to(previous.directory).as_posix() for p in source_files(previous)])
+                target, args = self.apply_update, (previous, source, expected, installed_fingerprint)
+            else:
+                if installed_fingerprint:
+                    raise StoreError('The installed service selection changed. Review the project again.')
+                target, args = self.install, ('local', (directory, expected))
+            self.set_state(busy=True, message='Publishing reviewed project source…')
+            with self.updates.requests:
+                self.updates.maintenance = True
+            Thread(target=target, args=args, daemon=True, name='dodo-local-source-publish').start()
+        except Exception as error:
+            self.set_state(busy=False)
+            with self.updates.requests:
+                self.updates.maintenance = False
+            self.updates.operation.release()
+            if isinstance(error, StoreError):
+                raise
+            raise StoreError('Local source publication could not start. Check the project and try again.') from None
 
     def start_activation(self, service_id, enabled):
         if not self.updates.restart:
@@ -654,6 +704,12 @@ class ServiceStore:
                 package.mkdir()
                 copy_builtin(builtin, package)
                 revision = None
+            elif source['kind'] == 'local':
+                local = next(item for item in discover_services(Path(source['_directory']).parent).values()
+                             if item.directory == Path(source['_directory']))
+                package.mkdir()
+                copy_builtin(local, package)
+                revision = None
             else:
                 self.run(git_command('clone', '--depth=1', '--no-recurse-submodules', '--',
                                      repository_url(source['source']), str(package)), cwd=self.root, timeout=180)
@@ -855,6 +911,17 @@ class ServiceStore:
                     package = stage / service.directory.name
                     package.mkdir()
                     copy_builtin(service, package)
+                elif kind == 'local':
+                    directory, expected = value
+                    service = next(item for item in discover_services(Path(directory).parent).values()
+                                   if item.directory == Path(directory))
+                    package = stage / 'project'
+                    package.mkdir()
+                    copy_builtin(service, package)
+                    if source_revision(next(iter(discover_services(stage).values()))) != expected:
+                        raise StoreError('The project source changed after review. Publish it again after reviewing.')
+                    revision = expected
+                    value = 'reviewed-local-source'
                 else:
                     package = stage / 'download'
                     self.set_state(message="Downloading Git repository…")

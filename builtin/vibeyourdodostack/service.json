@@ -1,0 +1,15 @@
+{
+  "id": "vibeyourdodostack",
+  "name": "VibeYourDodoStack",
+  "description": "Build DodoStack services with a supervised AI development agent.",
+  "entrypoint": "app:app",
+  "logo": "static/logo.png",
+  "admin_label": "VibeYourDodoStack development",
+  "admin_only": true,
+  "search_aliases": [],
+  "order": 100,
+  "backup": {
+    "description": "Private projects, conversations, attachments and provider credentials (contains secrets).",
+    "paths": [{"path": "/instance", "kind": "directory"}, {"path": "/.env", "kind": "file"}]
+  }
+}

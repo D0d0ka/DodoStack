@@ -1,0 +1,143 @@
+# VibeYourDodoStack
+
+An administrator-only DodoStack workshop for creating service projects with a
+supervised AI agent. Each private project has a shared source tree, project
+instructions, multiple conversations, attachments and durable job history.
+
+## Install
+
+This directory is bundled service source, available in **Admin → Service Store**.
+Install **VibeYourDodoStack** there as an approved owner. The
+host discovers installed services only in `services/`. The accompanying host
+changes add `admin_only` manifests, exclusive interactive maintenance leases,
+an optional `bind_host` integration and reviewed local-source publication.
+Use this version of the host or a later compatible version.
+
+For a manual installation from the DodoStack root, with the workspace stopped:
+
+```sh
+# The destination must not already contain an installation or personal data.
+test ! -e services/vibeyourdodostack && mkdir -p services && cp -R builtin/vibeyourdodostack services/vibeyourdodostack
+.venv/bin/python server.py
+```
+
+Do not copy a populated `instance/`, `.env` or caches between installations.
+For distribution, use this directory as the root of an HTTPS Git repository;
+owners can install that repository through Service Store. No additional Python
+packages are required for the HTTP providers. Copilot is optional; see
+[provider setup](docs/providers.md).
+
+Open **Admin → VibeYourDodoStack** at `/admin/vibeyourdodostack/studio`. Owners
+already have access. Other approved administrators need the manifest's
+VibeYourDodoStack development permission. There is no service homepage or public
+workspace card. All project data, connections and jobs are additionally scoped
+to the initiating shared account, including between owners.
+
+## Use
+
+1. Open **AI connections**, save a provider credential and **Test & list models**.
+   This checks model discovery without an inference request. See the provider
+   guide for Copilot's runtime model-listing authentication.
+2. Create a project from the DodoStack template (a bundled starter is used if the
+   optional template submodule is absent), or copy an installed service's
+   source. Live databases, configuration and media are excluded. Copying is not
+   editing the running installation.
+3. Add project instructions and a conversation. Choose a connection/model and
+   approval policy. Unknown model capabilities require explicit verification;
+   unsupported image inputs are rejected rather than silently discarded.
+4. Describe the change and optionally attach files. Supported images are decoded,
+   resized and normalized to PNG, removing source metadata; code, Markdown, JSON,
+   CSV, SVG and other supported UTF-8 text can be attached. Upload input is at
+   most 4 MiB; stored source/attachments at most 512 KiB per file. Select the files
+   to send with each message. An agent can copy a supplied attachment into its app.
+5. Start building. Other users see the host's maintenance page while the agent is
+   active. Only your account can access this service's control routes through the
+   maintenance exception. Even you cannot use unrelated workspace/service routes
+   during this lease. The agent waits for approvals and answers in this page.
+6. Review file diffs before approving. **Every action** requires confirmation for
+   reads too; **Changes & checks** automatically permits filtered source reads.
+   File writes/deletes, asset copies and commands always require confirmation.
+   Questions always wait for your answer. A denied target is blocked for the rest
+   of that job, including attempts with different content or mutation tools.
+7. Pause/cancel as needed. Pause releases maintenance once the current operation
+   reaches a checkpoint. Resume is explicit and rechecks authorization. A job
+   unattended for five minutes pauses automatically. Maximum job duration is
+   45 minutes and 60 model turns per execution. Provider read timeouts bound
+   cancellation delays; no partial tool call from an incomplete stream executes.
+8. Inspect/edit source while the project is idle, export a source ZIP, or, as an
+   approved owner, choose **Review & publish**. Publication pins both project and
+   installed-source fingerprints, shows source changes/dependencies, and requires
+   explicit acknowledgement. The host validates, drains, installs dependencies,
+   installs/updates source and restarts through Service Store. Existing declared
+   service data and disabled state are preserved; source updates use its rollback
+   journal. Review the *complete* exported source if a diff exceeds the display
+   limit. Published code and dependencies run with host privileges: the development
+   sandbox does not turn a published service into an isolated application.
+
+On reload, the selected project/conversation is restored from browser
+sessionStorage (references only). Work, approvals and events remain in SQLite.
+On server restart, unfinished work becomes interrupted and never auto-replays.
+An action with an uncertain crash outcome requires file review, cancellation and
+a new job. No network request is made just by importing this app.
+
+## Isolated checks
+
+Generated code never executes on the host. `run_checks` needs a running Docker or
+Podman engine and a pre-provisioned local image. There is no host fallback and
+the application never pulls images or downloads dependencies automatically.
+Provision images yourself, for example:
+
+```sh
+docker pull python:3.13-slim
+```
+
+An image with DodoStack dependencies installed is needed for integration tests.
+Build one yourself using the host requirements, then select it with
+`VIBE_CHECK_IMAGE`. Prefer a pinned image digest for reproducibility. The default
+image only includes Python and its standard library.
+
+Configure these optional values in the installed service's `.env`, then restart:
+
+```dotenv
+VIBE_CONTAINER_ENGINE=docker
+VIBE_CHECK_IMAGE=python:3.13-slim
+# Additional exact Ollama API roots, comma-separated; never include credentials.
+VIBE_OLLAMA_ENDPOINTS=http://192.168.1.20:11434/api
+```
+
+Checks receive disposable source copies, a read-only container root, a writable
+temporary project, no network, no host environment/credentials, no Docker socket,
+and bounded CPU, RAM, process count, output, disk usage and duration (90 seconds).
+File changes made inside checks are discarded. See [security](docs/security.md).
+
+## Storage, backup and maintenance
+
+`instance/vibe.sqlite3` stores project ownership, chats, messages, runs, tool
+decisions and events. `instance/projects/<id>/service/` contains working source;
+`instance/attachments/` contains normalized attachments; `instance/credentials/`
+contains randomly named mode-0600 provider credentials. The instance directory is
+0700 and the primary database is 0600. These files are local secrets, not encrypted
+at rest; restrict the host account and protect backups. No key is returned by
+the HTTP API. This service does not put credentials in the process environment.
+
+The manifest declares `instance/` and `.env` for normal offline DodoStack backup.
+Stop all services before root backup, restore or `cleanup.py --apply`. The service
+cleanup compacts SQLite without expiring projects, histories or attachments.
+Deleting accounts does not reassign their service data because shared IDs are
+non-reusable. Source stays outside Git only after activation under `services/`;
+this portable source directory contains no personal data.
+
+## Verification
+
+From the DodoStack root:
+
+```sh
+.venv/bin/python -m unittest checks.test_vibeyourdodostack -v
+node --check builtin/vibeyourdodostack/static/studio.js
+.venv/bin/python -m unittest checks.test_service_discovery checks.test_updates checks.test_service_updates -v
+```
+
+Tests use temporary source/accounts and loopback HTTP/provider fixtures, not
+personal stores or paid inference. Container execution is exercised separately
+when an engine is available; the unavailable-engine path must remain fail-closed.
+See [architecture](docs/architecture.md) for extension points and state semantics.

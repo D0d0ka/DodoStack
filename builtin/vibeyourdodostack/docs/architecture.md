@@ -1,0 +1,76 @@
+# Architecture and maintenance contract
+
+`app.py` registers only workspace-admin routes and same-origin local assets.
+`bind_host` is called by the host after identities and routes exist. It supplies
+the workspace source root, UpdateManager, AccountStore, actual service ID and a
+trusted local-source publication callback. Importing the application performs no
+database, network or worker-thread work. Host binding initializes/migrates the
+service store and marks unfinished work interrupted.
+
+- `models.py`: lazy SQLiteStore migrations, owned records, server credentials.
+- `filesystem.py`: bounded descriptor-relative source access, source inventory.
+- `providers.py`: canonical history conversion, official HTTP streaming APIs and
+  optional tool-free SDK bridge. No provider owns tools or a filesystem.
+- `tools.py`: declared schemas, validation, read/write/asset/check actions.
+- `sandbox.py`: unprivileged disposable copies in a networkless container.
+- `engine.py`: durable agent loop, approvals, answers, pause/resume and revocation.
+- `static/studio.js`: escaped DOM rendering, event cursors, decisions, heartbeat
+  and selection references. No credentials in persistent browser storage.
+
+## Durable state
+
+Projects belong to shared account IDs; chats belong to projects. Connections also
+belong to accounts and are selected per run. Runs retain model, capabilities,
+session revision and approval policy. Canonical messages include native function
+references and tool responses. Events are ordered by database IDs; the client
+uses `after` cursors, bounded batches and a separate CSRF POST heartbeat.
+
+Run states are queued → running ↔ waiting → done/failed/cancelled, with cooperative
+pausing/cancelling intermediates. Paused and interrupted jobs require explicit
+resume. Calls are pending → approved/denied/answered → executing → complete.
+Restarted executing calls become uncertain. Mutations never replay from uncertain
+state. Tool output and completed-call status are committed together; partial model
+streams never create calls. Questions use the same persistent pending records.
+
+Limits: 200 projects/account, 200 chats/project, 100 connections/account,
+100 attachments/chat, 8 selected attachments/turn, 512 KiB/source file, 3,000 source
+files/tree, 40 MiB/source snapshot/export, 500 messages/conversation, 6 MiB/context,
+8 native calls/model turn, 60 model turns/execution, 45 minutes/job and a
+five-minute browser heartbeat timeout. Limits stop work with actionable errors;
+history is never silently truncated across a function-call boundary.
+
+## Host changes
+
+`Service.admin_only` is an optional strict boolean requiring `admin_label`. It
+removes a service's public dashboard card and service hostname. WebApplication's existing admin mount
+and the service's before-request guard enforce access; this flag alone does not
+protect handlers. Other manifests keep the previous default.
+
+`UpdateManager.interactive_operation(service, account_id, job_id)` acquires the
+existing nonblocking operation lock, enables maintenance, drains active normal
+requests and yields to the worker. The HTTP host checks workspace host, exact
+service admin path, approved current account/session, service permission and terms
+on every exception request. Only that account may reach those control routes and
+the two shared menu/navigation styles. Other traffic receives the existing HTML
+or JSON 503 maintenance response. Bypass requests are not counted in draining.
+The context releases maintenance and lock on completion/error. Store restart and
+dependency-repair maintenance remain separate exclusive operations.
+
+`ServiceStore.start_local_source(directory, reviewed_hash, installed_hash)` is a
+trusted server callback, not a free-path HTTP endpoint. It only accepts project
+source inside an installed service directory, verifies hashes and delegates to
+the existing install/update worker. `local` provenance records a fixed source
+label and hash, never private project installation paths. Local-source upgrades
+are explicitly reviewed publications; hourly Store checks report their manual
+update source rather than pretending there is an upstream Git repository.
+
+## Extending this service
+
+Append migrations; keep transaction ownership in SQLiteStore. Add tools through
+the schema registry, enforce their permissions in Python and test denial/replay
+semantics. Add providers by converting canonical messages to official protocols,
+preserving tool IDs, image capability checks and required signature data. Return
+classified errors; never log raw SDK/HTTP exception text, headers or responses.
+Recheck official provider documentation when changing adapters and update the
+provider guide and fixtures together. Test new routes on the workspace admin
+mount with signed-out, ordinary, delegated-admin and different-owner accounts.

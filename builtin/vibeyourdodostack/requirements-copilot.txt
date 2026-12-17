@@ -1,0 +1,2 @@
+# Optional; use an official compatible isolated runtime, never an unrestricted host CLI.
+microsoft-copilot-sdk>=2.0.13,<3

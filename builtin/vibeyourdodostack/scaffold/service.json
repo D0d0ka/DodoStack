@@ -1,0 +1,13 @@
+{
+  "id": "example",
+  "name": "Example Notes",
+  "description": "A private DodoStack service.",
+  "entrypoint": "app:app",
+  "logo": "static/logo.png",
+  "search_aliases": [],
+  "order": 100,
+  "backup": {
+    "description": "Private service data and configuration.",
+    "paths": [{"path": "/instance", "kind": "directory"}, {"path": "/.env", "kind": "file"}]
+  }
+}

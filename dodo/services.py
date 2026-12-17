@@ -23,6 +23,7 @@ class Service:
     order: int
     commands: dict
     backup: dict | None = None
+    admin_only: bool = False
 
     def import_target(self, target):
         module, attribute = target.split(':')
@@ -55,9 +56,9 @@ def discover_services(root: Path) -> dict[str, Service]:
         except (OSError, ValueError):
             fail('could not read a valid JSON object')
         required = {'id', 'name', 'description', 'entrypoint', 'logo'}
-        allowed = required | {'search_aliases', 'admin_label', 'order', 'commands', 'backup'}
+        allowed = required | {'search_aliases', 'admin_label', 'admin_only', 'order', 'commands', 'backup'}
         if not isinstance(data, dict) or required - data.keys() or data.keys() - allowed:
-            fail('expected id, name, description, entrypoint, logo; optional search_aliases, admin_label, order, commands, backup')
+            fail('expected id, name, description, entrypoint, logo; optional search_aliases, admin_label, admin_only, order, commands, backup')
         for key in required:
             if not isinstance(data[key], str) or not data[key].strip():
                 fail(f'{key} must be a nonempty string')
@@ -89,6 +90,9 @@ def discover_services(root: Path) -> dict[str, Service]:
         admin_label = data.get('admin_label')
         if admin_label is not None and (not isinstance(admin_label, str) or not admin_label.strip()):
             fail('admin_label must be a nonempty string or null')
+        admin_only = data.get('admin_only', False)
+        if type(admin_only) is not bool or (admin_only and not admin_label):
+            fail('admin_only must be boolean and requires admin_label when true')
         order = data.get('order', 100)
         if type(order) is not int:
             fail('order must be an integer')
@@ -127,7 +131,7 @@ def discover_services(root: Path) -> dict[str, Service]:
             commands.add(command)
         services[service_id] = Service(
             service_id, directory, data['name'], data['description'], data['entrypoint'],
-            logo, tuple(aliases), admin_label, order, service_commands, backup,
+            logo, tuple(aliases), admin_label, order, service_commands, backup, admin_only,
         )
     return dict(sorted(services.items(), key=lambda pair: (pair[1].order, pair[0])))
 

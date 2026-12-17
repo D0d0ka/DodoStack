@@ -198,7 +198,9 @@ def host_routes(config, *, port=PORT, https=HTTPS, localhost_enabled=LOCALHOST_E
     routes = {host: None for host in workspace_addresses}
     for host, (domain, port, secure) in workspace_addresses.items():
         quick_tunnel = domain.endswith(".trycloudflare.com")
-        services = {} if quick_tunnel else {name: f"{name}.{domain}" for name in SERVICES}
+        services = {} if quick_tunnel else {
+            name: f"{name}.{domain}" for name, definition in SERVICES.items() if not definition.admin_only
+        }
         identity = Identity(accounts, services, port, private=PRIVATE, workspace_host=host, secure=secure)
         identity.admin_tabs = admin_tabs
         routes[host] = (identity, None)
@@ -215,6 +217,14 @@ def host_routes(config, *, port=PORT, https=HTTPS, localhost_enabled=LOCALHOST_E
 
 
 HOST_ROUTES = host_routes(os.environ.get("DODO_WORKSPACE_HOSTS", ""))
+
+# Optional host integration for administrative development tools. Applications
+# must not import server.py (which initializes shared accounts and listeners).
+for service_id, loaded_app in service_apps.items():
+    bind_host = getattr(loaded_app, 'bind_host', None)
+    if callable(bind_host):
+        bind_host(root=BASE_DIR, updates=updates, accounts=accounts, service_id=service_id,
+                  install_source=servicestore.start_local_source)
 environment.validate = lambda env: host_routes(env.get('DODO_WORKSPACE_HOSTS', ''),
     port=int(env.get('DODO_PORT', '8000')), https=env.get('DODO_HTTPS', 'false').strip().lower() in {'true', '1', 'yes', 'on'},
     localhost_enabled=env.get('DODO_LOCALHOST_ENABLED', 'true').strip().lower() in {'true', '1', 'yes', 'on'})
@@ -522,6 +532,30 @@ class DodoHandler(BaseHTTPRequestHandler):
     def dispatch(self):
         self.run_request(self.route_request)
 
+    def interactive_access(self):
+        job = updates.interactive_job
+        if not updates.maintenance or not job:
+            return False
+        service, account_id, _ = job
+        try:
+            target = urlsplit(self.path)
+            host = self.headers.get('Host', '').lower().partition(':')[0].rstrip('.')
+            route = HOST_ROUTES.get(host)
+            if not route or route[1] is not None:
+                return False
+            if not (target.path.startswith(f'/admin/{service}/')
+                    or (self.command in {'GET', 'HEAD'} and target.path in {
+                        '/static/account-menu.css', '/static/admin-navigation.css'})):
+                return False
+            identity = route[0]
+            cookies = SimpleCookie(self.headers.get('Cookie', ''))
+            session = cookies.get(identity.main_session)
+            user = identity.session_user(session.value if session else None, 'server')
+            return job if (user and user['id'] == account_id and can_admin(user, service)
+                           and not identity.account_destination(user)) else False
+        except (ValueError, KeyError):
+            return False
+
     def run_request(self, handler):
         token = request_id.set(secrets.token_hex(8))
         self.status = None
@@ -533,7 +567,7 @@ class DodoHandler(BaseHTTPRequestHandler):
         self.route_name = "http"
         started = perf_counter()
         try:
-            with updates.request_slot() as allowed:
+            with updates.request_slot(interactive=self.interactive_access()) as allowed:
                 if allowed:
                     handler()
                 else:

@@ -31,6 +31,21 @@ to install the services you want. The service addresses below become available a
 
 Dodo TV uses FFmpeg and FFprobe for video uploads, validation, and preview frames. Doodle's optional AI answers require a local Ollama instance. Set `DODO_PORT` to change the port.
 
+## VibeYourDodoStack service studio
+
+Install **VibeYourDodoStack** from **Admin → Service Store** to build services
+with a supervised AI agent. It has only an administration tab; no public card or
+service hostname. Projects contain multiple private conversations, source files
+and attachments. Connect OpenAI, Anthropic, Gemini, local/cloud Ollama or the
+optional official Copilot SDK integration. File changes and isolated checks need
+your approval. Other members see maintenance while your agent works; your control
+view remains available. Owners can review and publish source through Store's
+existing install/update, rollback and restart flow.
+
+See [setup and usage](builtin/vibeyourdodostack/README.md) for credentials, optional
+container/runtime setup, limitations, and isolated verification. No paid inference
+or local personal stores are used by its tests.
+
 ## Sign-in and server settings
 
 All services require a DodoStack account. Sign in with your username, email address, or DodoMail address. The root `.env` configures DodoStack. Copy `.env.example` if needed, and restart after changing settings.

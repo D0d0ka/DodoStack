@@ -1,0 +1,354 @@
+"""One exclusive, supervised agent job; durable actions and explicit recovery."""
+import base64
+import hashlib
+import json
+from pathlib import Path
+import sqlite3
+from threading import Event, Lock, Thread
+import time
+
+from dodo.auth import can_admin
+from dodo.updates import UpdateError
+
+from . import providers
+from .filesystem import WorkspaceSource
+from .models import Problem, identifier, pack, text
+from .sandbox import Sandbox
+from .tools import Tools, DEFINITIONS, MUTATIONS, validate, canonical
+
+ACTIVE = {'queued', 'running', 'waiting', 'pausing', 'cancelling'}
+RESUMABLE = {'paused', 'interrupted'}
+MAX_STEPS = 60
+MAX_JOB_SECONDS = 45 * 60
+IDLE_SECONDS = 5 * 60
+
+
+class Stopped(BaseException):
+    def __init__(self, state):
+        self.state = state
+
+
+class Engine:
+    def __init__(self, repo, *, root, updates, accounts, service_id):
+        self.repo, self.updates, self.accounts, self.service_id = repo, updates, accounts, service_id
+        self.workspace = WorkspaceSource(root)
+        self.sandbox = Sandbox()
+        self.lock = Lock()
+        self.worker = None
+        self.stop = Event()
+        self.stop_state = 'cancelled'
+        self.current = None
+        self.repo.prepare()
+        self.repo.recover()
+
+    def authorized(self, account_id, version):
+        return (can_admin(self.accounts.account(account_id), self.service_id)
+                and self.accounts.session_version(account_id) == version
+                and not self.accounts.needs_terms(account_id))
+
+    def start(self, account_id, chat_id, connection_id, model, prompt, approval='all', verified=None, attachment_ids=()):
+        chat = self.repo.chat(account_id, chat_id)
+        connection = self.repo.connection(account_id, connection_id, secret=True)
+        with self.repo.store.transaction() as db:
+            previous = db.execute('SELECT runs.model,runs.capabilities,connections.provider FROM runs JOIN connections ON '
+                'connections.id=runs.connection_id WHERE runs.chat_id=? ORDER BY runs.created LIMIT 1', (chat_id,)).fetchone()
+        if previous and (previous['model'] != model or
+                         json.loads(previous['capabilities']).get('provider', previous['provider']) != connection['provider']):
+            raise Problem('Start a new conversation to change provider or model; native tool and reasoning histories belong to their original model.')
+        if not isinstance(model, str) or self.repo.redact(model) != model:
+            raise Problem('Invalid model identifier.')
+        prompt = self.repo.redact(text(prompt, 32000))
+        if not isinstance(approval, str) or approval not in {'all', 'mutations'}:
+            raise Problem('Invalid approval policy.')
+        caps = providers.capabilities(connection, model)
+        if caps['tools'] is None and verified:
+            caps = {'tools': True, 'images': bool(verified.get('images')), 'source': 'Explicitly verified by this administrator.'}
+        if caps['tools'] is not True:
+            raise Problem('This model has no verified tool support. Verify its capabilities before starting an agent.')
+        caps['provider'] = connection['provider']
+        if len(attachment_ids) > 8 or len(set(attachment_ids)) != len(attachment_ids):
+            raise Problem('Choose at most eight attachments.')
+        tools = Tools(self.repo, chat['project_id'], chat_id, self.workspace, self.sandbox)
+        images = []
+        attached = []
+        for attachment_id in attachment_ids:
+            row, content = tools.attachment(attachment_id)
+            if row['mime'].startswith('image/'):
+                if caps['images'] is not True:
+                    raise Problem('This integration/model has no verified image-input support. Choose a vision model or omit the image.')
+                images.append({'mime': row['mime'], 'data': base64.b64encode(content).decode('ascii')})
+            elif row['mime'] == 'text/plain':
+                prompt += '\n\nAttachment ' + row['name'] + ':\n' + content.decode('utf-8')
+            attached.append({'id': row['id'], 'name': row['name'], 'mime': row['mime']})
+        if len(prompt.encode('utf-8')) > 600_000:
+            raise Problem('Attached text exceeds the context limit.')
+        prompt = self.repo.redact(prompt)
+        version = self.accounts.session_version(account_id)
+        if not self.authorized(account_id, version):
+            raise Problem('Current administrative access is required.')
+        run_id = identifier()
+        now = time.time()
+        with self.lock:
+            self.ensure_idle()
+            with self.repo.store.transaction() as db:
+                unfinished = db.execute("SELECT 1 FROM runs JOIN chats ON chats.id=runs.chat_id "
+                    "WHERE chats.project_id=? AND runs.state IN ('queued','running','waiting','paused','interrupted','pausing','cancelling')",
+                    (chat['project_id'],)).fetchone()
+                if unfinished:
+                    raise Problem('Finish, resume or cancel the existing project job first.')
+                db.execute('INSERT INTO runs(id,chat_id,account_id,connection_id,model,capabilities,session_version,state,approval,created,heartbeat) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,?)', (run_id, chat_id, account_id, connection_id, model, pack(caps), version, 'queued', approval, now, now))
+                self.repo.message(db, chat_id, run_id, {'role': 'user', 'text': prompt, 'images': images, 'attachments': attached})
+            self.launch(run_id, account_id)
+        return run_id
+
+    def ensure_idle(self):
+        if self.worker and self.worker.is_alive():
+            raise Problem('Another agent job is active. Finish or pause it first.')
+
+    def launch(self, run_id, account_id):
+        self.stop = Event()
+        self.stop_state = 'cancelled'
+        self.current = run_id
+        self.worker = Thread(target=self.work, args=(account_id, run_id), daemon=True, name='vibe-agent')
+        try:
+            self.worker.start()
+        except RuntimeError:
+            self.current = None
+            self.finish(self.repo.run(account_id, run_id), 'failed', 'worker_unavailable')
+            raise Problem('The agent worker could not start.') from None
+
+    def control(self, account_id, run_id, action):
+        run = self.repo.run(account_id, run_id)
+        if action == 'resume':
+            with self.lock:
+                self.ensure_idle()
+                if run['state'] not in RESUMABLE:
+                    raise Problem('This job cannot be resumed.')
+                if not self.authorized(account_id, run['session_version']):
+                    raise Problem('This job lost its original authorization. Cancel it and start a new job.')
+                with self.repo.store.transaction() as db:
+                    if db.execute("SELECT 1 FROM calls WHERE run_id=? AND state='uncertain'", (run_id,)).fetchone():
+                        raise Problem('An action may have completed before interruption. Review files, cancel this job and start a new one.')
+                    db.execute("UPDATE runs SET state='queued',code='',heartbeat=? WHERE id=?", (time.time(), run_id))
+                    db.execute("UPDATE calls SET state='pending' WHERE run_id=? AND state='approved'", (run_id,))
+                self.launch(run_id, account_id)
+            return
+        if action not in {'pause', 'cancel'}:
+            raise Problem('Unknown job control action.')
+        with self.lock:
+            if self.current == run_id and self.worker and self.worker.is_alive():
+                self.stop_state = 'paused' if action == 'pause' else 'cancelled'
+                self.stop.set()
+                with self.repo.store.transaction() as db:
+                    db.execute('UPDATE runs SET state=? WHERE id=?', ('pausing' if action == 'pause' else 'cancelling', run_id))
+            elif run['state'] in RESUMABLE | ACTIVE and action == 'cancel':
+                self.finish(run, 'cancelled', 'user_cancelled')
+            elif run['state'] in ACTIVE | RESUMABLE:
+                raise Problem('Wait for the current state change.')
+
+    def decision(self, account_id, run_id, call_id, action, answer=''):
+        run = self.repo.run(account_id, run_id)
+        if not self.authorized(account_id, run['session_version']):
+            raise Problem('This job no longer has current authorization.')
+        if run['state'] != 'waiting':
+            raise Problem('The job is not waiting for a decision.')
+        with self.repo.store.transaction() as db:
+            call = db.execute('SELECT * FROM calls WHERE id=? AND run_id=?', (call_id, run_id)).fetchone()
+            if not call or call['state'] != 'pending':
+                raise Problem('This action was already answered or is unavailable.')
+            if call['name'] == 'ask_user':
+                if action != 'answer':
+                    raise Problem('Answer this question, or cancel the job.')
+                # Redact outside this open transaction (separate connection).
+                state, result = 'answered', text(answer, 16000)
+            elif action in {'approve', 'deny'}:
+                state, result = ('approved', '') if action == 'approve' else ('denied', 'User denied this target for the remainder of this job. Do not retry it.')
+            else:
+                raise Problem('Choose approve or deny.')
+        result = self.repo.redact(result)
+        with self.repo.store.transaction() as db:
+            changed = db.execute("UPDATE calls SET state=?,result=? WHERE id=? AND run_id=? AND state='pending'",
+                (state, result, call_id, run_id)).rowcount
+            if not changed:
+                raise Problem('This action was already answered.')
+        self.repo.event(run_id, 'decision', {'call_id': call_id, 'decision': action})
+
+    def finish(self, run, state, code=''):
+        with self.repo.store.transaction() as db:
+            if state in RESUMABLE:
+                db.execute("UPDATE calls SET state='uncertain' WHERE run_id=? AND state='executing'", (run['id'],))
+            if state not in RESUMABLE:
+                for call in db.execute("SELECT * FROM calls WHERE run_id=? AND state NOT IN ('complete')", (run['id'],)).fetchall():
+                    self.repo.message(db, run['chat_id'], run['id'], {'role': 'tool', 'call_id': call['provider_id'],
+                        'name': call['name'], 'text': 'Job ended; this action was not acknowledged as completed. Review the project before retrying.'})
+                    db.execute("UPDATE calls SET state='complete',result=? WHERE id=?",
+                        ('Job ended without a completed action acknowledgement.', call['id']))
+            db.execute('UPDATE runs SET state=?,code=? WHERE id=?', (state, code, run['id']))
+        self.repo.event(run['id'], 'state', {'state': state, 'code': code})
+
+    def work(self, account_id, run_id):
+        run = self.repo.run(account_id, run_id)
+        started = time.monotonic()
+        try:
+            with self.updates.interactive_operation(self.service_id, account_id, run_id):
+                def checkpoint():
+                    if self.stop.is_set():
+                        raise Stopped(self.stop_state)
+                    if self.updates.stopped.is_set():
+                        raise Stopped('interrupted')
+                    if time.monotonic() - started > MAX_JOB_SECONDS:
+                        raise Problem('The job reached its time limit. Review progress before starting another job.')
+                    state = self.repo.run(account_id, run_id)
+                    if time.time() - state['heartbeat'] > IDLE_SECONDS:
+                        raise Stopped('paused')
+                    if not self.authorized(account_id, run['session_version']):
+                        raise Problem('The initiating account lost access or its session was revoked.')
+                checkpoint()
+                chat = self.repo.chat(account_id, run['chat_id'])
+                tools = Tools(self.repo, chat['project_id'], run['chat_id'], self.workspace, self.sandbox)
+                connection = self.repo.connection(account_id, run['connection_id'], secret=True)
+                system = (Path(__file__).parent / 'docs' / 'agent.md').read_text(encoding='utf-8')
+                for path in ('AGENTS.md', 'DodoStack-service-template/foragentsdevelopingaservice.md'):
+                    try:
+                        system += '\n\n' + path + ':\n' + self.workspace.read(path).decode('utf-8')[:100_000]
+                    except Problem:
+                        pass
+                system += '\n\nProject instructions:\n' + chat['instructions']
+                system = self.repo.redact(system)
+                for step in range(MAX_STEPS):
+                    checkpoint()
+                    self.set_state(run_id, 'running')
+                    self.process_calls(run, tools, checkpoint)
+                    checkpoint()
+                    with self.repo.store.transaction() as db:
+                        total = db.execute('SELECT count(*) FROM messages WHERE chat_id=?', (run['chat_id'],)).fetchone()[0]
+                        rows = db.execute('SELECT body FROM messages WHERE chat_id=? ORDER BY id LIMIT 500', (run['chat_id'],)).fetchall()
+                    if total > 500:
+                        raise Problem('This conversation reached its history limit. Start another conversation in this project.')
+                    # A credential could have been configured after an older
+                    # user message was saved. Recheck the whole outbound context.
+                    history = json.loads(self.repo.redact(pack([json.loads(row[0]) for row in rows])))
+                    if len(pack(history).encode('utf-8')) > 6 * 1024 * 1024:
+                        raise Problem('Conversation context is too large. Start another conversation in this project.')
+                    self.repo.event(run_id, 'activity', {'message': 'Requesting model response', 'step': step + 1})
+                    buffer = ''
+                    def delta(value):
+                        nonlocal buffer
+                        buffer += value
+                        # Keep a complete maximum-length credential back so a
+                        # secret split between streaming chunks cannot leak.
+                        if len(buffer) > 8192:
+                            cut = len(buffer) - 4096
+                            # Do not split any configured credential at the cut.
+                            with self.repo.store.transaction() as db:
+                                refs = [row[0] for row in db.execute('SELECT secret_ref FROM connections')]
+                            for ref in refs:
+                                key = self.repo.read_secret(ref)
+                                if key:
+                                    index = buffer.find(key, max(0, cut - len(key)))
+                                    if index >= 0 and index < cut < index + len(key):
+                                        cut = index
+                            if cut:
+                                self.repo.event(run_id, 'delta', {'text': buffer[:cut]})
+                                buffer = buffer[cut:]
+                    result = providers.complete(connection, run['model'], system, history, DEFINITIONS, delta, checkpoint)
+                    checkpoint()
+                    result = json.loads(self.repo.redact(pack(result)))
+                    if buffer:
+                        self.repo.event(run_id, 'delta', {'text': buffer})
+                    self.record_response(run, result, tools)
+                    if not result.get('calls'):
+                        self.finish(run, 'done')
+                        return
+                raise Problem('The job reached its model-turn limit. Review progress before continuing in another job.')
+        except Stopped as error:
+            self.finish(run, error.state, 'user_or_connection_interrupted')
+        except (Problem, UpdateError) as error:
+            self.repo.event(run_id, 'error', {'message': str(error)})
+            self.finish(run, 'failed', 'job_failed')
+        except Exception:
+            # Provider/command/file exceptions can carry sensitive contents.
+            self.repo.event(run_id, 'error', {'message': 'The job failed unexpectedly. Review its last action and the project files.'})
+            self.finish(run, 'failed', 'unexpected_failure')
+        finally:
+            with self.lock:
+                self.current = None
+
+    def set_state(self, run_id, state):
+        with self.repo.store.transaction() as db:
+            db.execute('UPDATE runs SET state=? WHERE id=?', (state, run_id))
+
+    def record_response(self, run, result, tools):
+        calls = []
+        seen = set()
+        for call in result.get('calls', []):
+            if not isinstance(call.get('id'), str) or not call['id'] or call['id'] in seen:
+                raise Problem('The model returned duplicate or invalid tool references.')
+            seen.add(call['id'])
+            guard = validate(call['name'], call['args'])
+            calls.append((identifier(), run['id'], call['id'], call['name'], pack(call['args']),
+                          'pending', guard, time.time()))
+        with self.repo.store.transaction() as db:
+            self.repo.message(db, run['chat_id'], run['id'], result)
+            for record in calls:
+                db.execute('INSERT INTO calls(id,run_id,provider_id,name,args,state,guard,created) VALUES (?,?,?,?,?,?,?,?)', record)
+        self.repo.event(run['id'], 'assistant', {'text': result.get('text', '')})
+
+    def process_calls(self, run, tools, checkpoint):
+        with self.repo.store.transaction() as db:
+            calls = [dict(row) for row in db.execute("SELECT * FROM calls WHERE run_id=? AND state!='complete' ORDER BY created,id", (run['id'],))]
+            denied = {row[0] for row in db.execute("SELECT guard FROM calls WHERE run_id=? AND state IN ('denied','complete') AND result LIKE 'User denied%'", (run['id'],))}
+            denied_reads = db.execute("SELECT args FROM calls WHERE run_id=? AND name='read_file' AND "
+                "state IN ('denied','complete') AND result LIKE 'User denied%'", (run['id'],)).fetchall()
+        tools.blocked_reads.update((json.loads(row[0])['scope'], canonical(json.loads(row[0])['path'])) for row in denied_reads)
+        for call in calls:
+            checkpoint()
+            args = json.loads(call['args'])
+            name = call['name']
+            if call['state'] == 'uncertain':
+                raise Problem('An interrupted action has an unknown outcome. Review and cancel this job before continuing.')
+            if call['guard'] in denied:
+                self.complete_call(run, call, 'User denied this target for the remainder of this job. Do not retry it.')
+                continue
+            auto = (run['approval'] == 'mutations' and name not in MUTATIONS and name != 'ask_user')
+            if call['state'] == 'pending' and not auto:
+                preview = tools.preview(name, args)
+                self.repo.event(run['id'], 'approval', {'call_id': call['id'], 'name': name, 'args': args, 'preview': preview})
+                self.set_state(run['id'], 'waiting')
+                while True:
+                    checkpoint()
+                    with self.repo.store.transaction() as db:
+                        call = dict(db.execute('SELECT * FROM calls WHERE id=?', (call['id'],)).fetchone())
+                    if call['state'] != 'pending':
+                        break
+                    time.sleep(0.2)
+                self.set_state(run['id'], 'running')
+            if call['state'] == 'denied':
+                denied.add(call['guard'])
+                if name == 'read_file':
+                    tools.blocked_reads.add((args['scope'], canonical(args['path'])))
+                self.complete_call(run, call, call['result'])
+                continue
+            if call['state'] == 'answered':
+                self.complete_call(run, call, call['result'])
+                continue
+            checkpoint()
+            with self.repo.store.transaction() as db:
+                db.execute("UPDATE calls SET state='executing' WHERE id=?", (call['id'],))
+            try:
+                output = tools.execute(name, args, checkpoint)
+                result = self.repo.redact(pack(output))
+            except Problem as error:
+                result = pack({'error': str(error)})
+            self.complete_call(run, call, result)
+            if name == 'request_host_change':
+                raise Problem('The agent needs a host change. Review its explanation and use a separate trusted developer task.')
+
+    def complete_call(self, run, call, result):
+        result = self.repo.redact(result)[:180_000]
+        with self.repo.store.transaction() as db:
+            db.execute("UPDATE calls SET state='complete',result=? WHERE id=?", (result, call['id']))
+            self.repo.message(db, run['chat_id'], run['id'], {'role': 'tool', 'call_id': call['provider_id'],
+                               'name': call['name'], 'text': result})
+        self.repo.event(run['id'], 'tool_result', {'call_id': call['id'], 'name': call['name'], 'result': result})

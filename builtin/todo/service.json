@@ -10,6 +10,7 @@
     "ülesanded"
   ],
   "admin_label": null,
+  "admin_only": false,
   "order": 20,
   "backup": {
     "description": "Tasks, projects, sections, labels, recurrence settings and local configuration.",

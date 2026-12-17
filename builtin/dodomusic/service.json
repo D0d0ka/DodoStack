@@ -6,6 +6,7 @@
   "logo": "static/logo.png",
   "search_aliases": ["music", "muusika", "songs", "playlists"],
   "admin_label": "Dodo Music imports",
+  "admin_only": false,
   "order": 45,
   "backup": {
     "description": "Music, artwork, channels, playlists, import jobs and local configuration.",

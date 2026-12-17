@@ -1,0 +1,572 @@
+"""Isolated agent, filesystem, provider, publication and HTTP regressions."""
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import patch
+
+from dodo.services import discover_services, ServiceConfigError
+from dodo.servicestore import ServiceStore, source_revision, StoreError
+from dodo.updates import UpdateManager, UpdateError
+from builtin.vibeyourdodostack.engine import Engine
+from builtin.vibeyourdodostack.filesystem import SourceTree, WorkspaceSource, MAX_FILE
+from builtin.vibeyourdodostack.models import Repository, Problem, identifier, pack
+from builtin.vibeyourdodostack import providers
+from builtin.vibeyourdodostack.sandbox import Sandbox
+
+REPO = Path(__file__).resolve().parents[1]
+
+
+def wait_for(predicate, timeout=8):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        value = predicate()
+        if value:
+            return value
+        time.sleep(0.02)
+    raise AssertionError('Timed out waiting for fixture state')
+
+
+class Temporary(unittest.TestCase):
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='dodo-vibe-')
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+
+
+class FileTests(Temporary):
+    def test_instance_root_cannot_be_redirected_by_a_symbolic_link(self):
+        outside = self.root / 'outside'
+        outside.mkdir()
+        (self.root / 'instance').symlink_to(outside, target_is_directory=True)
+        repository = Repository(self.root / 'instance')
+        with self.assertRaises(Problem):
+            repository.prepare()
+        self.assertEqual(list(outside.iterdir()), [])
+
+    def test_scoped_files_revisions_links_special_files_and_limits(self):
+        tree = SourceTree(self.root / 'project')
+        tree.write('nested/a.py', b'first\n', 'new')
+        current = hashlib.sha256(b'first\n').hexdigest()
+        tree.write('nested/a.py', b'second\n', current)
+        with self.assertRaises(Problem):
+            tree.write('nested/a.py', b'wrong', current)
+        self.assertEqual(tree.read('nested/a.py'), b'second\n')
+        for path in ('../outside.py', '/etc/passwd', 'nested/../outside.py', 'nested//a.py',
+                     '.env', 'instance/a.py', '.git/config', 'nested\\a.py', 'vault.key', 'secrets.json'):
+            with self.subTest(path=path), self.assertRaises(Problem):
+                tree.write(path, b'blocked')
+        outside = self.root / 'private.py'
+        outside.write_text('private fixture')
+        (tree.root / 'link.py').symlink_to(outside)
+        os.link(outside, tree.root / 'hard.py')
+        (tree.root / 'directory').symlink_to(self.root, target_is_directory=True)
+        os.mkfifo(tree.root / 'pipe.py')
+        for path in ('link.py', 'hard.py', 'directory/private.py', 'pipe.py'):
+            for operation in (lambda: tree.read(path), lambda: tree.write(path, b'blocked')):
+                with self.subTest(path=path), self.assertRaises(Problem):
+                    operation()
+        self.assertEqual(outside.read_text(), 'private fixture')
+        self.assertNotIn('hard.py', tree.files())
+        with self.assertRaises(Problem):
+            tree.write('large.py', b'x' * (MAX_FILE + 1))
+        revision = hashlib.sha256(tree.read('nested/a.py')).hexdigest()
+        tree.delete('nested/a.py', revision)
+        self.assertFalse((tree.root / 'nested/a.py').exists())
+
+    def test_source_inventory_excludes_runtime_and_manifest_data(self):
+        service = self.root / 'services/example'
+        service.mkdir(parents=True)
+        (service / 'app.py').write_text('app = None\n')
+        (service / 'logo.png').write_bytes(b'png')
+        (service / 'service.json').write_text(pack(dict(id='example', name='Example', description='Fixture',
+            entrypoint='app:app', logo='logo.png', backup={'description': 'Data', 'paths': [{'path': '/custom-private', 'kind': 'directory'}]})))
+        for relative in ('.env', 'instance/secret.txt', 'custom-private/personal.json', 'uploads/photo.png', 'server.key', 'data.sqlite3'):
+            file = service / relative
+            file.parent.mkdir(parents=True, exist_ok=True)
+            file.write_text('private fixture')
+        (self.root / '.env').write_text('ROOT_SECRET=private')
+        (self.root / 'server.py').write_text('SOURCE = True\n')
+        source = WorkspaceSource(self.root)
+        inventory = source.inventory()
+        self.assertIn('server.py', inventory)
+        self.assertIn('services/example/app.py', inventory)
+        self.assertFalse(any('private' in path or '.env' in path or '.key' in path for path in inventory))
+        with self.assertRaises(Problem):
+            source.read('services/example/custom-private/personal.json')
+        copy = self.root / 'snapshot'
+        source.copy_to(copy)
+        self.assertTrue((copy / 'services/example/app.py').is_file())
+        self.assertFalse((copy / 'services/example/instance').exists())
+
+    def test_admin_only_manifest_is_strict(self):
+        shutil.copytree(REPO / 'builtin/vibeyourdodostack', self.root / 'vibe', ignore=shutil.ignore_patterns('instance', '__pycache__'))
+        found = discover_services(self.root)
+        self.assertTrue(found['vibeyourdodostack'].admin_only)
+        path = self.root / 'vibe/service.json'
+        data = json.loads(path.read_text())
+        del data['admin_label']
+        path.write_text(pack(data))
+        with self.assertRaises(ServiceConfigError):
+            discover_services(self.root)
+
+
+class Accounts:
+    def __init__(self):
+        self.allowed = True
+        self.version = 1
+    def account(self, account):
+        return {'id': account, 'approved': True, 'is_owner': self.allowed}
+    def session_version(self, account):
+        return self.version
+    def needs_terms(self, account):
+        return False
+
+
+class EngineTests(Temporary):
+    def setUp(self):
+        super().setUp()
+        self.repo = Repository(self.root / 'instance')
+        self.updates = UpdateManager(self.root)
+        self.accounts = Accounts()
+        self.engine = Engine(self.repo, root=self.root, updates=self.updates, accounts=self.accounts, service_id='vibeyourdodostack')
+        self.project_id, self.chat_id, self.connection_id = [identifier() for _ in range(3)]
+        self.key = 'fixture-provider-credential-abcdef'
+        ref = self.repo.save_secret(self.key)
+        with self.repo.store.transaction() as db:
+            db.execute('INSERT INTO projects VALUES (?,?,?,?,?)', (self.project_id, 1, 'Fixture', '', time.time()))
+            db.execute('INSERT INTO chats VALUES (?,?,?,?)', (self.chat_id, self.project_id, 'Build', time.time()))
+            db.execute('INSERT INTO connections(id,account_id,name,provider,endpoint,secret_ref) VALUES (?,?,?,?,?,?)',
+                       (self.connection_id, 1, 'Fixture', 'openai', providers.DEFAULTS['openai'], ref))
+        self.tree = SourceTree(self.repo.project_dir(self.project_id))
+        self.tree.write('README.md', b'Initial\n')
+        self.addCleanup(self.stop_worker)
+
+    def stop_worker(self):
+        if self.engine.worker and self.engine.worker.is_alive():
+            self.engine.stop.set()
+            self.engine.worker.join(5)
+
+    def start(self, responder, approval='all'):
+        self.provider_patch = patch('builtin.vibeyourdodostack.engine.providers.complete', side_effect=responder)
+        self.provider_patch.start()
+        self.addCleanup(self.provider_patch.stop)
+        return self.engine.start(1, self.chat_id, self.connection_id, 'gpt-4.1', 'Build a fixture ' + self.key, approval)
+
+    def pending(self, run_id, name):
+        def find():
+            with self.repo.store.transaction() as db:
+                row = db.execute("SELECT calls.* FROM calls JOIN runs ON runs.id=calls.run_id "
+                    "WHERE run_id=? AND name=? AND calls.state='pending' AND runs.state='waiting'", (run_id, name)).fetchone()
+            return dict(row) if row else None
+        return wait_for(find)
+
+    def done(self, run_id):
+        self.engine.worker.join(8)
+        self.assertFalse(self.engine.worker.is_alive())
+        self.assertFalse(self.updates.maintenance)
+        self.assertIsNone(self.updates.interactive_job)
+        self.assertTrue(self.updates.operation.acquire(blocking=False))
+        self.updates.operation.release()
+        return self.repo.run(1, run_id)
+
+    def test_real_loop_approvals_questions_revisions_and_secret_redaction(self):
+        responses = iter([
+            {'role': 'assistant', 'text': 'Creating a view', 'calls': [{'id': 'w1', 'name': 'write_file', 'args': {'path': 'view.py', 'content': 'VALUE = 1\n', 'expected': 'new'}}]},
+            {'role': 'assistant', 'text': 'A question', 'calls': [{'id': 'q1', 'name': 'ask_user', 'args': {'question': 'Which color?'}}]},
+            {'role': 'assistant', 'text': 'Finished ' + self.key, 'calls': []},
+        ])
+        def responder(connection, model, system, history, tools, delta, checkpoint):
+            self.assertNotIn(self.key, pack(history))
+            result = next(responses)
+            delta(result['text'])
+            return result
+        run_id = self.start(responder)
+        call = self.pending(run_id, 'write_file')
+        self.assertFalse((self.tree.root / 'view.py').exists())
+        self.assertTrue(self.updates.maintenance)
+        with self.assertRaises(Problem):
+            self.engine.decision(2, run_id, call['id'], 'approve')
+        self.engine.decision(1, run_id, call['id'], 'approve')
+        with self.assertRaises(Problem):
+            self.engine.decision(1, run_id, call['id'], 'approve')
+        question = self.pending(run_id, 'ask_user')
+        self.assertEqual(self.tree.read('view.py'), b'VALUE = 1\n')
+        self.engine.decision(1, run_id, question['id'], 'answer', 'Green')
+        self.assertEqual(self.done(run_id)['state'], 'done')
+        with self.repo.store.transaction() as db:
+            content = pack([tuple(row) for row in db.execute('SELECT body FROM events')])
+            content += pack([tuple(row) for row in db.execute('SELECT body FROM messages')])
+        self.assertNotIn(self.key, content)
+        self.assertIn('credential removed', content)
+        self.assertIn('Green', content)
+        credentials = list((self.repo.instance / 'credentials').iterdir())
+        self.assertEqual(credentials[0].stat().st_mode & 0o777, 0o600)
+
+    def test_denial_blocks_same_target_across_mutation_tools_and_changed_args(self):
+        revision = hashlib.sha256(self.tree.read('README.md')).hexdigest()
+        responses = iter([
+            {'role': 'assistant', 'text': '', 'calls': [{'id': 'first', 'name': 'write_file', 'args': {'path': 'README.md', 'content': 'Denied\n', 'expected': revision}}]},
+            {'role': 'assistant', 'text': '', 'calls': [{'id': 'retry', 'name': 'delete_file', 'args': {'path': 'readme.md', 'expected': revision}}]},
+            {'role': 'assistant', 'text': 'Stopped changing that target', 'calls': []},
+        ])
+        run_id = self.start(lambda *args: next(responses))
+        call = self.pending(run_id, 'write_file')
+        self.engine.decision(1, run_id, call['id'], 'deny')
+        self.assertEqual(self.done(run_id)['state'], 'done')
+        self.assertEqual(self.tree.read('README.md'), b'Initial\n')
+        with self.repo.store.transaction() as db:
+            rows = db.execute('SELECT result FROM calls WHERE run_id=?', (run_id,)).fetchall()
+        self.assertEqual(len(rows), 2)
+        self.assertTrue(all(row[0].startswith('User denied') for row in rows))
+
+    def test_denied_reads_cannot_be_retrieved_by_search_or_commands(self):
+        responses = iter([
+            {'role': 'assistant', 'text': '', 'calls': [{'id': 'read', 'name': 'read_file', 'args': {'scope': 'project', 'path': 'README.md'}}]},
+            {'role': 'assistant', 'text': '', 'calls': [{'id': 'search', 'name': 'search_files', 'args': {'scope': 'project', 'query': 'Initial'}}]},
+            {'role': 'assistant', 'text': '', 'calls': [{'id': 'check', 'name': 'run_checks', 'args': {'command': 'cat README.md'}}]},
+            {'role': 'assistant', 'text': 'Finished independent work', 'calls': []},
+        ])
+        with patch.object(self.engine.sandbox, 'run', side_effect=AssertionError('Denied reads must not reach a command')):
+            run_id = self.start(lambda *args: next(responses))
+            self.engine.decision(1, run_id, self.pending(run_id, 'read_file')['id'], 'deny')
+            self.engine.decision(1, run_id, self.pending(run_id, 'search_files')['id'], 'approve')
+            self.engine.decision(1, run_id, self.pending(run_id, 'run_checks')['id'], 'approve')
+            self.assertEqual(self.done(run_id)['state'], 'done')
+        with self.repo.store.transaction() as db:
+            search = db.execute("SELECT result FROM calls WHERE run_id=? AND name='search_files'", (run_id,)).fetchone()[0]
+            check = db.execute("SELECT result FROM calls WHERE run_id=? AND name='run_checks'", (run_id,)).fetchone()[0]
+        self.assertEqual(search, '[]')
+        self.assertIn('indirectly read', check)
+
+    def test_pause_resume_requires_fresh_approval_and_never_replays_on_restart(self):
+        responses = iter([
+            {'role': 'assistant', 'text': '', 'calls': [{'id': 'w', 'name': 'write_file', 'args': {'path': 'new.py', 'content': 'OK=1\n', 'expected': 'new'}}]},
+            {'role': 'assistant', 'text': 'Done', 'calls': []}])
+        run_id = self.start(lambda *args: next(responses))
+        first = self.pending(run_id, 'write_file')
+        self.engine.control(1, run_id, 'pause')
+        self.assertEqual(self.done(run_id)['state'], 'paused')
+        self.assertFalse((self.tree.root / 'new.py').exists())
+        self.engine.control(1, run_id, 'resume')
+        call = self.pending(run_id, 'write_file')
+        self.assertEqual(call['id'], first['id'])
+        self.engine.decision(1, run_id, call['id'], 'approve')
+        self.assertEqual(self.done(run_id)['state'], 'done')
+        self.assertEqual(self.tree.read('new.py'), b'OK=1\n')
+        with self.repo.store.transaction() as db:
+            db.execute("UPDATE runs SET state='running' WHERE id=?", (run_id,))
+            db.execute("UPDATE calls SET state='executing' WHERE run_id=?", (run_id,))
+        self.repo.recover()
+        self.assertEqual(self.repo.run(1, run_id)['state'], 'interrupted')
+        with self.assertRaisesRegex(Problem, 'may have completed'):
+            self.engine.control(1, run_id, 'resume')
+        self.engine.control(1, run_id, 'cancel')
+        self.assertEqual(self.repo.run(1, run_id)['state'], 'cancelled')
+
+    def test_permission_revocation_and_lost_browser_release_maintenance(self):
+        result = {'role': 'assistant', 'text': '', 'calls': [{'id': 'q', 'name': 'ask_user', 'args': {'question': 'Continue?'}}]}
+        run_id = self.start(lambda *args: result)
+        self.pending(run_id, 'ask_user')
+        self.accounts.allowed = False
+        self.assertEqual(self.done(run_id)['state'], 'failed')
+        self.accounts.allowed = True
+        run_id = self.engine.start(1, self.chat_id, self.connection_id, 'gpt-4.1', 'Next')
+        self.pending(run_id, 'ask_user')
+        with self.repo.store.transaction() as db:
+            db.execute('UPDATE runs SET heartbeat=? WHERE id=?', (time.time() - 301, run_id))
+        self.assertEqual(self.done(run_id)['state'], 'paused')
+
+    def test_project_concurrency_and_host_change_do_not_grant_host_writes(self):
+        result = {'role': 'assistant', 'text': '', 'calls': [{'id': 'q', 'name': 'ask_user', 'args': {'question': 'Wait'}}]}
+        run_id = self.start(lambda *args: result)
+        self.pending(run_id, 'ask_user')
+        with self.assertRaises(Problem):
+            self.engine.start(1, self.chat_id, self.connection_id, 'gpt-4.1', 'Conflicting job')
+        self.engine.control(1, run_id, 'cancel')
+        self.done(run_id)
+        self.provider_patch.stop()
+        with patch('builtin.vibeyourdodostack.engine.providers.complete', return_value={'role': 'assistant', 'text': 'Missing API',
+              'calls': [{'id': 'host', 'name': 'request_host_change', 'args': {'reason': 'Need another host API'}}]}):
+            run_id = self.engine.start(1, self.chat_id, self.connection_id, 'gpt-4.1', 'Request host support', 'mutations')
+            self.assertEqual(self.done(run_id)['state'], 'failed')
+        self.assertFalse((self.root / 'server.py').exists())
+
+    def test_provider_failure_never_executes_partial_tool(self):
+        def fail(*args):
+            raise Problem('The provider failed safely.')
+        run_id = self.start(fail)
+        self.assertEqual(self.done(run_id)['state'], 'failed')
+        self.assertEqual(self.tree.files(), ['README.md'])
+
+    def test_credentials_configured_after_old_messages_are_still_redacted(self):
+        with self.repo.store.transaction() as db:
+            self.repo.message(db, self.chat_id, None, {'role': 'user', 'text': 'Earlier text ' + self.key})
+        def responder(connection, model, system, history, tools, delta, checkpoint):
+            self.assertNotIn(self.key, pack(history))
+            self.assertIn('[credential removed]', pack(history))
+            return {'role': 'assistant', 'text': 'Checked', 'calls': []}
+        run_id = self.start(responder)
+        self.assertEqual(self.done(run_id)['state'], 'done')
+
+
+class ProviderTests(unittest.TestCase):
+    def test_copilot_uses_tool_free_official_sdk_contract_and_local_approvals(self):
+        import types
+        calls = {}
+        class FakeSession:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def send_and_wait(self, prompt, **kwargs):
+                calls['prompt'] = prompt
+                return types.SimpleNamespace(data=types.SimpleNamespace(content=pack({'text': 'A proposal',
+                    'calls': [{'name': 'write_file', 'args': {'path': 'app.py', 'content': 'VALUE=1\n', 'expected': 'new'}}]})))
+        class FakeClient:
+            def __init__(self, **options): calls['client'] = options
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def create_session(self, **options):
+                calls['session'] = options
+                acquired = await options['github']['token_provider']({'host': 'github.com'})
+                assert acquired['accessToken'] == 'fixture-copilot-token'
+                return FakeSession()
+        class Runtime:
+            @staticmethod
+            def for_tcp(host, port, **kwargs):
+                assert host == '127.0.0.1' and port == 4321
+                return 'isolated-runtime'
+        sdk = types.ModuleType('copilot')
+        sdk.CopilotClient, sdk.RuntimeConnection = FakeClient, Runtime
+        rpc = types.ModuleType('copilot.rpc')
+        rpc.PermissionDecisionReject = type('Reject', (), {})
+        with patch.dict(sys.modules, {'copilot': sdk, 'copilot.rpc': rpc}), patch.object(providers.importlib.util, 'find_spec', return_value=object()), \
+             patch.dict(os.environ, {'VIBE_COPILOT_RUNTIME': '127.0.0.1:4321'}):
+            result = providers.complete({'provider': 'copilot', 'key': 'fixture-copilot-token'}, 'fixture', 'System',
+                [{'role': 'user', 'text': 'Build'}], [], lambda value: None, lambda: None)
+        self.assertEqual(calls['client']['mode'], 'empty')
+        self.assertEqual(calls['session']['tools']['available_tools'], [])
+        self.assertFalse(calls['session']['skills']['enabled'])
+        self.assertFalse(calls['session']['git']['enable_host_git_operations'])
+        self.assertEqual(calls['session']['hooks']['handlers']['on_pre_tool_use']()['permissionDecision'], 'deny')
+        self.assertEqual(result['calls'][0]['name'], 'write_file')
+        self.assertNotIn('fixture-copilot-token', calls['prompt'])
+
+    def test_native_tool_history_images_and_gemini_signatures(self):
+        history = [{'role': 'user', 'text': 'Build', 'images': [{'mime': 'image/png', 'data': 'aW1hZ2U='}]},
+            {'role': 'assistant', 'text': '', 'calls': [{'id': 'tool1', 'name': 'list_files', 'args': {'scope': 'project'}}],
+             '_gemini': [{'functionCall': {'name': 'list_files', 'args': {'scope': 'project'}}, 'thoughtSignature': 'signature-fixture'}]},
+            {'role': 'tool', 'call_id': 'tool1', 'name': 'list_files', 'text': '["app.py"]'}]
+        for provider in ('openai', 'anthropic', 'gemini', 'ollama', 'ollama_cloud'):
+            path, data = providers.build_request({'provider': provider}, 'fixture-model', 'System', history, [])
+            self.assertIn('Build', pack(data))
+            self.assertIn('aW1hZ2U=', pack(data))
+            self.assertIn('list_files', pack(data))
+            if provider == 'gemini':
+                self.assertIn('signature-fixture', pack(data))
+        self.assertIsNone(providers.model_capabilities('openai', 'unknown-model')['images'])
+        self.assertFalse(providers.model_capabilities('copilot', 'any')['images'])
+        self.assertTrue(providers.model_capabilities('ollama', 'fixture', {'capabilities': ['tools', 'vision']})['images'])
+
+    def test_http_endpoint_secrets_and_missing_copilot_are_not_fake_success(self):
+        for provider in ('openai', 'anthropic', 'gemini', 'ollama_cloud'):
+            with self.assertRaises(Problem):
+                providers.endpoint(provider, 'https://attacker.invalid/api')
+        with self.assertRaises(Problem):
+            providers.endpoint('ollama', 'http://169.254.169.254/api')
+        with patch.dict(os.environ, {'VIBE_COPILOT_RUNTIME': ''}):
+            with self.assertRaisesRegex(Problem, 'optional official SDK'):
+                providers.models({'provider': 'copilot'})
+        connection = {'provider': 'openai', 'endpoint': providers.DEFAULTS['openai'], 'key': 'private-fixture-key'}
+        with providers._session(connection) as session:
+            self.assertFalse(session.trust_env)
+            self.assertEqual(session.headers['Authorization'], 'Bearer private-fixture-key')
+
+    def test_streams_are_bounded_and_incomplete_calls_never_return(self):
+        class FakeResponse:
+            status_code = 200
+            def __init__(self, lines):
+                import io
+                stream = io.BytesIO(b'\n'.join(lines) + b'\n')
+                class Raw:
+                    def read1(self, amount, **kwargs): return stream.read(amount)
+                self.raw = Raw()
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+        class FakeSession:
+            def __init__(self, lines): self.lines = lines
+            def __enter__(self): return self
+            def __exit__(self, *args): pass
+            def post(self, *args, **kwargs): return FakeResponse(self.lines)
+        def line(value): return b'data: ' + json.dumps(value).encode()
+        samples = {
+            'openai': [line({'type': 'response.output_text.delta', 'delta': 'Hi'}), line({'type': 'response.completed',
+                'response': {'status': 'completed', 'output': [{'type': 'function_call', 'call_id': 'call1', 'name': 'list_files', 'arguments': '{"scope":"project"}'}]}})],
+            'anthropic': [line({'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'tool_use', 'id': 'call1', 'name': 'list_files'}}),
+                line({'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'input_json_delta', 'partial_json': '{"scope":"project"}'}}),
+                line({'type': 'message_delta', 'delta': {'stop_reason': 'tool_use'}})],
+            'gemini': [line({'candidates': [{'content': {'parts': [{'functionCall': {'name': 'list_files', 'args': {'scope': 'project'}}, 'thoughtSignature': 'fixture'}]}, 'finishReason': 'STOP'}]})],
+            'ollama': [json.dumps({'message': {'tool_calls': [{'function': {'name': 'list_files', 'arguments': {'scope': 'project'}}}]}, 'done': True, 'done_reason': 'stop'}).encode()],
+        }
+        for provider, lines in samples.items():
+            with self.subTest(provider=provider), patch.object(providers, '_session', return_value=FakeSession(lines)):
+                result = providers.complete({'provider': provider, 'endpoint': 'http://fixture.invalid'}, 'fixture', '', [], [], lambda x: None, lambda: None)
+                self.assertEqual(result['calls'][0]['args'], {'scope': 'project'})
+        unfinished = [line({'type': 'response.function_call_arguments.delta', 'delta': '{'}), b'data: [DONE]']
+        with patch.object(providers, '_session', return_value=FakeSession(unfinished)), self.assertRaises(Problem):
+            providers.complete({'provider': 'openai', 'endpoint': ''}, 'fixture', '', [], [], lambda x: None, lambda: None)
+
+
+class MaintenanceAndSandboxTests(Temporary):
+    def test_interactive_lease_is_bound_to_exact_job_and_releases_on_failure(self):
+        manager = UpdateManager(self.root)
+        with self.assertRaisesRegex(RuntimeError, 'fixture'):
+            with manager.interactive_operation('vibeyourdodostack', 7, 'job'):
+                self.assertTrue(manager.maintenance)
+                with manager.request_slot() as allowed: self.assertFalse(allowed)
+                with manager.request_slot(interactive=('vibeyourdodostack', 7, 'job')) as allowed:
+                    self.assertTrue(allowed)
+                    self.assertEqual(manager.active_requests, 0)
+                with manager.request_slot(interactive=('vibeyourdodostack', 7, 'old')) as allowed: self.assertFalse(allowed)
+                with self.assertRaises(UpdateError):
+                    with manager.interactive_operation('other', 8, 'other-job'): pass
+                raise RuntimeError('fixture')
+        self.assertFalse(manager.maintenance)
+        self.assertIsNone(manager.interactive_job)
+        self.assertTrue(manager.operation.acquire(blocking=False))
+        manager.operation.release()
+
+    def test_sandbox_has_no_host_fallback_or_live_mount(self):
+        with patch('builtin.vibeyourdodostack.sandbox.shutil.which', return_value=None):
+            sandbox = Sandbox()
+        self.assertFalse(sandbox.status()['available'])
+        with self.assertRaisesRegex(Problem, 'unavailable'):
+            sandbox.run(None, None, 'echo forbidden', lambda: None)
+        sandbox.executable = '/fixture/docker'
+        command = sandbox.command('fixture', '/tmp/disposable-source')
+        for flag in ('--network=none', '--read-only', '--cap-drop=ALL', '--user=65534:65534', '--pull=never'):
+            self.assertIn(flag, command)
+        self.assertFalse(any('docker.sock' in value for value in command))
+        self.assertNotIn('--privileged', command)
+        self.assertEqual(sum(value.startswith('type=bind') for value in command), 1)
+
+
+class ProviderHTTPTests(unittest.TestCase):
+    def test_real_loopback_ollama_discovery_capabilities_and_stream(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        requests_seen = []
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.reply({'models': [{'name': 'fixture-model'}]})
+            def do_POST(self):
+                value = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                requests_seen.append((self.path, value))
+                if self.path == '/api/show':
+                    self.reply({'capabilities': ['tools', 'vision']})
+                else:
+                    content = json.dumps({'message': {'content': 'Fixture response', 'tool_calls': [
+                        {'function': {'name': 'list_files', 'arguments': {'scope': 'project'}}}]}, 'done': True, 'done_reason': 'stop'}).encode() + b'\n'
+                    self.reply(content, raw=True)
+            def reply(self, value, raw=False):
+                content = value if raw else json.dumps(value).encode()
+                self.send_response(200)
+                self.send_header('Content-Type', 'application/x-ndjson' if raw else 'application/json')
+                self.send_header('Content-Length', str(len(content)))
+                self.end_headers(); self.wfile.write(content)
+            def log_message(self, *args): pass
+        httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        worker = threading.Thread(target=httpd.serve_forever, daemon=True); worker.start()
+        try:
+            connection = {'provider': 'ollama', 'endpoint': f'http://127.0.0.1:{httpd.server_port}/api', 'key': ''}
+            self.assertEqual(providers.models(connection)[0]['id'], 'fixture-model')
+            self.assertTrue(providers.capabilities(connection, 'fixture-model')['images'])
+            result = providers.complete(connection, 'fixture-model', 'System', [{'role': 'user', 'text': 'Hello'}],
+                [], lambda value: None, lambda: None)
+            self.assertEqual(result['text'], 'Fixture response')
+            self.assertEqual(result['calls'][0]['args'], {'scope': 'project'})
+            self.assertEqual(requests_seen[-1][1]['messages'][0]['role'], 'system')
+        finally:
+            httpd.shutdown(); httpd.server_close(); worker.join()
+
+
+class LocalPublicationTests(Temporary):
+    def setUp(self):
+        super().setUp()
+        self.updates = UpdateManager(self.root)
+        self.restarts = []
+        self.updates.restart = lambda: self.restarts.append(self.updates.maintenance)
+        self.store = ServiceStore(self.root, self.updates)
+        self.directory = self.root / 'services/developer/instance/projects/fixture/service'
+        self.directory.mkdir(parents=True)
+        (self.directory / 'app.py').write_text('raise RuntimeError("never import on publication")\n')
+        (self.directory / 'logo.png').write_bytes(b'png')
+        (self.directory / 'service.json').write_text(pack(dict(id='generated', name='Generated', description='Fixture',
+            entrypoint='app:app', logo='logo.png', backup={'description': 'Data', 'paths': [{'path': '/instance', 'kind': 'directory'}]})))
+
+    def source(self):
+        return discover_services(self.directory.parent)['generated']
+
+    def publish(self, installed=''):
+        self.store.start_local_source(self.directory, source_revision(self.source()), installed)
+        wait_for(lambda: not self.store.snapshot()['busy'])
+        self.updates.stopped.clear()
+        self.updates.maintenance = False
+
+    def test_install_update_preserve_data_and_record_path_free_local_provenance(self):
+        self.publish()
+        target = self.root / 'services/generated'
+        self.assertTrue(target.is_dir(), self.store.snapshot())
+        self.assertEqual(self.restarts, [True])
+        recorded = self.store.installations()['generated']
+        self.assertEqual(recorded['kind'], 'local')
+        self.assertNotIn(str(self.directory), pack(recorded))
+        (target / 'instance').mkdir()
+        (target / 'instance/private.txt').write_text('keep personal data')
+        (self.root / 'instance/service-settings.json').write_text(pack({'disabled': ['generated']}))
+        (self.directory / 'app.py').write_text('raise RuntimeError("updated without importing")\n')
+        previous = source_revision(discover_services(self.root / 'services')['generated'])
+        self.publish(previous)
+        self.assertEqual(self.restarts, [True, True], self.store.snapshot())
+        self.assertIn('updated without importing', (target / 'app.py').read_text())
+        self.assertEqual((target / 'instance/private.txt').read_text(), 'keep personal data')
+        self.assertEqual(json.loads((self.root / 'instance/service-settings.json').read_text())['disabled'], ['generated'])
+        self.store.check()
+        self.assertEqual(self.store.snapshot()['checks']['generated']['status'], 'unknown')
+
+    def test_stale_review_and_invalid_python_do_not_publish(self):
+        with self.assertRaises(StoreError):
+            self.store.start_local_source(self.directory, '0' * 64)
+        self.assertFalse(self.updates.maintenance)
+        (self.directory / 'app.py').write_text('not valid python !')
+        self.publish()
+        self.assertFalse((self.root / 'services/generated').exists())
+        self.assertFalse(self.restarts)
+
+
+class HTTPTests(unittest.TestCase):
+    def test_workspace_admin_routes_and_account_isolation(self):
+        from checks.workspace_fixture import copy_workspace
+        with tempfile.TemporaryDirectory(prefix='dodo-vibe-http-') as folder:
+            root = Path(folder).resolve()
+            copy_workspace(REPO, root, activate=False)
+            shutil.copytree(REPO / 'DodoStack-service-template', root / 'DodoStack-service-template',
+                dirs_exist_ok=True, ignore=shutil.ignore_patterns('.git', '.env', 'instance', '__pycache__'))
+            shutil.copytree(REPO / 'builtin/vibeyourdodostack', root / 'services/vibeyourdodostack',
+                ignore=shutil.ignore_patterns('instance', '.env', '__pycache__'))
+            env = {key: value for key, value in os.environ.items()
+                   if not key.startswith(('DODO_', '_DODO_', 'VIBE_'))
+                   and key not in {'SOURCE', 'PYTHONPATH', 'DATABASE_URL', 'UPLOAD_FOLDER'}}
+            env['DODO_SECRET_KEY'] = 'isolated-vibe-fixture-key'
+            result = subprocess.run([sys.executable, '-c', (REPO / 'checks/vibe_http_fixture.py').read_text()],
+                cwd=root, env=env, capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+
+if __name__ == '__main__':
+    unittest.main()
