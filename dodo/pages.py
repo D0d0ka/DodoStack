@@ -277,7 +277,7 @@ def admin_navigation(tabs, selected="", *, accounts=True, owner=False):
 
 
 def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, permissions=None,
-                   min_password_length=8, filters=None, pagination=None):
+                   min_password_length=8, filters=None, pagination=None, info=None, reviews=None):
     filters = filters or {}
     query = {key: value for key, value in {
         'q': filters.get('search', ''), 'status': filters.get('status', ''),
@@ -302,10 +302,11 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
           <div class="account-badges"><span class="account-badge">{role}</span>
           <span class="account-badge {badge_class}">{state}</span>
           {'<span class="account-badge pending">Password reset requested</span>' if account['password_reset_requested'] else ''}</div></div>'''
-        heading += f'<p><a class="button" href="/admin/info?account_id={account["id"]}">Info</a></p>'
+        info_section = f'<details class="account-action"><summary>Info</summary><dl>{account_info_fields(info[account["id"]])}</dl></details>' if owner and info and account['id'] in info else ''
         if not owner and (account["is_admin"] or account["is_owner"]):
             rows.append(f'<section class="account-row">{heading}<p class="account-readonly">Managed by owners</p></section>')
             continue
+        reason_field = '<label>Reason for this request<textarea name="reason" rows="3" maxlength="2000" style="width:100%;box-sizing:border-box"></textarea></label><small>Visible to workspace owners reviewing this request.</small>'
         role_form = ""
         if owner:
             options = select_options((("member", "Member"), ("admin", "Administrator"), ("owner", "Owner")), role_key)
@@ -328,11 +329,12 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
               <button class="button primary" type="submit">Approve account</button></form>'''
         else:
             approval = f'''<details class="account-action"><summary>Return to approval pending</summary>
-              <p>This blocks access and signs the account out of existing sessions.</p>
+              <p>{"This blocks access and signs the account out of existing sessions." if owner else "A workspace owner must approve this request before access is blocked."}</p>
               <form method="post" action="{action('/admin/pending')}">
                 <input type="hidden" name="csrf" value="{safe(token)}">
                 <input type="hidden" name="account_id" value="{account['id']}">
-                <button class="button" type="submit">Return to approval pending</button></form></details>'''
+                {reason_field if not owner else ""}
+                <button class="button" type="submit">{"Return to approval pending" if owner else "Request owner approval"}</button></form></details>'''
         deletion = f'''<details class="account-action delete-account"><summary>Delete account</summary>
           <p>Permanently delete {name} and their sent and received DodoMail messages? This cannot be undone.</p>
           <form method="post" action="{action('/admin/delete')}">
@@ -344,15 +346,18 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
           {heading}
           {approval if not account['approved'] else ''}
           <details class="account-manage"><summary>Manage account <span class="visually-hidden">{name}</span></summary>
+            {info_section}
             {role_form}
             <details class="account-action"><summary>Reset password</summary>
+              {'<p>A workspace owner must approve this reset because the user has not requested it.</p>' if not owner and not account['password_reset_requested'] else ''}
               <form method="post" action="{action('/admin/password')}">
                 <input type="hidden" name="csrf" value="{safe(token)}">
                 <input type="hidden" name="username" value="{name}">
                 <label>New password for {name}
                   <input type="password" name="password" autocomplete="new-password" minlength="{min_password_length}" maxlength="255" required>
                 </label>
-                <button class="button" type="submit">Reset password</button>
+                {reason_field if not owner and not account["password_reset_requested"] else ""}
+                <button class="button" type="submit">{"Request owner approval" if not owner and not account["password_reset_requested"] else "Reset password"}</button>
               </form></details>
             {approval if account['approved'] else ''}
             {deletion}
@@ -372,12 +377,25 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
                 url = safe('/admin?' + urlencode(dict(query, page=page)))
                 links.append(f'<a class="button" href="{url}">{label}</a>')
         pager = f'<nav class="account-pagination" aria-label="Account pages"><span>Page {pagination.page} of {pagination.pages}</span>{"".join(links)}</nav>'
+    review_rows = []
+    for item in (reviews or []) if owner else []:
+        label = 'Reset password' if item['action'] == 'password' else 'Return to approval pending'
+        review_rows.append(f'''<article class="account-row"><p><strong>{safe(label)}</strong> for {safe(item['target'])}
+          — requested by {safe(item['actor'])} · {safe(item['created_at'])}</p>
+          <p><strong>Reason</strong></p><p style="white-space:pre-wrap;overflow-wrap:anywhere">{safe(item['reason']) if item['reason'] else 'No reason provided.'}</p>
+          <form method="post" action="{action('/admin/review')}">
+          <input type="hidden" name="csrf" value="{safe(token)}">
+          <input type="hidden" name="request_id" value="{item['id']}">
+          <button class="button primary" name="decision" value="approve">Approve request</button>
+          <button class="button" name="decision" value="reject">Reject request</button></form></article>''')
+    review_section = '<section><h2>Requests awaiting your approval</h2>' + ''.join(review_rows) + '</section>' if review_rows else ''
     alert = f'<p class="account-alert" role="alert">{safe(message)}</p>' if message else ""
     return document("Administration", f'''
 {header(account_menu(username, token))} {admin_navigation(tabs, "accounts", owner=owner)}
 <main class="workspace accounts-workspace">
   <h1>Accounts</h1>
   {alert}
+  {review_section}
   <form class="account-filters" method="get" action="/admin" role="search">
     <label class="account-search">Username<input type="search" name="q" value="{safe(filters.get('search', ''))}" maxlength="128" placeholder="Search accounts" autocomplete="off"></label>
     <label>Status<select name="status">{status_options}</select></label>
@@ -699,12 +717,17 @@ def reset_request_page(submitted, token):
 
 
 
-def admin_account_info(account, token, *, username):
+def account_info_fields(account):
     fields = (("Username", "username"), ("Full name", "real_name"), ("Email", "email"),
               ("Birth date", "birth_date"), ("DodoMail address", "dmail_address"),
               ("Created", "created_at"), ("About", "about"))
     details = ''.join(f'<dt>{label}</dt><dd style="white-space:pre-wrap;overflow-wrap:anywhere">{safe(str(account[key])) or "—"}</dd>'
                       for label, key in fields)
+    return details
+
+
+def admin_account_info(account, token, *, username):
+    details = account_info_fields(account)
     return document("Account info", f"""{header(account_menu(username, token))}
 <main class="workspace"><section class="service-detail"><h1>Info: {safe(account['username'])}</h1>
 <dl>{details}</dl><a class="button" href="/admin">Back to accounts</a></section></main>""")
@@ -721,7 +744,7 @@ def pending_page(token, username, about="", message=""):
     {f'<p role="status">{safe(message)}</p>' if message else ''}
     <form method="post" action="/account/pending">
       <input type="hidden" name="csrf" value="{safe(token)}">
-      <label for="about">About you (visible to account administrators)</label>
+      <label for="about">About you (visible to workspace owners)</label>
       <textarea id="about" name="about" rows="6" maxlength="4000" style="width:100%;box-sizing:border-box">{safe(about)}</textarea>
       <button class="button primary" type="submit">Save information</button>
     </form>

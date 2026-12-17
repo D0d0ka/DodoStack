@@ -165,6 +165,16 @@ class AccountStore:
             if not db.execute("SELECT 1 FROM terms_versions").fetchone():
                 body = (Path(__file__).resolve().parent.parent / ".md/termsandcontitions.md").read_text(encoding="utf-8")
                 db.execute("INSERT INTO terms_versions(body) VALUES (?)", (body,))
+            db.execute("""CREATE TABLE IF NOT EXISTS account_action_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                target_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                action TEXT NOT NULL, password_hash TEXT NOT NULL DEFAULT '',
+                target_version INTEGER NOT NULL, created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                UNIQUE(actor_id,target_id,action))""")
+            request_columns = {row["name"] for row in db.execute("PRAGMA table_info(account_action_requests)")}
+            if "reason" not in request_columns:
+                db.execute("ALTER TABLE account_action_requests ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
             initialize_mail(db)
             security_keys.initialize(db)
 
@@ -342,11 +352,21 @@ class AccountStore:
     def admin_account_info(self, actor_id, account_id):
         with closing(self.connect()) as db:
             actor = db.execute("SELECT * FROM users WHERE id=?", (actor_id,)).fetchone()
-            if not actor or not can_admin(self.account_roles(actor), "accounts"):
+            if not actor or not actor["approved"] or not actor["is_owner"]:
                 raise PermissionError
             row = db.execute("SELECT id,username,email,real_name,birth_date,dmail_address,about,created_at "
                              "FROM users WHERE id=?", (account_id,)).fetchone()
             return dict(row) if row else None
+
+    def admin_account_infos(self, owner_id, account_ids):
+        with closing(self.connect()) as db:
+            self.require_owner(db, owner_id)
+            if not account_ids:
+                return {}
+            placeholders = ','.join('?' for _ in account_ids)
+            return {row['id']: dict(row) for row in db.execute(
+                "SELECT id,username,email,real_name,birth_date,dmail_address,about,created_at "
+                f"FROM users WHERE id IN ({placeholders})", account_ids)}
 
     def set_pending_about(self, user_id, about):
         if len(about) > 4000 or "\x00" in about:
@@ -402,7 +422,7 @@ class AccountStore:
         if (user["is_admin"] or user["is_owner"]) and not actor["is_owner"]:
             raise PermissionError
 
-    def restrict_account(self, actor_id, account_id, *, delete):
+    def restrict_account(self, actor_id, account_id, *, delete, reason=""):
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
             if delete and not db.execute(
@@ -419,9 +439,13 @@ class AccountStore:
                 db.execute("DELETE FROM user_mail WHERE sender_id=? OR recipient_id=?", (account_id, account_id))
                 db.execute("DELETE FROM users WHERE id=?", (account_id,))
             elif user["approved"]:
+                actor = db.execute("SELECT is_owner FROM users WHERE id=?", (actor_id,)).fetchone()
+                if not actor["is_owner"]:
+                    self.queue_account_action(db, actor_id, user, "pending", reason=reason)
+                    return "requested"
                 db.execute("UPDATE users SET approved=0, session_version=session_version+1 WHERE id=?", (account_id,))
 
-    def manage_account(self, actor_id, username, *, password=None):
+    def manage_account(self, actor_id, username, *, password=None, reason=""):
         if password is not None:
             self.validate_password(password)
         with closing(self.connect()) as db, db:
@@ -433,8 +457,55 @@ class AccountStore:
             if password is None:
                 db.execute("UPDATE users SET approved=1 WHERE id=?", (user["id"],))
             else:
+                actor = db.execute("SELECT is_owner FROM users WHERE id=?", (actor_id,)).fetchone()
+                if not actor["is_owner"] and not user["password_reset_requested"]:
+                    self.queue_account_action(db, actor_id, user, "password", self.hash_password(password), reason=reason)
+                    return "requested"
                 db.execute("UPDATE users SET password_hash=?, session_version=session_version+1, password_reset_requested=0 WHERE id=?",
                            (self.hash_password(password), user["id"]))
+
+    @staticmethod
+    def queue_account_action(db, actor_id, user, action, password_hash="", *, reason=""):
+        if len(reason) > 2000 or "\x00" in reason:
+            raise ValueError("Use at most 2000 characters for the reason, without null characters.")
+        db.execute("""INSERT INTO account_action_requests(actor_id,target_id,action,password_hash,target_version,reason)
+            VALUES (?,?,?,?,?,?) ON CONFLICT(actor_id,target_id,action) DO UPDATE SET
+            password_hash=excluded.password_hash,target_version=excluded.target_version,
+            created_at=CURRENT_TIMESTAMP,reason=excluded.reason""", (actor_id, user["id"], action, password_hash, user["session_version"], reason.strip()))
+
+    @staticmethod
+    def require_owner(db, actor_id):
+        if not db.execute("SELECT 1 FROM users WHERE id=? AND approved=1 AND is_owner=1", (actor_id,)).fetchone():
+            raise PermissionError
+
+    def account_action_requests(self, owner_id):
+        with closing(self.connect()) as db:
+            self.require_owner(db, owner_id)
+            return [dict(row) for row in db.execute("""SELECT r.id,r.action,r.created_at,r.reason,
+                a.username AS actor,t.username AS target FROM account_action_requests r
+                JOIN users a ON a.id=r.actor_id JOIN users t ON t.id=r.target_id ORDER BY r.id""")]
+
+    def review_account_action(self, owner_id, request_id, decision):
+        if decision not in {"approve", "reject"}:
+            raise ValueError("Choose approve or reject.")
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            self.require_owner(db, owner_id)
+            item = db.execute("SELECT * FROM account_action_requests WHERE id=?", (request_id,)).fetchone()
+            if not item:
+                raise ValueError("Request no longer available.")
+            if decision == "approve":
+                user = db.execute("SELECT * FROM users WHERE id=?", (item["target_id"],)).fetchone()
+                self.account_manager(db, item["actor_id"], user)
+                if user["session_version"] != item["target_version"]:
+                    raise ValueError("Account changed. Reject this request and ask for a new one.")
+                if item["action"] == "pending":
+                    self.require_other_owner(db, user)
+                    db.execute("UPDATE users SET approved=0,session_version=session_version+1 WHERE id=?", (user["id"],))
+                elif item["action"] == "password":
+                    db.execute("UPDATE users SET password_hash=?,session_version=session_version+1,password_reset_requested=0 WHERE id=?",
+                               (item["password_hash"], user["id"]))
+            db.execute("DELETE FROM account_action_requests WHERE id=?", (request_id,))
 
     def request_password_reset(self, username):
         with closing(self.connect()) as db, db:

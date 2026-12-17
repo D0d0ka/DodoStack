@@ -44,11 +44,12 @@ try:
     assert '<details class="account-manage"><summary>' in body
     assert 'name="q"' in body and 'name="status"' in body and 'name="role"' in body
     assert not re.search(r'<details[^>]*\bopen\b', body)
-    assert '@example.com' not in body and '2000-01-01' not in body and 'Test User' not in body
+    assert '<summary>Info</summary>' in body and 'owner@example.com' in body
     owner_csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
     status, body, _ = call(user=1)
     assert status == 200 and '/admin/terms' not in body and '/admin/delete' not in body
     assert 'Managed by owners' in body
+    assert '@example.com' not in body and '<summary>Info</summary>' not in body
     admin_csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
     version = server.accounts.current_terms()['id']
     assert call('/admin/terms', user=1)[0] == 403
@@ -67,9 +68,18 @@ try:
     assert '&lt;script&gt;' in call('/admin?q=%3Cscript%3E')[1]
     # Managers can still approve members, and searches survive form submissions.
     route = '/admin/pending?q=member&role=member&page=1'
-    response = call(route, user=1, form=dict(csrf=admin_csrf, account_id=users[2]['id']))
+    response = call(route, user=1, form=dict(csrf=admin_csrf, account_id=users[2]['id'], reason='Review access <script>unsafe</script>'))
     assert response[0] == 303
     assert parse_qs(urlsplit(response[2]['Location']).query)['q'] == ['member']
+    assert server.accounts.account(users[2]['id'])['approved']
+    review = server.accounts.account_action_requests(users[0]['id'])[0]
+    assert 'Requests awaiting your approval' in call('/admin')[1]
+    assert 'Review access &lt;script&gt;unsafe&lt;/script&gt;' in call('/admin')[1]
+    assert 'Review access' not in call('/admin', user=1)[1]
+    assert review['reason'] == 'Review access <script>unsafe</script>'
+    assert call('/admin/review', user=1, form=dict(csrf=admin_csrf, request_id=review['id'], decision='approve'))[0] == 403
+    assert call('/admin/review', form=dict(request_id=review['id'], decision='approve'))[0] == 403
+    assert call('/admin/review', form=dict(csrf=owner_csrf, request_id=review['id'], decision='approve'))[0] == 303
     assert '<h2>member' in call('/admin?status=pending')[1]
     assert call('/admin/approve', user=1, form=dict(csrf=admin_csrf, username='member'))[0] == 303
     response = call('/admin/role?q=other&role=member',
@@ -105,13 +115,16 @@ try:
     assert call(info_path, user=2)[0] == 403
     assert call('/admin/info?account_id=999999')[0] == 404
     assert call(info_path, form={})[0] == 405
-    for actor in (0, 1):
+    assert call(info_path, user=1)[0] == 403
+    assert "/admin/info" not in call("/admin", user=1)[1]
+    for actor in (0,):
         status, body, headers = call(info_path, user=actor)
         assert status == 200 and headers['Cache-Control'] == 'no-store'
         assert 'pending@example.com' in body and 'Pending Person' in body and intro not in body
         assert '&lt;script&gt;' in body and 'Please approve me.' in body
-    assert info_path in call('/admin')[1]
-    assert 'pending@example.com' not in call('/admin')[1]
+    assert '<summary>Info</summary>' in call('/admin')[1]
+    assert 'pending@example.com' in call('/admin')[1]
+    assert 'pending@example.com' not in call('/admin', user=1)[1]
     assert call('/admin/terms', form=dict(csrf=owner_csrf, body='Updated owner terms', terms_version=version))[0] == 303
     assert server.accounts.current_terms()['body'] == 'Updated owner terms'
     print('Owner-only terms/deletion and searchable compact accounts passed through HTTP routes.')

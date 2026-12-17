@@ -26,6 +26,63 @@ class AdminAccountTests(unittest.TestCase):
             birth_date='2000-01-01', first_name='Test', last_name='User', dmail_local=name,
             approved=approved, terms_version=self.store.current_terms()['id'])
 
+    def test_owner_review_password_consent_rejection_and_staleness(self):
+        owner_id, member_id = self.owner['id'], self.member['id']
+        self.assertEqual(self.store.manage_account(self.admin['id'], 'member', password='replacement-password'), 'requested')
+        self.assertIsNotNone(self.store.authenticate('member', 'fixture-password'))
+        item = self.store.account_action_requests(owner_id)[0]
+        with self.assertRaises(PermissionError):
+            self.store.review_account_action(self.admin['id'], item['id'], 'approve')
+        self.store.review_account_action(owner_id, item['id'], 'reject')
+        self.assertIsNotNone(self.store.authenticate('member', 'fixture-password'))
+        self.store.manage_account(self.admin['id'], 'member', password='replacement-password')
+        item = self.store.account_action_requests(owner_id)[0]
+        self.store.review_account_action(owner_id, item['id'], 'approve')
+        self.assertIsNotNone(self.store.authenticate('member', 'replacement-password'))
+        with self.assertRaises(ValueError):
+            self.store.review_account_action(owner_id, item['id'], 'approve')
+        self.store.request_password_reset('member')
+        self.assertIsNone(self.store.manage_account(self.admin['id'], 'member', password='consented-password'))
+        self.assertIsNotNone(self.store.authenticate('member', 'consented-password'))
+        self.store.restrict_account(self.admin['id'], member_id, delete=False)
+        item = self.store.account_action_requests(owner_id)[0]
+        self.store.reset_password('member', 'changed-password')
+        with self.assertRaises(ValueError):
+            self.store.review_account_action(owner_id, item['id'], 'approve')
+        self.assertTrue(self.store.account(member_id)['approved'])
+        self.store.review_account_action(owner_id, item['id'], 'reject')
+
+    def test_request_reasons_are_bounded_persisted_and_replaced(self):
+        for action in ('password', 'pending'):
+            def submit(reason):
+                if action == 'password':
+                    return self.store.manage_account(self.admin['id'], 'member', password='replacement-password', reason=reason)
+                return self.store.restrict_account(self.admin['id'], self.member['id'], delete=False, reason=reason)
+            with self.assertRaises(ValueError):
+                submit('x' * 2001)
+            with self.assertRaises(ValueError):
+                submit('bad\x00reason')
+            submit(' First line\nSecond line ')
+            item = self.store.account_action_requests(self.owner['id'])[0]
+            self.assertEqual(item['reason'], 'First line\nSecond line')
+            submit('Updated reason')
+            items = self.store.account_action_requests(self.owner['id'])
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]['reason'], 'Updated reason')
+            self.store.review_account_action(self.owner['id'], items[0]['id'], 'reject')
+        self.assertIsNotNone(self.store.authenticate('member', 'fixture-password'))
+        self.assertTrue(self.store.account(self.member['id'])['approved'])
+
+    def test_info_requires_approved_owner(self):
+        self.assertEqual(self.store.admin_account_info(self.owner['id'], self.member['id'])['username'], 'member')
+        for actor in (self.admin, self.member):
+            with self.assertRaises(PermissionError):
+                self.store.admin_account_info(actor['id'], self.member['id'])
+        self.store.set_owner('manager')
+        self.store.restrict_account(self.owner['id'], self.admin['id'], delete=False)
+        with self.assertRaises(PermissionError):
+            self.store.admin_account_info(self.admin['id'], self.member['id'])
+
     def test_only_approved_owners_publish_or_delete(self):
         version = self.store.current_terms()['id']
         for actor in (self.admin, self.member):
@@ -36,7 +93,10 @@ class AdminAccountTests(unittest.TestCase):
         self.assertIsNotNone(self.store.account(self.member['id']))
         self.assertEqual(self.store.current_terms()['id'], version)
         # Account admins retain approval management, without gaining deletion rights.
-        self.store.restrict_account(self.admin['id'], self.member['id'], delete=False)
+        self.assertEqual(self.store.restrict_account(self.admin['id'], self.member['id'], delete=False), 'requested')
+        self.assertTrue(self.store.account(self.member['id'])['approved'])
+        item = self.store.account_action_requests(self.owner['id'])[0]
+        self.store.review_account_action(self.owner['id'], item['id'], 'approve')
         self.assertFalse(self.store.account(self.member['id'])['approved'])
         self.store.manage_account(self.admin['id'], 'member')
         self.assertTrue(self.store.account(self.member['id'])['approved'])
