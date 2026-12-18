@@ -5,7 +5,7 @@ supervised AI agent. Each private project has a shared source tree, project
 instructions, multiple conversations, attachments and durable job history.
 
 Providers: OpenAI, Anthropic, Google Gemini, OpenRouter, GroqCloud, OpenCode Zen
-(Console), local/cloud Ollama and optional GitHub Copilot. Configure and test each
+(Console), local/cloud Ollama and GitHub Copilot. Configure and test each
 connection in **AI connections**; see [provider setup](docs/providers.md).
 
 ## Install
@@ -27,8 +27,8 @@ test ! -e services/vibeyourdodostack && mkdir -p services && cp -R builtin/vibey
 
 Do not copy a populated `instance/`, `.env` or caches between installations.
 For distribution, use this directory as the root of an HTTPS Git repository;
-owners can install that repository through Service Store. No additional Python
-packages are required for the HTTP providers. Copilot is optional; see
+owners can install that repository through Service Store. Service Store installs the service requirements, including the official Copilot
+SDK. Copilot prepares its matching isolated runtime automatically on first use; see
 [provider setup](docs/providers.md).
 
 Open **Admin → VibeYourDodoStack** at `/admin/vibeyourdodostack/studio`. Owners
@@ -52,11 +52,12 @@ selected model’s details; required capability confirmations stay visible.
    Every save from a template creates another connection. Existing providers stay
    in **Saved connections** and in the conversation picker. Use **Edit** to change
    a saved connection, or **New connection** to add another account/provider.
-   This checks model discovery without an inference request. See the provider
-   guide for Copilot's runtime model-listing authentication.
+   This checks model discovery without an inference request.
    Copilot also offers **Connect with GitHub**: open the verification link, enter
-   the displayed one-time code and authorize your OAuth app. See the provider
-   guide for the one-time Client ID setup; no API token is copied into the browser.
+   the displayed one-time code and authorize your OAuth app. Model discovery and
+   secure runtime preparation then start automatically. No manual SDK/runtime
+   setup is needed on supported macOS/Linux hosts. See the provider guide for
+   one-time Client ID setup; no API token is copied into the browser.
    To remove a saved connection, choose **Remove** on its card and confirm. Its
    saved credential and pending GitHub reconnections are removed; projects,
    conversations and completed job history remain. Finish or cancel unfinished

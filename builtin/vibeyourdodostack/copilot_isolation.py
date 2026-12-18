@@ -21,6 +21,7 @@ def read_roots(cache, work):
         '/dev/null', '/dev/urandom', '/dev/random']
     if sys.platform == 'darwin':
         candidates.append(sys.base_prefix)
+        candidates.extend(str(p) for p in Path(sys.base_prefix).parents if p.name.endswith('.framework'))
     else:
         candidates.extend(str(p) for p in (Path(sys.base_prefix) / 'lib').glob('libpython*'))
     return sorted({str(Path(p).resolve()) for p in candidates if Path(p).exists()})
@@ -35,6 +36,7 @@ def mac_profile(cache, work, proxy_port):
     metadata = ' '.join('(literal ' + json.dumps(p) + ')' for p in sorted(parents))
     return '''(version 1)
 (deny default)
+(allow file-read* (literal "/"))
 (allow process-fork)
 (allow process-exec)
 (allow signal (target self))

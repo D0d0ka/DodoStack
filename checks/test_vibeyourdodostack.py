@@ -422,45 +422,19 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(providers.model_capabilities('openrouter', 'no-tools', {
             'supported_parameters': [], 'architecture': {'input_modalities': ['text']}})['tools'])
 
-    def test_copilot_uses_tool_free_official_sdk_contract_and_local_approvals(self):
-        import types
-        calls = {}
-        class FakeSession:
-            async def __aenter__(self): return self
-            async def __aexit__(self, *args): pass
-            async def send_and_wait(self, prompt, **kwargs):
-                calls['prompt'] = prompt
-                return types.SimpleNamespace(data=types.SimpleNamespace(content=pack({'text': 'A proposal',
-                    'calls': [{'name': 'write_file', 'args': {'path': 'app.py', 'content': 'VALUE=1\n', 'expected': 'new'}}]})))
-        class FakeClient:
-            def __init__(self, **options): calls['client'] = options
-            async def __aenter__(self): return self
-            async def __aexit__(self, *args): pass
-            async def create_session(self, **options):
-                calls['session'] = options
-                acquired = await options['github']['token_provider']({'host': 'github.com'})
-                assert acquired['accessToken'] == 'fixture-copilot-token'
-                return FakeSession()
-        class Runtime:
-            @staticmethod
-            def for_tcp(host, port, **kwargs):
-                assert host == '127.0.0.1' and port == 4321
-                return 'isolated-runtime'
-        sdk = types.ModuleType('copilot')
-        sdk.CopilotClient, sdk.RuntimeConnection = FakeClient, Runtime
-        rpc = types.ModuleType('copilot.rpc')
-        rpc.PermissionDecisionReject = type('Reject', (), {})
-        with patch.dict(sys.modules, {'copilot': sdk, 'copilot.rpc': rpc}), patch.object(providers.importlib.util, 'find_spec', return_value=object()), \
-             patch.dict(os.environ, {'VIBE_COPILOT_RUNTIME': '127.0.0.1:4321'}):
+    def test_copilot_managed_bridge_keeps_proposals_in_local_approval_engine(self):
+        from builtin.vibeyourdodostack import copilot_runtime
+        content = pack({'text': 'A proposal', 'calls': [{'name': 'write_file',
+            'args': {'path': 'app.py', 'content': 'VALUE=1\n', 'expected': 'new'}}]})
+        with patch.object(copilot_runtime, 'request', return_value={'content': content}) as managed:
             result = providers.complete({'provider': 'copilot', 'key': 'fixture-copilot-token'}, 'fixture', 'System',
                 [{'role': 'user', 'text': 'Build'}], [], lambda value: None, lambda: None)
-        self.assertEqual(calls['client']['mode'], 'empty')
-        self.assertEqual(calls['session']['tools']['available_tools'], [])
-        self.assertFalse(calls['session']['skills']['enabled'])
-        self.assertFalse(calls['session']['git']['enable_host_git_operations'])
-        self.assertEqual(calls['session']['hooks']['handlers']['on_pre_tool_use']()['permissionDecision'], 'deny')
         self.assertEqual(result['calls'][0]['name'], 'write_file')
-        self.assertNotIn('fixture-copilot-token', calls['prompt'])
+        self.assertEqual(managed.call_args.kwargs['key'], 'fixture-copilot-token')
+        self.assertNotIn('fixture-copilot-token', managed.call_args.kwargs['history'])
+        self.assertNotIn('fixture-copilot-token', managed.call_args.kwargs['instructions'])
+        with patch.object(copilot_runtime, 'request', return_value={'models': ['fixture-model']}):
+            self.assertEqual(providers.models({'provider': 'copilot', 'key': 'fixture'})[0]['id'], 'fixture-model')
 
     def test_native_tool_history_images_and_gemini_signatures(self):
         history = [{'role': 'user', 'text': 'Build', 'images': [{'mime': 'image/png', 'data': 'aW1hZ2U='}]},
@@ -484,8 +458,8 @@ class ProviderTests(unittest.TestCase):
                 providers.endpoint(provider, 'https://attacker.invalid/api')
         with self.assertRaises(Problem):
             providers.endpoint('ollama', 'http://169.254.169.254/api')
-        with patch.dict(os.environ, {'VIBE_COPILOT_RUNTIME': ''}):
-            with self.assertRaisesRegex(Problem, 'optional official SDK'):
+        with patch('builtin.vibeyourdodostack.copilot_runtime.importlib.metadata.version', return_value='0.0'):
+            with self.assertRaisesRegex(Problem, 'Service Store'):
                 providers.models({'provider': 'copilot'})
         connection = {'provider': 'openai', 'endpoint': providers.DEFAULTS['openai'], 'key': 'private-fixture-key'}
         with providers._session(connection) as session:

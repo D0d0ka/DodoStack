@@ -38,7 +38,7 @@ with a supervised AI agent. It has only an administration tab; no public card or
 service hostname. Projects contain multiple private conversations, source files
 and attachments. Connect OpenAI, Anthropic, Gemini, OpenRouter, GroqCloud,
 OpenCode Zen, local/cloud Ollama or the
-optional official Copilot SDK integration. File changes and isolated checks need
+automatically managed official Copilot integration. File changes and isolated checks need
 your approval. Other members see maintenance while your agent works; your control
 view remains available. Owners can review and publish source through Store's
 existing install/update, rollback and restart flow.

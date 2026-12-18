@@ -1,13 +1,11 @@
-"""Official HTTP APIs and an optional tool-free Copilot SDK bridge.
+"""Official HTTP APIs and a managed tool-free Copilot SDK bridge.
 
 No provider receives filesystem access. All requested actions return to the
 same local authorization/approval engine, including the Copilot JSON bridge.
 """
 import asyncio
 import base64
-import importlib.util
 import json
-import logging
 import os
 import re
 import time

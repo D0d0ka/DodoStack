@@ -34,13 +34,19 @@ Without the engine/image, command execution is unavailable. CPU, RAM, processes,
 open files, per-file size, temporary storage, execution time and output are capped.
 Cancellation explicitly removes the container before releasing maintenance.
 
-An isolated Copilot runtime has its own separate requirement: no host mounts and
-no Docker socket. Native SDK tools are disabled as defense in depth. Its valid
-JSON actions are still only proposals to the same local tool system.
+Managed Copilot uses an OS-restricted disposable helper (macOS Seatbelt or Linux
+Landlock ABI 4+), not an unrestricted SDK inside the host. It cannot read host
+source/runtime data or inherit host credentials. Only its explicit account token
+crosses stdin. A per-helper authenticated broker allows only documented Copilot
+API/auth hosts, checks public DNS addresses and never logs tunnel contents.
+Native SDK tools, hooks, skills, discovery, MCP and ambient login are disabled.
+JSON actions remain proposals to the same local authorization/approval engine.
+There is no unrestricted fallback when isolation is unavailable. See provider
+docs for platform limits; this is not protection against kernel/runtime exploits.
 
 ## Approval, interruption and concurrency
 
-Default: every action needs approval. Optional filtered read-only actions can be
+Default: Changes & checks requires approval for mutations and checks. Filtered read-only actions can be
 automatic. Writes, deletes, copies and checks always need approval. Tool names,
 argument types, allowed properties and source revisions are validated before
 execution. Decisions apply once to a durable call ID and immutable arguments.

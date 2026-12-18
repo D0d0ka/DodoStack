@@ -42,6 +42,9 @@ class Broker(socketserver.ThreadingTCPServer):
         self.password = secrets.token_urlsafe(32)
         self.auth = 'Basic ' + base64.b64encode(('copilot:' + self.password).encode()).decode()
         self.stopped = Event()
+        self.failure = ''
+        self.opened = 0
+        self.challenges = 0
         self.slots = BoundedSemaphore(8)
         super().__init__(('127.0.0.1', 0), Handler)
     def handle_error(self, *args):
@@ -59,7 +62,8 @@ class Handler(socketserver.StreamRequestHandler):
             target = line[1]
             if target.count(':') != 1: return
             host, port = target.split(':')
-            if port != '443' or not allowed(host): return
+            if port != '443' or not allowed(host):
+                self.server.failure = 'blocked_destination'; return
             auth = ''; size = 0
             while True:
                 header = self.rfile.readline(4097); size += len(header)
@@ -70,9 +74,11 @@ class Handler(socketserver.StreamRequestHandler):
                 if not separator: return
                 if name.lower() == 'proxy-authorization': auth = value.strip()
             if not hmac.compare_digest(auth, self.server.auth):
+                self.server.challenges += 1
                 self.wfile.write(b'HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="copilot"\r\nContent-Length: 0\r\n\r\n')
                 return
             peer = connect_public(host)
+            self.server.opened += 1
             self.wfile.write(b'HTTP/1.1 200 Connection Established\r\n\r\n'); self.wfile.flush()
             deadline = time.monotonic() + 140; total = 0
             while time.monotonic() < deadline and not self.server.stopped.is_set():
@@ -84,7 +90,7 @@ class Handler(socketserver.StreamRequestHandler):
                     if total > 64 * 1024 * 1024: return
                     (peer if source is self.connection else self.connection).sendall(chunk)
         except (OSError, ValueError, UnicodeError):
-            pass
+            self.server.failure = 'connection_failed'
         finally:
             if peer: peer.close()
             self.server.slots.release()

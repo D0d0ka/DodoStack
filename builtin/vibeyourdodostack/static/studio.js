@@ -357,7 +357,7 @@
     $('copilot-user-code').textContent = pending ? flow.user_code : '';
     $('copilot-cancel').hidden = !pending;
     $('copilot-login-message').textContent = pending ? 'Open GitHub, enter this code and authorize your OAuth app. Waiting for your confirmation…'
-      : flow.state === 'connected' ? 'GitHub authorization saved on the server. Test model access to verify the SDK/runtime and subscription.'
+      : flow.state === 'connected' ? 'GitHub connected. Preparing secure Copilot and discovering your models…'
       : `GitHub sign-in ${flow.state.replaceAll('_', ' ')}. Start a new sign-in when ready.`;
     if (pending && $('connections-dialog').open) loginTimer = setTimeout(pollDeviceLogin, Math.max(5, flow.interval) * 1000);
   }
@@ -370,9 +370,18 @@
       if (result.state === 'connected') {
         await loadState(); applyTemplate('copilot');
         $('connection').value = result.connection_id; refreshModels();
-        notice('GitHub connection added. Your other providers are still saved.');
+        $('connection-result').textContent = 'Preparing Copilot automatically. The first connection may download its official runtime…';
+        const models = await loadModels(result.connection_id);
+        if (!models.models.length) throw new Error('GitHub connected, but Copilot returned no accessible models. Check subscription access and retry Load models.');
+        $('copilot-login-message').textContent = 'GitHub connected. Copilot is ready; select a model in your conversation.';
+        $('connection-result').textContent = `${models.models.length} Copilot models loaded. No inference request was made.`;
+        notice('Copilot is ready. Your other providers are still saved.');
       }
     } catch (error) {
+      if (state.deviceLogin?.state === 'connected') {
+        $('copilot-login-message').textContent = 'GitHub authorization is saved. Model discovery needs another attempt; use Load models to retry.';
+        $('connection-result').textContent = error.message;
+      }
       notice(error.message, true);
       loginTimer = setTimeout(pollDeviceLogin, Math.max(5, flow.interval) * 1000);
     }

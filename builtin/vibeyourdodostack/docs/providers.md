@@ -16,7 +16,7 @@ inference requests and can incur your provider's charges.
 | OpenCode Zen / Console | `https://opencode.ai/inference`, Bearer OpenCode Console API key | `/v1/models` discovery; selects native Responses, Messages, Gemini or Chat Completions from model metadata |
 | Ollama local | `http://127.0.0.1:11434/api`, usually no key | `/tags`, `/show`, `/chat`; model capability metadata and native tools/images |
 | Ollama Cloud | `https://ollama.com/api`, Bearer Ollama API key | Same chat/tool protocol; available models and capabilities depend on the cloud account |
-| GitHub Copilot | Official optional Python SDK plus owner-provisioned isolated runtime | Tool-free SDK session returning validated JSON actions to the local approval engine |
+| GitHub Copilot | Automatically managed official Python SDK/runtime with OS isolation | Tool-free SDK session returning validated JSON actions to the local approval engine |
 
 Cloud API endpoints are fixed. Ollama endpoints other than the two default
 loopback spellings must be allowed exactly in `VIBE_OLLAMA_ENDPOINTS` by the host
@@ -94,40 +94,45 @@ Copilot connection; it never replaces another provider.
 
 GitHub token expiry is recorded. An expired token requires **Connect with GitHub**
 again; automatic refresh-token rotation is not implemented. GitHub authorization
-alone does not prove Copilot entitlement or provision an inference runtime.
+alone does not prove Copilot entitlement. After sign-in the service prepares the
+official runtime automatically and discovers models using that same account token.
 
-### Inference runtime
+### Automatically managed inference
 
-Do not use reverse-engineered Copilot completion URLs or repurpose browser tokens.
-This adapter uses the official Copilot SDK v2 API. Provision the optional package
-in the DodoStack virtual environment:
+Install/update this service through Service Store. Its requirements include the
+pinned official Copilot SDK; no separate pip command, CLI installation, container
+or runtime address is required. After **Connect with GitHub**, model discovery
+starts automatically. First use may take longer while the SDK downloads its
+matching official GitHub release and verifies its SHA-256 release checksums.
+The reusable, credential-free bundle is cached under
+`instance/copilot-runtime/<sdk-version>/`. A failed/interrupted preparation can
+be retried with **Load models**. Existing connections also use managed inference.
+Legacy `VIBE_COPILOT_RUNTIME`/`VIBE_COPILOT_RUNTIME_TOKEN` settings are unused.
 
-```sh
-.venv/bin/python -m pip install -r services/vibeyourdodostack/requirements-copilot.txt
-```
+Each request starts a clean temporary helper. The runtime is loaded in that
+helper, never inside the DodoStack server. macOS uses the built-in Seatbelt
+sandbox; Linux requires Landlock ABI 4+ on x86-64/ARM64 (typically kernel 6.7+).
+Other platforms fail closed; this version does not provide a Windows sandbox.
+Only Python/SDK/system libraries, the read-only verified runtime cache and the
+private disposable working directory are readable. Host source, databases,
+configuration, other user directories and secrets are outside that allowlist.
+Writes remain in the temporary directory. Limits bound time, output, file size,
+open descriptors and concurrent helpers. Cancellation terminates the helper.
 
-Provision an official compatible Copilot runtime **outside the DodoStack host
-filesystem**, for example in a dedicated container with no host mounts, no Docker
-socket and a private empty working directory. Follow GitHub's headless/backend
-runtime setup, bind only loopback, and configure its connection token when
-available. Do not run an unrestricted Copilot CLI against your DodoStack checkout.
-The application never starts or downloads a runtime itself.
+The helper has no direct public-network permission. It connects through a
+per-request, authenticated local CONNECT broker restricted to GitHub Copilot's
+documented API/authentication hosts on port 443. DNS answers must be public;
+connections use the checked addresses. The OS permits the broker port only
+(Seatbelt additionally restricts it to loopback). No arbitrary HTTP proxy,
+credential fallback or inherited host environment is used. Runtime downloads
+happen separately without tokens or conversation data.
 
-Set in the installed service `.env` and restart:
-
-```dotenv
-VIBE_COPILOT_RUNTIME=127.0.0.1:4321
-VIBE_COPILOT_RUNTIME_TOKEN=replace-with-runtime-connection-secret
-```
-
-Connect through GitHub, or save a supported token with **Use an existing token**.
-GitHub subscription/org
-policy and supported token types determine access; a saved token alone does not
-guarantee Copilot entitlement. Session inference uses a per-session token provider
-and rejects unexpected authentication hosts. Runtime-level model discovery uses
-the runtime's own provisioned authentication, so list availability may differ
-from the saved token's actual inference access. No inference probe is hidden in
-the connection test.
+The initiating account's token is supplied through a private stdin pipe and
+explicit client/session authentication, with logged-in-user fallback disabled.
+Model discovery and inference use that same identity. No credentials enter argv,
+model prompts or diagnostics; temporary files are removed after the process ends.
+The connection test discovers models without an inference request. GitHub's
+subscription, organization policies and token support still determine access.
 
 Sessions use SDK `mode='empty'`, an empty native tool allowlist, disabled skills,
 custom-instruction discovery and MCP, and a rejecting native permission handler.
@@ -136,7 +141,7 @@ per turn. Calls become ordinary local pending actions. No SDK shell/edit tool is
 enabled, and the isolated runtime cannot access host files. The bridge currently
 supports text and supervised actions, **not image input**, even if a Copilot model
 supports vision elsewhere. This limitation appears in the model capability UI.
-SDK/runtime incompatibility, missing configuration or access failure is a real
+SDK/runtime incompatibility, unavailable OS isolation or access failure is a real
 error; there is no pretend Copilot response or silent provider fallback.
 
 ## Official references
@@ -161,3 +166,6 @@ error; there is no pretend Copilot response or silent provider fallback.
 - [GitHub device authorization](https://docs.github.com/en/apps/oauth-apps/building-oauth-apps/authorizing-oauth-apps#device-flow)
 - [Copilot SDK GitHub OAuth setup](https://docs.github.com/en/copilot/how-tos/copilot-sdk/setup/github-oauth)
 - [Hermes provider sign-in overview](https://github.com/NousResearch/hermes-agent/blob/main/website/docs/integrations/providers.md)
+
+- [Official automatic runtime setup](https://github.com/github/copilot-sdk/blob/main/python/README.md#runtime)
+- [Copilot network allowlist](https://docs.github.com/en/copilot/reference/copilot-allowlist-reference)

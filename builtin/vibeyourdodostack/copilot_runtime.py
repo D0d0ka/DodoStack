@@ -1,6 +1,8 @@
 """Automatically provision the official runtime, then use an OS-restricted helper."""
-import fcntl
-import hashlib
+try:
+    import fcntl
+except ImportError:
+    fcntl = None
 import importlib.metadata
 import json
 import os
@@ -9,7 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
-from threading import Event, Thread
+from threading import BoundedSemaphore, Event, Thread
 import time
 
 from .copilot_isolation import mac_profile
@@ -18,6 +20,7 @@ from .models import Problem
 
 SDK_VERSION = '2.0.15'
 MAX_OUTPUT = 2 * 1024 * 1024
+HELPERS = BoundedSemaphore(2)
 
 
 def environment(home, cache):
@@ -127,15 +130,39 @@ def launch_worker(data, cache, checkpoint=lambda: None):
         payload = json.dumps(data, ensure_ascii=False).encode('utf-8')
         if len(payload) > 8 * 1024 * 1024:
             raise Problem('The Copilot context exceeds the input limit.')
-        result = json.loads(run_process(command, cwd=work, env=env, payload=payload, checkpoint=checkpoint))
+        raw = run_process(command, cwd=work, env=env, payload=payload, checkpoint=checkpoint)
+        try:
+            result = json.loads(raw)
+            if not isinstance(result, dict):
+                raise ValueError()
+        except (ValueError, UnicodeError):
+            raise Problem('Copilot returned an invalid helper response. Retry the connection.') from None
         if result.get('error') == 'isolation':
             raise Problem('The operating system could not enforce Copilot isolation. Linux requires Landlock ABI 4 or later.')
         if result.get('error'):
-            raise Problem('Copilot could not complete the request. Reconnect GitHub and check Copilot subscription or organization access.')
+            if proxy.failure == 'blocked_destination':
+                raise Problem('Copilot requested a network destination outside its allowed GitHub services. Contact the workspace owner.')
+            if proxy.failure == 'connection_failed':
+                raise Problem('Copilot could not reach its verified GitHub endpoint. Check server DNS/connectivity and retry.')
+            if result.get('code') == 'authentication':
+                if not proxy.opened:
+                    reason = 'broker_authentication' if proxy.challenges else 'authentication_initialization'
+                    raise Problem('Copilot could not initialize GitHub authentication (' + reason + '). Retry or contact the workspace owner.')
+                raise Problem('GitHub rejected Copilot access. Reconnect GitHub and check the account subscription, app permissions and organization policy.')
+            if result.get('code') == 'network':
+                raise Problem('Copilot could not connect through its restricted GitHub network broker. Retry or contact the workspace owner.')
+            phase = result.get('phase')
+            suffix = ' (' + phase + ')' if phase in {'startup', 'runtime_start', 'model_listing', 'session_create', 'inference'} else ''
+            raise Problem('Copilot could not complete its isolated runtime request' + suffix + '. Retry or contact the workspace owner.')
         return result
 
 
 def request(**data):
     checkpoint = data.pop('checkpoint', lambda: None)
-    cache = prepare(checkpoint)
-    return launch_worker(data, cache, checkpoint)
+    if not HELPERS.acquire(blocking=False):
+        raise Problem('Copilot is busy with other requests. Retry shortly.')
+    try:
+        cache = prepare(checkpoint)
+        return launch_worker(data, cache, checkpoint)
+    finally:
+        HELPERS.release()

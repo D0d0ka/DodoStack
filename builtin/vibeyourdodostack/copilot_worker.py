@@ -8,9 +8,20 @@ import resource
 import sys
 
 MAX_INPUT = 8 * 1024 * 1024
+PHASE = 'startup'
+
+
+def failure(error):
+    # Inspect diagnostics only for classification; never return their contents.
+    message = str(error).casefold()
+    code = ('authentication' if any(word in message for word in ('401', '403', 'not authenticated', 'authentication', 'unauthorized', 'subscription', 'copilot requests'))
+        else 'network' if any(word in message for word in ('proxy', 'network', 'connect', 'certificate', 'fetch', 'socket', 'resolve'))
+        else 'permissions' if isinstance(error, PermissionError) else 'runtime')
+    return {'error': 'copilot_unavailable', 'code': code, 'phase': PHASE}
 
 
 async def request(data):
+    global PHASE
     from copilot import CopilotClient, RuntimeConnection
     from copilot.rpc import PermissionDecisionReject
     key = data.get('key', '')
@@ -22,6 +33,7 @@ async def request(data):
         if args.proxy not in {f'http://127.0.0.1:{port}', f'http://localhost:{port}'}:
             return None
         return NetworkAuthenticateBasicResult(username='copilot', password=password)
+    PHASE = 'runtime_start'
     async with CopilotClient(mode='empty', runtime=runtime,
             github={'token': key, 'use_logged_in_user': False},
             network={'scope': 'runtime', 'resolve_proxy': lambda *_: f'PROXY 127.0.0.1:{port}', 'authenticate_basic': proxy_auth},
@@ -29,8 +41,10 @@ async def request(data):
         if data.get('probe'):
             return {'ready': True}
         if data['listing']:
+            PHASE = 'model_listing'
             result = await asyncio.wait_for(client.list_models(), 30)
             return {'models': [model.id for model in result][:200]}
+        PHASE = 'session_create'
         async with await client.create_session(model=data['model'], working_directory=os.getcwd(),
                 config_directory=os.getcwd(), enable_config_discovery=False,
                 tools={'available_tools': [], 'definitions': []},
@@ -46,6 +60,7 @@ async def request(data):
                 hooks={'enable_repository_hooks': False, 'enable_host_hooks': False, 'handlers': {'on_pre_tool_use': lambda *_: {
                     'permissionDecision': 'deny', 'permissionDecisionReason': 'Native tools are disabled.'}}},
                 system_message={'mode': 'replace', 'content': data['instructions']}) as session:
+            PHASE = 'inference'
             reply = await session.send_and_wait(data['history'], timeout=120, max_tool_turns=1)
             return {'content': reply.data.content}
 
@@ -75,7 +90,22 @@ def main():
                 results.append(True)
             except OSError:
                 results.append(False)
-        return {'readable': results}
+        writable = []
+        for path in data.get('write_paths', []):
+            try:
+                with open(path, 'w') as stream: stream.write('fixture')
+                writable.append(True)
+            except OSError:
+                writable.append(False)
+        network = False
+        if data.get('blocked_port'):
+            import socket
+            try:
+                with socket.create_connection(('127.0.0.1', data['blocked_port']), timeout=.3):
+                    network = True
+            except OSError:
+                pass
+        return {'readable': results, 'writable': writable, 'other_network': network}
     logging.disable(logging.CRITICAL)
     return asyncio.run(request(data))
 
@@ -83,7 +113,7 @@ def main():
 if __name__ == '__main__':
     try:
         output = main()
-    except BaseException:
-        output = {'error': 'copilot_unavailable'}
+    except BaseException as error:
+        output = failure(error)
     # Never serialize runtime exceptions, diagnostic text, tokens or history.
     print(json.dumps(output), flush=True)

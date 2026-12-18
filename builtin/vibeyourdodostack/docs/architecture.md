@@ -17,7 +17,7 @@ service store and marks unfinished work interrupted.
   pre-enqueue connection check prevent removal/start/reconnect races.
 - `filesystem.py`: bounded descriptor-relative source access, source inventory.
 - `providers.py`: canonical history conversion, official HTTP streaming APIs and
-  optional tool-free SDK bridge. No provider owns tools or a filesystem.
+  managed tool-free SDK bridge. No provider owns tools or a filesystem.
   OpenRouter/GroqCloud use Chat Completions, including fragmented tool calls and
   server-side reasoning continuity. OpenCode Zen selects a fixed official native
   API path from catalog protocol metadata; that protocol is pinned in the run's
@@ -98,3 +98,13 @@ authorization and host-change restrictions. The CSRF/owner-bound
 IDs before approving any call and recording its decision event. It grants no
 permission to future requests. Pending decisions and run controls live in the
 composer dock, outside its form, so they remain visible while the thread scrolls.
+
+- `copilot_runtime.py` provisions the pinned official SDK runtime, limits helpers,
+  bounds IPC, scrubs environment and terminates on cancellation. It never gives
+  the runtime host-process privileges. `copilot_worker.py` runs SDK empty mode
+  with explicit per-account authentication and rejecting native permissions.
+- `copilot_isolation.py` applies Seatbelt/Landlock; `copilot_proxy.py` is the
+  authenticated, public-DNS-checked Copilot-only network broker. The helper has
+  read-only runtime/dependency access and a disposable writable directory. No
+  project source or live data is mounted/readable. First-login model discovery
+  triggers automatic preparation; the ordinary approval engine owns all actions.
