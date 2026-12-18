@@ -75,6 +75,8 @@
       <section id="copilot-connect" hidden>
         <button type="button" id="copilot-start" class="primary">Connect with GitHub</button>
         <button type="button" id="copilot-manual">Use an existing token</button>
+        <p class="muted">Already signed in with GitHub CLI? Run <code>gh auth refresh --hostname github.com --scopes copilot</code> to authorize Copilot, then copy the output of <code>gh auth token --hostname github.com</code> into the token field.</p>
+        <p class="muted">For a personal token, create a <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener noreferrer">fine-grained token</a> owned by your account with the Copilot Requests account permission.</p>
         <details id="copilot-app-settings"><summary>GitHub OAuth app settings</summary><label>OAuth Client ID<input id="copilot-client-id" maxlength="100" autocomplete="off" placeholder="Client ID of your GitHub OAuth app"></label><p class="muted">Use your own OAuth app with device flow enabled. Set VIBE_COPILOT_OAUTH_CLIENT_ID on the server to fill this automatically. No client secret is needed.</p></details>
       </section>
       <button class="primary" id="connection-save">Save new connection</button><button type="button" id="connection-test" disabled>Test &amp; list models</button>

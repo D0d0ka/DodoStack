@@ -97,6 +97,26 @@ again; automatic refresh-token rotation is not implemented. GitHub authorization
 alone does not prove Copilot entitlement. After sign-in the service prepares the
 official runtime automatically and discovers models using that same account token.
 
+If the GitHub App user token is valid for GitHub but Copilot refuses it, check
+the app's permissions and reauthorize it. Alternatively, create a personal
+fine-grained token owned by your own GitHub account with the Copilot Requests
+account permission, then choose **Use an existing token** in the connection.
+Classic personal access tokens are unsupported by the Copilot SDK.
+
+GitHub CLI OAuth tokens can also be pasted through **Use an existing token**.
+First request Copilot authorization using
+`gh auth refresh --hostname github.com --scopes copilot`, then obtain the token
+using `gh auth token --hostname github.com` on your own computer. A valid GitHub
+CLI login can still lack the Copilot scope.
+GitHub can refuse Copilot authentication even when the scope is present and the
+account has an active subscription. In that case check your GitHub Copilot CLI
+feature policy, try a supported fine-grained token, or contact GitHub Support.
+If the explicit SDK OAuth credential is rejected before inference, a fresh
+isolated helper retries using its documented `COPILOT_GITHUB_TOKEN` route with
+the same account token. It never reads the host's GitHub CLI configuration.
+When a CLI-issued token expires, retrieve a fresh one and replace it in the
+saved connection. An authentication failure after inference begins is not retried.
+
 ### Automatically managed inference
 
 Install/update this service through Service Store. Its requirements include the

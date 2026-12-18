@@ -23,6 +23,10 @@ MAX_OUTPUT = 2 * 1024 * 1024
 HELPERS = BoundedSemaphore(2)
 
 
+class OAuthAuthenticationRejected(Problem):
+    """The explicit OAuth credential failed before an inference request."""
+
+
 def environment(home, cache):
     return {'PATH': os.defpath, 'HOME': str(home), 'TMPDIR': str(home), 'TMP': str(home), 'TEMP': str(home),
         'LANG': 'en_US.UTF-8', 'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1',
@@ -144,11 +148,25 @@ def launch_worker(data, cache, checkpoint=lambda: None):
                 raise Problem('Copilot requested a network destination outside its allowed GitHub services. Contact the workspace owner.')
             if proxy.failure == 'connection_failed':
                 raise Problem('Copilot could not reach its verified GitHub endpoint. Check server DNS/connectivity and retry.')
-            if result.get('code') == 'authentication':
+            if result.get('code') == 'proxy_authentication':
+                raise Problem('Copilot could not authenticate to its restricted network broker. Retry or contact the workspace owner.')
+            if result.get('code') == 'rate_limit':
+                raise Problem('GitHub rate limited the Copilot request. Wait and retry.')
+            if result.get('code') in {'authentication', 'forbidden'}:
+                if (not data.get('oauth_environment') and data.get('key', '').startswith(('gho_', 'ghu_'))
+                        and result.get('phase') in {'runtime_start', 'model_listing', 'session_create'}
+                        and (proxy.opened or not proxy.challenges)):
+                    raise OAuthAuthenticationRejected('Copilot could not authenticate using the explicit OAuth token.')
                 if not proxy.opened:
                     reason = 'broker_authentication' if proxy.challenges else 'authentication_initialization'
                     raise Problem('Copilot could not initialize GitHub authentication (' + reason + '). Retry or contact the workspace owner.')
-                raise Problem('GitHub rejected Copilot access. Reconnect GitHub and check the account subscription, app permissions and organization policy.')
+                if data.get('key', '').startswith('ghu_'):
+                    raise Problem('Copilot could not use this GitHub App user token. Check the app permissions and authorize it again, or use a personal fine-grained GitHub token with the Copilot Requests permission.')
+                if data.get('key', '').startswith('gho_'):
+                    raise Problem('Copilot rejected this OAuth token. For GitHub CLI, check that Copilot scope is granted and Copilot CLI is enabled in GitHub settings. If both are enabled, try a personal fine-grained token with Copilot Requests permission or contact GitHub Support.')
+                if result.get('code') == 'forbidden':
+                    raise Problem('GitHub denied Copilot access. Check app permissions or use a personal fine-grained GitHub token with the Copilot Requests permission.')
+                raise Problem('Copilot could not authenticate the saved GitHub token. Reconnect or use a personal fine-grained GitHub token with the Copilot Requests permission.')
             if result.get('code') == 'network':
                 raise Problem('Copilot could not connect through its restricted GitHub network broker. Retry or contact the workspace owner.')
             phase = result.get('phase')
@@ -163,6 +181,10 @@ def request(**data):
         raise Problem('Copilot is busy with other requests. Retry shortly.')
     try:
         cache = prepare(checkpoint)
-        return launch_worker(data, cache, checkpoint)
+        try:
+            return launch_worker(data, cache, checkpoint)
+        except OAuthAuthenticationRejected:
+            checkpoint()
+            return launch_worker({**data, 'oauth_environment': True}, cache, checkpoint)
     finally:
         HELPERS.release()

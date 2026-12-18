@@ -20,6 +20,28 @@ from builtin.vibeyourdodostack.models import Problem
 
 
 class ManagedTests(unittest.TestCase):
+    def test_oauth_token_retries_only_with_same_connection_credential(self):
+        data = {'key': 'gho_fixture-token', 'listing': True}
+        with patch.object(runtime, 'prepare', return_value='fixture-cache'), \
+             patch.object(runtime, 'launch_worker', side_effect=[runtime.OAuthAuthenticationRejected('fixture'), {'models': ['fixture']}]) as launch:
+            self.assertEqual(runtime.request(**data), {'models': ['fixture']})
+            self.assertEqual(launch.call_args_list[0].args[0], data)
+            self.assertEqual(launch.call_args_list[1].args[0], {**data, 'oauth_environment': True})
+        with patch.object(runtime, 'prepare', return_value='fixture-cache'), \
+             patch.object(runtime, 'launch_worker', side_effect=Problem('inference failed')) as launch:
+            with self.assertRaises(Problem):
+                runtime.request(**data)
+            launch.assert_called_once()
+
+    def test_authentication_errors_are_classified_without_returning_secrets(self):
+        for message, code in [('HTTP 401 private', 'authentication'),
+                              ('HTTP 403 private', 'forbidden'),
+                              ('HTTP 407 private', 'proxy_authentication'),
+                              ('HTTP 403 rate limit private', 'rate_limit')]:
+            result = worker.failure(RuntimeError(message))
+            self.assertEqual(result['code'], code)
+            self.assertNotIn('private', json.dumps(result))
+
     def test_environment_never_inherits_host_credentials_or_proxy_settings(self):
         with patch.dict(os.environ, {'GITHUB_TOKEN':'private', 'OTHER_API_KEY':'private', 'HTTPS_PROXY':'http://untrusted'}):
             env = runtime.environment('/private/helper', '/private/runtime')
@@ -72,6 +94,9 @@ class ManagedTests(unittest.TestCase):
             async def __aenter__(self):return self
             async def __aexit__(self,*args):pass
             async def create_session(self,**kwargs):calls['session']=kwargs;return Session()
+            async def list_models(self):
+                calls['environment_token'] = os.environ.get('COPILOT_GITHUB_TOKEN')
+                return [types.SimpleNamespace(id='fixture-model')]
         class Connection:
             @staticmethod
             def for_inprocess(**kwargs):return 'isolated-native'
@@ -93,6 +118,13 @@ class ManagedTests(unittest.TestCase):
         self.assertFalse(calls['session']['git']['enable_host_git_operations'])
         self.assertEqual(calls['session']['hooks']['handlers']['on_pre_tool_use']()['permissionDecision'],'deny')
         self.assertNotIn('fixture-account-token',calls['prompt'])
+        with patch.dict(sys.modules,{'copilot':sdk,'copilot.rpc':rpc}), patch.dict(os.environ,{
+                'VIBE_COPILOT_PROXY_PORT':'43210','VIBE_COPILOT_PROXY_PASSWORD':'fixture-proxy'}):
+            result = asyncio.run(worker.request({'key':'gho_fixture-cli-token','listing':True,'oauth_environment':True}))
+            self.assertEqual(result, {'models': ['fixture-model']})
+            self.assertEqual(calls['environment_token'], 'gho_fixture-cli-token')
+            self.assertEqual(calls['client']['github'], {'use_logged_in_user': True})
+            self.assertEqual(calls['client']['mode'], 'empty')
 
     def test_cancellation_kills_helper_and_does_not_expose_stderr(self):
         class Cancelled(BaseException):pass

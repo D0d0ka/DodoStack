@@ -42,6 +42,8 @@ def mac_profile(cache, work, proxy_port):
 (allow signal (target self))
 (allow process-info* (target self))
 (allow sysctl-read)
+; Native TLS uses SecurityServer during certificate validation before GitHub authentication.
+(allow mach-lookup (global-name "com.apple.SecurityServer"))
 (allow mach-lookup (global-name "com.apple.system.logger") (global-name "com.apple.trustd.agent") (global-name "com.apple.trustd") (global-name "com.apple.SystemConfiguration.configd") (global-name "com.apple.networkd"))
 (allow network-outbound (remote ip "localhost:''' + str(proxy_port) + '''"))
 (allow file-read* ''' + terms + ''')

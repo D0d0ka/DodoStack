@@ -5,6 +5,7 @@ import logging
 import os
 from pathlib import Path
 import resource
+import re
 import sys
 
 MAX_INPUT = 8 * 1024 * 1024
@@ -14,7 +15,11 @@ PHASE = 'startup'
 def failure(error):
     # Inspect diagnostics only for classification; never return their contents.
     message = str(error).casefold()
-    code = ('authentication' if any(word in message for word in ('401', '403', 'not authenticated', 'authentication', 'unauthorized', 'subscription', 'copilot requests'))
+    code = ('rate_limit' if re.search(r'\b429\b', message) or 'rate limit' in message
+        else 'proxy_authentication' if re.search(r'\b407\b', message) or 'proxy authentication' in message
+        else 'authentication' if re.search(r'\b401\b', message) or any(word in message for word in ('not authenticated', 'unauthorized', 'bad credentials'))
+        else 'forbidden' if re.search(r'\b403\b', message) or any(word in message for word in ('forbidden', 'subscription', 'copilot requests'))
+        else 'authentication' if 'authentication' in message
         else 'network' if any(word in message for word in ('proxy', 'network', 'connect', 'certificate', 'fetch', 'socket', 'resolve'))
         else 'permissions' if isinstance(error, PermissionError) else 'runtime')
     return {'error': 'copilot_unavailable', 'code': code, 'phase': PHASE}
@@ -25,6 +30,12 @@ async def request(data):
     from copilot import CopilotClient, RuntimeConnection
     from copilot.rpc import PermissionDecisionReject
     key = data.get('key', '')
+    github = {'token': key, 'use_logged_in_user': False}
+    if data.get('oauth_environment') and key.startswith(('gho_', 'ghu_')):
+        # The clean, isolated helper has no host credentials. This uses the
+        # runtime's documented environment-token authentication route.
+        os.environ['COPILOT_GITHUB_TOKEN'] = key
+        github = {'use_logged_in_user': True}
     runtime = RuntimeConnection.for_inprocess(base_directory=os.getcwd())
     port = os.environ['VIBE_COPILOT_PROXY_PORT']
     password = os.environ['VIBE_COPILOT_PROXY_PASSWORD']
@@ -35,7 +46,7 @@ async def request(data):
         return NetworkAuthenticateBasicResult(username='copilot', password=password)
     PHASE = 'runtime_start'
     async with CopilotClient(mode='empty', runtime=runtime,
-            github={'token': key, 'use_logged_in_user': False},
+            github=github,
             network={'scope': 'runtime', 'resolve_proxy': lambda *_: f'PROXY 127.0.0.1:{port}', 'authenticate_basic': proxy_auth},
             plugins={'builtin_directories': []}, observability={'log_level': 'error'}) as client:
         if data.get('probe'):
@@ -49,7 +60,7 @@ async def request(data):
                 config_directory=os.getcwd(), enable_config_discovery=False,
                 tools={'available_tools': [], 'definitions': []},
                 permissions={'on_request': lambda *_: PermissionDecisionReject()},
-                github={'token': key, 'telemetry_enabled': False, 'fetch_managed_settings': False,
+                github={**({'token': key} if 'token' in github else {}), 'telemetry_enabled': False, 'fetch_managed_settings': False,
                     'mcp': {'enable_all_tools': False, 'additional_toolsets': [], 'additional_tools': []}},
                 instructions={'skip_custom_instructions': True, 'on_demand_discovery': False, 'directories': []},
                 skills={'enabled': False, 'included_builtin_skills': [], 'directories': []},
@@ -66,7 +77,7 @@ async def request(data):
 
 
 def main():
-    # Credentials arrive over stdin, never through argv, environment or a file.
+    # Credentials arrive over stdin, never through argv, inherited environment or a file.
     raw = sys.stdin.buffer.read(MAX_INPUT + 1)
     if len(raw) > MAX_INPUT:
         return {'error': 'input_limit'}
