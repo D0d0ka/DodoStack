@@ -211,6 +211,51 @@ class EngineTests(Temporary):
         credentials = list((self.repo.instance / 'credentials').iterdir())
         self.assertEqual(credentials[0].stat().st_mode & 0o777, 0o600)
 
+    def test_default_policy_and_atomic_bulk_approval_leave_questions_unanswered(self):
+        responses = iter([
+            {'role': 'assistant', 'text': '', 'calls': [{'id': 'r', 'name': 'read_file', 'args': {'scope': 'project', 'path': 'README.md'}}]},
+            {'role': 'assistant', 'text': '', 'calls': [
+                {'id': 'a', 'name': 'write_file', 'args': {'path': 'a.py', 'content': 'A=1\n', 'expected': 'new'}},
+                {'id': 'b', 'name': 'write_file', 'args': {'path': 'b.py', 'content': 'B=2\n', 'expected': 'new'}},
+                {'id': 'q', 'name': 'ask_user', 'args': {'question': 'Continue?'}}]},
+            {'role': 'assistant', 'text': 'Done', 'calls': []},
+        ])
+        with patch('builtin.vibeyourdodostack.engine.providers.complete', side_effect=lambda *args: next(responses)):
+            run = self.engine.start(1, self.chat_id, self.connection_id, 'gpt-4.1', 'Build')
+            self.pending(run, 'write_file')
+            self.assertEqual(self.repo.run(1, run)['approval'], 'mutations')
+            with self.repo.store.transaction() as db:
+                self.assertEqual(db.execute("SELECT state FROM calls WHERE name='read_file'").fetchone()[0], 'complete')
+                rows = [dict(row) for row in db.execute("SELECT id,name FROM calls WHERE run_id=? AND state='pending'", (run,))]
+            ids = [row['id'] for row in rows if row['name'] != 'ask_user']
+            question = next(row['id'] for row in rows if row['name'] == 'ask_user')
+            with self.assertRaises(Problem): self.engine.approve_pending(2, run, ids)
+            for invalid in [[], ids + [question], ids + [ids[0]], ids + ['stale-id']]:
+                with self.assertRaises(Problem): self.engine.approve_pending(1, run, invalid)
+            with self.repo.store.transaction() as db:
+                self.assertEqual(db.execute("SELECT count(*) FROM calls WHERE run_id=? AND state='approved'", (run,)).fetchone()[0], 0)
+            self.engine.approve_pending(1, run, ids)
+            wait_for(lambda: (self.tree.root / 'a.py').is_file() and (self.tree.root / 'b.py').is_file())
+            self.pending(run, 'ask_user')
+            self.assertEqual(self.tree.read('a.py'), b'A=1\n')
+            self.assertEqual(self.tree.read('b.py'), b'B=2\n')
+            with self.assertRaises(Problem): self.engine.approve_pending(1, run, ids)
+            self.engine.decision(1, run, question, 'answer', 'Yes')
+            self.assertEqual(self.done(run)['state'], 'done')
+
+    def test_approve_all_policy_executes_tools_but_still_waits_for_questions(self):
+        responses = iter([
+            {'role': 'assistant', 'text': '', 'calls': [
+                {'id': 'w', 'name': 'write_file', 'args': {'path': 'automatic.py', 'content': 'AUTO=1\n', 'expected': 'new'}},
+                {'id': 'q', 'name': 'ask_user', 'args': {'question': 'Which title?'}}]},
+            {'role': 'assistant', 'text': 'Done', 'calls': []},
+        ])
+        run = self.start(lambda *args: next(responses), approval='auto')
+        question = self.pending(run, 'ask_user')
+        self.assertEqual(self.tree.read('automatic.py'), b'AUTO=1\n')
+        self.engine.decision(1, run, question['id'], 'answer', 'My service')
+        self.assertEqual(self.done(run)['state'], 'done')
+
     def test_denial_blocks_same_target_across_mutation_tools_and_changed_args(self):
         revision = hashlib.sha256(self.tree.read('README.md')).hexdigest()
         responses = iter([

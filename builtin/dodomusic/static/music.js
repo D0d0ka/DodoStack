@@ -16,7 +16,7 @@
   let activeTrack = null, switching = false, playGeneration = 0;
   let progressWrites = Promise.resolve();
   let listenToken='',listenSeconds=0,listenSent=false,lastTick=0;
-  let menuTrack=null,menuValue=0;
+  let menuTrack=null,menuValue=0,menuAnchor=null;
   function newListen(){
     listenToken=Array.from(crypto.getRandomValues(new Uint8Array(16)),b=>b.toString(16).padStart(2,'0')).join('');
     listenSeconds=0;listenSent=false;lastTick=performance.now();
@@ -349,16 +349,23 @@
     if(activeTrack)rateTrack(activeTrack.id,$(name).getAttribute('aria-pressed')==='true'?0:Number($(name).dataset.playerRating));
   });
   function closeMenu(){if($('song-menu'))$('song-menu').hidden=true;}
+  function positionMenu(){
+    const menu=$('song-menu');
+    if(menu.hidden || !menuAnchor)return;
+    menu.style.left=Math.max(12,Math.min(menuAnchor.left,window.innerWidth-menu.offsetWidth-12))+'px';
+    menu.style.top=Math.max(12,Math.min(menuAnchor.bottom,window.innerHeight-menu.offsetHeight-12))+'px';
+  }
+  window.addEventListener('resize',positionMenu);
   function openMenu(id,rect){
     const track=pageTracks.find(t=>t.id===id);
     if(!track)return;
-    menuTrack=track;menuValue=0;
+    menuTrack=track;menuValue=0;menuAnchor=rect;
     const menu=$('song-menu');
     $('menu-title').textContent=track.title;
     $('menu-playlists').hidden=true;
     menu.hidden=false;
-    menu.style.left=Math.max(12,Math.min(rect.left,window.innerWidth-282))+'px';
-    menu.style.top=Math.max(12,Math.min(rect.bottom,window.innerHeight-menu.offsetHeight-12))+'px';
+    menu.scrollTop=0;
+    positionMenu();
     refreshReaction(id);
     menu.querySelector('button').focus();
   }
@@ -384,6 +391,7 @@
     }
     if(action==='playlist'){
       const container=$('menu-playlists');container.hidden=false;container.replaceChildren();
+      positionMenu();
       try{
         const response=await fetch('/api/my-playlists',{cache:'no-store'});
         if(!response.ok)throw new Error('playlist_unavailable');
@@ -402,6 +410,7 @@
           });container.append(button);
         }
       }catch{container.textContent='Could not load playlists. Please try again.';}
+      finally{positionMenu();}
     }
   });
   setInterval(()=>{if(!audio.paused)saveProgress();},10000);

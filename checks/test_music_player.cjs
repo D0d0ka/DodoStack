@@ -13,7 +13,7 @@ function fixture(options={}){
     getAttribute(k){return this.attributes[k]??null;}
     querySelector(){return new Element();}
     querySelectorAll(){return [];}
-    append(){} replaceChildren(){} replaceWith(){} focus(){}
+    append(child){(this.children??=[]).push(child);} replaceChildren(){this.children=[];this.textContent='';} replaceWith(){} focus(){}
     click(){this.fire('click');}
   }
   const elements=new Map();const el=id=>{if(!elements.has(id))elements.set(id,new Element());return elements.get(id);};
@@ -22,7 +22,7 @@ function fixture(options={}){
   audio.pause=()=>{if(!audio.paused){audio.paused=true;audio.fire('pause');}};
   audio.play=async()=>{audio.paused=false;audio.fire('play');};
   el('page-data').textContent='[]';el('player-like').dataset.playerRating='1';el('player-dislike').dataset.playerRating='-1';
-  const requests=[];const listeners={};let replaced=0;
+  const requests=[];const listeners={},windowListeners={};let replaced=0;
   const main=new Element();main.replaceWith=()=>replaced++;
   const document={documentElement:new Element(),hidden:false,title:'Music',getElementById:el,
     querySelector:selector=>selector==='.music-content'?main:new Element(),querySelectorAll:()=>[],createElement:()=>new Element(),
@@ -31,15 +31,15 @@ function fixture(options={}){
   let clock=0;
   const context={crypto:require('node:crypto').webcrypto,performance:{now:()=>clock},document,location,URL,URLSearchParams,AbortController,console,navigator:{},setInterval(){},setTimeout(){},clearTimeout(){},
     FormData:class{append(){}},history:{pushState(){}},DOMParser:class{parseFromString(){return {title:'Playlist',querySelector:s=>s==='.music-content'?new Element():null};}},
-    window:{innerWidth:1280,innerHeight:900,addEventListener(){},scrollTo(){}},confirm:()=>true,
-    fetch:async(url,options={})=>{requests.push({url,options});return {ok:true,redirected:false,url:new URL(url,location.href).href,
-      json:async()=>url==='/api/resume'?resume:url.startsWith('/api/next/')?{track:{id:3,url:'/audio/3',cover:'/cover/3',title:'Three',artist:'Artist'}}:url.startsWith('/api/reaction/')?{value:0}:{position:41},text:async()=>'<main></main>'};}};
+    window:{innerWidth:1280,innerHeight:900,addEventListener:(name,fn)=>{(windowListeners[name]??=[]).push(fn);},scrollTo(){}},confirm:()=>true,
+    fetch:async(url,fetchOptions={})=>{requests.push({url,options:fetchOptions});return {ok:true,redirected:false,url:new URL(url,location.href).href,
+      json:async()=>{if(url==='/api/my-playlists'){if(options.playlistsError)throw Error('offline');return {playlists:options.playlists||[]};}return url==='/api/resume'?resume:url.startsWith('/api/next/')?{track:{id:3,url:'/audio/3',cover:'/cover/3',title:'Three',artist:'Artist'}}:url.startsWith('/api/reaction/')?{value:0}:{position:41};},text:async()=>'<main></main>'};}};
   const source=fs.readFileSync('builtin/dodomusic/static/music.js','utf8').replace(/\}\)\(\);\s*$/,"globalThis.player={playAt,advance,saveProgress,setQueue:q=>{queue=q;pageTracks=q},queueIds:()=>queue.map(t=>t.id)};})();");
   vm.runInNewContext(source,context);
   const tracks=[1,2].map(id=>({id,url:'/audio/'+id,cover:'/cover/'+id,title:'Track '+id,artist:'Artist'}));
   context.player.setQueue(tracks);
   const settle=async()=>{for(let i=0;i<15;i++)await Promise.resolve();};
-  return {resolveResume,context,audio,el,requests,listeners,settle,main,replaced:()=>replaced,tick:seconds=>{clock+=seconds*1000;audio.fire('timeupdate');}};
+  return {resolveResume,context,audio,el,requests,listeners,windowListeners,settle,main,replaced:()=>replaced,tick:seconds=>{clock+=seconds*1000;audio.fire('timeupdate');}};
 }
 test('every selection and automatic transition starts at zero without requesting resume data',async()=>{
   const f=fixture();await f.context.player.playAt(0);f.audio.fire('loadedmetadata');assert.equal(f.audio.currentTime,0);
@@ -83,6 +83,36 @@ test('right click opens the same actions and Play next inserts after the current
   await f.el('song-menu').listeners.click[0]({target:{closest:()=>({dataset:{menuAction:'next'}})}});
   assert.deepEqual(Array.from(f.context.player.queueIds()),[1,2,2]);
   assert.equal(f.audio.src,'/audio/1');assert.equal(f.audio.paused,false);
+});
+
+for(const [name,options] of [
+  ['long playlist list',{playlists:Array.from({length:30},(_,id)=>({id,title:'Playlist '+id}))}],
+  ['empty playlist list',{}],['playlist loading error',{playlistsError:true}],
+])test('song menu stays inside the viewport after '+name+' and resizing',async()=>{
+  const f=fixture(options),menu=f.el('song-menu'),container=f.el('menu-playlists'),viewport=f.context.window;
+  Object.defineProperty(menu,'offsetWidth',{get:()=>Math.min(270,viewport.innerWidth-24)});
+  Object.defineProperty(menu,'offsetHeight',{get:()=>Math.min(
+    280+(container.hidden?0:container.textContent?80:(container.children?.length||0)*44),
+    viewport.innerHeight*.7,viewport.innerHeight-24)});
+  const assertFits=()=>{
+    const left=parseFloat(menu.style.left),top=parseFloat(menu.style.top);
+    assert.ok(left>=12 && left+menu.offsetWidth<=viewport.innerWidth-12);
+    assert.ok(top>=12 && top+menu.offsetHeight<=viewport.innerHeight-12);
+  };
+  f.listeners.contextmenu[0]({target:{closest:()=>({dataset:{trackMenu:'2'}})},clientX:1270,clientY:890,preventDefault(){}});
+  assertFits();
+  const initialTop=parseFloat(menu.style.top);
+  await menu.listeners.click[0]({target:{closest:()=>({dataset:{menuAction:'playlist'}})}});
+  assertFits();assert.ok(parseFloat(menu.style.top)<initialTop);
+  if(options.playlists)assert.equal(container.children.length,30);
+  else assert.ok(container.textContent.length>0);
+  viewport.innerWidth=240;viewport.innerHeight=300;
+  for(const listener of f.windowListeners.resize)listener();
+  assertFits();
+  // A fresh opening hides the expanded list and resets its scroll position.
+  menu.scrollTop=150;
+  f.listeners.contextmenu[0]({target:{closest:()=>({dataset:{trackMenu:'1'}})},clientX:230,clientY:290,preventDefault(){}});
+  assert.equal(container.hidden,true);assert.equal(menu.scrollTop,0);assertFits();
 });
 
 test('only the initial bottom player restores the saved position and remains paused',async()=>{

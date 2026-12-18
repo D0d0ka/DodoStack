@@ -88,3 +88,13 @@ classified errors; never log raw SDK/HTTP exception text, headers or responses.
 Recheck official provider documentation when changing adapters and update the
 provider guide and fixtures together. Test new routes on the workspace admin
 mount with signed-out, ordinary, delegated-admin and different-owner accounts.
+
+Approval policies are `mutations` (default: reads automatically, writes/checks
+confirmed), `all` (every action confirmed), and `auto` (tools automatically,
+questions still answered explicitly). All policies retain sandbox, denial,
+authorization and host-change restrictions. The CSRF/owner-bound
+`POST /api/runs/<id>/approve-pending` accepts an explicit snapshot of at most
+8 unique call IDs. One transaction rejects stale, denied, foreign or question
+IDs before approving any call and recording its decision event. It grants no
+permission to future requests. Pending decisions and run controls live in the
+composer dock, outside its form, so they remain visible while the thread scrolls.

@@ -31,19 +31,24 @@
       <div id="conversation-scroll" class="conversation-scroll" tabindex="0" aria-label="Conversation and agent activity">
       <div id="welcome" class="welcome"><div class="welcome-wordmark" aria-hidden="true"><span>[</span> dodo<span>stack</span> <span>]</span></div><h2>What are we building?</h2><p>A new service, a small fix, your next idea.<br>Choose a project and start a conversation.</p><button id="welcome-create">Create your first project <span aria-hidden="true">＋</span></button></div>
       <div id="thread" class="thread" aria-live="polite"></div>
-      <section id="job-panel" class="job-panel" hidden aria-label="Agent job"><div class="job-heading"><strong id="job-status">Agent</strong><div><button id="pause">Pause</button><button id="resume" hidden>Resume</button><button id="cancel" class="danger">Cancel</button></div></div><p id="job-note" class="muted"></p><div id="approvals"></div><details><summary>Activity &amp; tool results</summary><div id="events" class="event-list"></div></details><pre id="stream" class="stream" aria-live="polite"></pre></section>
+      <section id="job-panel" class="job-panel" hidden aria-label="Agent job"><details><summary>Activity &amp; tool results</summary><div id="events" class="event-list"></div></details><pre id="stream" class="stream" aria-live="polite"></pre></section>
       </div>
       <div class="composer-dock">
+      <div id="job-controls" class="job-controls" hidden><div class="job-heading"><strong id="job-status">Agent</strong><div><button id="pause">Pause</button><button id="resume" hidden>Resume</button><button id="cancel" class="danger">Cancel</button></div></div><p id="job-note" class="muted"></p></div>
+      <section id="approval-tray" class="approval-tray" hidden aria-label="Pending agent decisions"><div class="approval-heading"><strong id="approval-title">Review requested actions</strong><button type="button" id="approve-pending" class="primary">Approve all shown</button></div><p class="approval-help">Review the actions below. Approve all shown applies only to these requests; questions still need an answer.</p><div id="approvals" class="approval-list"></div></section>
       <form id="composer" class="composer">
+        <div class="prompt-heading"><label for="prompt">Message to your agent</label><span id="prompt-count" aria-live="off">0 / 32,000</span></div>
         <div id="attachment-list" class="attachments"></div>
-        <label class="sr-only" for="prompt">Message to your agent</label><textarea id="prompt" placeholder="Ask for a feature, describe a fix, or share an idea…" rows="2" required maxlength="32000" disabled></textarea>
-        <div class="model-row"><label>Connection<select id="connection" required><option value="">Connect an AI provider</option></select></label><div class="model-field"><label for="model">Model</label><div class="model-picker"><select id="model" required disabled aria-describedby="model-status"><option value="">Choose a connection first</option></select><button type="button" id="models-refresh" disabled>Load models</button></div></div><label>Approvals<select id="approval"><option value="all">Every action</option><option value="mutations">Changes &amp; checks</option></select></label></div>
+        <textarea id="prompt" placeholder="Ask for a feature, describe a fix, or share an idea…" rows="2" required maxlength="32000" disabled></textarea>
+        <div class="model-row"><label>Connection<select id="connection" required><option value="">Connect an AI provider</option></select></label><div class="model-field"><label for="model">Model</label><div class="model-picker"><select id="model" required disabled aria-describedby="model-status"><option value="">Choose a connection first</option></select><button type="button" id="models-refresh" disabled>Load models</button></div></div><label>Approvals<select id="approval"><option value="mutations" selected>Changes &amp; checks</option><option value="all">Every action</option><option value="auto">Approve all actions</option></select></label></div>
+        <p id="approval-policy" class="approval-policy">Reads run automatically. Changes and checks need approval.</p>
         <p id="model-status" class="capabilities" role="status" aria-live="polite">Choose a connection to load its models.</p>
         <details class="model-details"><summary>Model capabilities</summary>
         <p id="capabilities" class="capabilities">Select a model to see supported inputs and actions.</p>
         </details>
         <div id="verify-capabilities" hidden><label class="check"><input type="checkbox" id="verified-tools"> I checked this model’s documentation: it supports tools.</label><label class="check"><input type="checkbox" id="verified-images"> It also supports image input.</label></div>
         <div class="composer-bottom"><div><label class="button attach" for="attachment-file">＋ Add files</label><input id="attachment-file" type="file" multiple accept="image/*,.txt,.md,.py,.json,.html,.css,.js,.csv,.svg" hidden><span id="sandbox-note" class="muted"></span></div><button id="send" class="primary" disabled>Start building <span aria-hidden="true">↗</span></button></div>
+        <p class="prompt-hint">Ctrl / ⌘ + Enter to send · Enter for a new line</p>
         <small>Starting sends this conversation and selected files to your chosen provider. The agent may read filtered DodoStack source.</small>
       </form>
       </div>

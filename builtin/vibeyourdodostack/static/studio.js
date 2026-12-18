@@ -6,7 +6,8 @@
   const state = {projects: [], connections: [], project: null, chat: null, run: null,
     cursor: 0, events: new Map(), attachments: new Set(), caps: null, review: null,
     fileRevision: 'new', polling: false, lastHeartbeat: 0, heartbeatError: false,
-    templates: [], modelByConnection: new Map(), modelLoads: new Map(), modelErrors: new Map(), currentConnection: '', deviceLogin: null};
+    templates: [], modelByConnection: new Map(), modelLoads: new Map(), modelErrors: new Map(), currentConnection: '', deviceLogin: null,
+    pending: [], deciding: false};
   const active = new Set(['queued', 'running', 'waiting', 'pausing', 'cancelling']);
   const resumable = new Set(['paused', 'interrupted']);
   let noticeTimer, capabilityTimer, loginTimer;
@@ -76,10 +77,13 @@
     $('export').setAttribute('aria-disabled', busy() ? 'true' : 'false');
     $('publish').hidden = !state.project || !state.canInstall;
     $('publish').disabled = Boolean(busy());
-    $('prompt').disabled = !state.chat || Boolean(busy());
-    $('send').disabled = !state.chat || Boolean(busy());
+    $('prompt').disabled = !state.chat;
+    $('send').disabled = !state.chat || Boolean(busy()) || !$('prompt').value.trim();
+    $('prompt').placeholder = busy() ? 'Draft your next message while the agent works…' : 'Ask for a feature, describe a fix, or share an idea…';
+    $('approval').disabled = Boolean(busy());
     $('file-save').disabled = Boolean(busy());
     $('job-panel').hidden = !state.run;
+    $('job-controls').hidden = !state.run;
     if (state.run) {
       $('job-status').textContent = `Agent · ${state.run.state}`;
       $('pause').hidden = !active.has(state.run.state);
@@ -136,6 +140,7 @@
     const result = await api(`/api/projects/${id}`);
     state.project = result.project;
     state.chat = null; state.run = null;
+    renderPending([]);
     $('project-title').textContent = result.project.name;
     $('project-description').textContent = 'A private source project · conversations share these files';
     $('welcome').hidden = false;
@@ -181,6 +186,7 @@
     }
     state.cursor = 0; state.events.clear();
     $('events').replaceChildren(); $('stream').textContent = ''; $('approvals').replaceChildren();
+    renderPending([]);
     updateControls(); remember();
     closeMobileSidebar();
     if (state.run) await pollRun();
@@ -387,6 +393,13 @@
     $('events').scrollTop = $('events').scrollHeight;
   }
   function renderPending(pending) {
+    state.pending = state.run?.state === 'waiting' ? pending : [];
+    $('approval-tray').hidden = !state.pending.length;
+    const tools = state.pending.filter(call => call.name !== 'ask_user');
+    $('approve-pending').hidden = !tools.length;
+    $('approve-pending').disabled = state.deciding;
+    $('approve-pending').textContent = `Approve all shown (${tools.length})`;
+    $('approval-title').textContent = tools.length ? 'Review requested actions' : 'Your agent has a question';
     const visible = new Set(pending.map(call => call.id));
     for (const existing of [...$('approvals').children]) if (!visible.has(existing.dataset.id)) existing.remove();
     if (state.run?.state !== 'waiting') { $('approvals').replaceChildren(); return; }
@@ -398,8 +411,9 @@
       const event = state.events.get(call.id);
       if (question) card.append(node('p', call.args.question));
       else {
-        card.append(node('pre', JSON.stringify(call.args, null, 2)));
-        if (event?.preview) { const details = node('details'); details.open = true; details.append(node('summary', 'Change preview'));
+        const args = node('details'); args.append(node('summary', call.args.path || call.args.command || 'View action details'));
+        args.append(node('pre', JSON.stringify(call.args, null, 2))); card.append(args);
+        if (event?.preview) { const details = node('details'); details.append(node('summary', 'Change preview'));
           details.append(node('pre', typeof event.preview === 'string' ? event.preview : JSON.stringify(event.preview, null, 2))); card.append(details); }
       }
       const form = document.createElement('form');
@@ -481,6 +495,33 @@
     scheduleCapabilities();
   };
   $('models-refresh').onclick = action(() => loadModels($('connection').value));
+  $('approve-pending').onclick = action(async () => {
+    if (state.deciding || !state.run) return;
+    const ids = state.pending.filter(call => call.name !== 'ask_user').map(call => call.id);
+    if (!ids.length) return;
+    state.deciding = true; $('approve-pending').disabled = true;
+    try { await api(`/api/runs/${state.run.id}/approve-pending`, {call_ids: ids}); await pollRun(); }
+    finally { state.deciding = false; $('approve-pending').disabled = false; }
+  });
+  function resizePrompt() {
+    $('prompt').style.height = 'auto';
+    $('prompt').style.height = `${Math.min(160, Math.max(64, $('prompt').scrollHeight))}px`;
+    $('prompt-count').textContent = `${$('prompt').value.length.toLocaleString()} / 32,000`;
+    updateControls();
+  }
+  $('prompt').addEventListener('input', resizePrompt);
+  $('prompt').addEventListener('keydown', event => {
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && !event.isComposing) {
+      event.preventDefault();
+      if (!$('send').disabled) $('composer').requestSubmit($('send'));
+    }
+  });
+  $('approval').onchange = () => {
+    $('approval-policy').textContent = $('approval').value === 'auto'
+      ? 'All tool actions run automatically within this project. Questions still wait for your answer.'
+      : $('approval').value === 'all' ? 'Every tool action needs your approval.'
+      : 'Reads run automatically. Changes and checks need approval.';
+  };
   $('connection-remove-form').onsubmit = action(async () => {
     const id = $('connection-remove-form').elements.id.value;
     const result = await api(`/api/connections/${id}/remove`, {confirmed: true});
@@ -550,12 +591,15 @@
     const result = await api(`/api/chats/${state.chat.id}`); renderAttachments(result.attachments);
   });
   $('composer').onsubmit = action(async () => {
+    if (!state.chat || busy()) throw new Error('Finish or cancel the current job before sending this draft.');
     const result = await api(`/api/chats/${state.chat.id}/runs`, {
       connection_id: $('connection').value, model: $('model').value.trim(), prompt: $('prompt').value,
       approval: $('approval').value, attachments: [...state.attachments],
       verified: $('verified-tools').checked ? {images: $('verified-images').checked} : null
     });
     $('prompt').value = '';
+    resizePrompt();
+    $('welcome').hidden = true;
     state.run = {id: result.id, state: 'queued'}; state.cursor = 0; state.lastHeartbeat = 0;
     $('events').replaceChildren(); $('stream').textContent = ''; state.events.clear();
     updateControls(); await pollRun();

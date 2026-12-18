@@ -437,7 +437,7 @@ def admin_run_start(chat_id):
     if verified is not None and (not isinstance(verified, dict) or set(verified) != {'images'} or type(verified['images']) is not bool):
         raise Problem('Invalid explicit capability verification.')
     run_id = engine().start(current_user.id, chat_id, data.get('connection_id'), data.get('model'),
-        data.get('prompt'), data.get('approval', 'all'), verified, attachments)
+        data.get('prompt'), data.get('approval', 'mutations'), verified, attachments)
     return {'id': run_id}
 
 
@@ -483,6 +483,14 @@ def admin_run_decision(run_id, call_id):
     owned_run(run_id)
     data = body()
     engine().decision(current_user.id, run_id, call_id, data.get('action'), data.get('answer', ''))
+    return {'accepted': True}
+
+
+@app.post('/api/runs/<run_id>/approve-pending')
+@endpoint
+def admin_run_approve_pending(run_id):
+    owned_run(run_id)
+    engine().approve_pending(current_user.id, run_id, body().get('call_ids'))
     return {'accepted': True}
 
 

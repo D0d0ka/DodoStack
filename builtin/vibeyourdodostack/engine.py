@@ -46,7 +46,7 @@ class Engine:
                 and self.accounts.session_version(account_id) == version
                 and not self.accounts.needs_terms(account_id))
 
-    def start(self, account_id, chat_id, connection_id, model, prompt, approval='all', verified=None, attachment_ids=()):
+    def start(self, account_id, chat_id, connection_id, model, prompt, approval='mutations', verified=None, attachment_ids=()):
         chat = self.repo.chat(account_id, chat_id)
         connection = self.repo.connection(account_id, connection_id, secret=True)
         with self.repo.store.transaction() as db:
@@ -58,7 +58,7 @@ class Engine:
         if not isinstance(model, str) or self.repo.redact(model) != model:
             raise Problem('Invalid model identifier.')
         prompt = self.repo.redact(text(prompt, 32000))
-        if not isinstance(approval, str) or approval not in {'all', 'mutations'}:
+        if not isinstance(approval, str) or approval not in {'all', 'mutations', 'auto'}:
             raise Problem('Invalid approval policy.')
         caps = providers.capabilities(connection, model)
         if caps['tools'] is None and verified:
@@ -177,6 +177,26 @@ class Engine:
             if not changed:
                 raise Problem('This action was already answered.')
         self.repo.event(run_id, 'decision', {'call_id': call_id, 'decision': action})
+
+    def approve_pending(self, account_id, run_id, call_ids):
+        run = self.repo.run(account_id, run_id)
+        if not self.authorized(account_id, run['session_version']):
+            raise Problem('This job no longer has current authorization.')
+        if (not isinstance(call_ids, list) or not 1 <= len(call_ids) <= 8
+                or any(not isinstance(item, str) for item in call_ids) or len(set(call_ids)) != len(call_ids)):
+            raise Problem('Choose the displayed tool requests to approve.')
+        with self.repo.store.transaction() as db:
+            current = db.execute('SELECT state FROM runs WHERE id=?', (run_id,)).fetchone()
+            if current['state'] != 'waiting':
+                raise Problem('The job is not waiting for a decision.')
+            for call_id in call_ids:
+                call = db.execute('SELECT name,state FROM calls WHERE id=? AND run_id=?', (call_id, run_id)).fetchone()
+                if not call or call['state'] != 'pending' or call['name'] == 'ask_user':
+                    raise Problem('The displayed requests changed. Review them again; questions need an answer.')
+            for call_id in call_ids:
+                db.execute("UPDATE calls SET state='approved' WHERE id=? AND run_id=?", (call_id, run_id))
+                db.execute('INSERT INTO events(run_id,kind,body,created) VALUES (?,?,?,?)',
+                    (run_id, 'decision', pack({'call_id': call_id, 'decision': 'approve'}), time.time()))
 
     def finish(self, run, state, code=''):
         with self.repo.store.transaction() as db:
@@ -317,7 +337,8 @@ class Engine:
             if call['guard'] in denied:
                 self.complete_call(run, call, 'User denied this target for the remainder of this job. Do not retry it.')
                 continue
-            auto = (run['approval'] == 'mutations' and name not in MUTATIONS and name != 'ask_user')
+            auto = name != 'ask_user' and (run['approval'] == 'auto' or
+                (run['approval'] == 'mutations' and name not in MUTATIONS))
             if call['state'] == 'pending' and not auto:
                 preview = tools.preview(name, args)
                 self.repo.event(run['id'], 'approval', {'call_id': call['id'], 'name': name, 'args': args, 'preview': preview})

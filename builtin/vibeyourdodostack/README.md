@@ -79,11 +79,18 @@ selected model’s details; required capability confirmations stay visible.
    active. Only your account can access this service's control routes through the
    maintenance exception. Even you cannot use unrelated workspace/service routes
    during this lease. The agent waits for approvals and answers in this page.
-6. Review file diffs before approving. **Every action** requires confirmation for
-   reads too; **Changes & checks** automatically permits filtered source reads.
-   File writes/deletes, asset copies and commands always require confirmation.
-   Questions always wait for your answer. A denied target is blocked for the rest
-   of that job, including attempts with different content or mutation tools.
+6. **Changes & checks** is the default: filtered source reads run automatically,
+   while writes/deletes, asset copies and checks wait for approval. **Every action**
+   also asks before reads. **Approve all actions** automatically permits tools
+   within the same project sandbox; questions still wait for an answer.
+   Approval/denial controls and questions appear immediately above the composer,
+   with expandable arguments and change previews. **Approve all shown** approves
+   only the displayed tool requests, atomically; it leaves questions, denied
+   requests and future requests untouched. A denied target stays blocked for the
+   rest of that job, including retries with different content or mutation tools.
+   The prompt grows as you type. Use Ctrl/⌘+Enter to send, Enter for a new line,
+   and draft the next message while the current job is active. Drafts are not sent
+   until you explicitly submit them after the job finishes.
 7. Pause/cancel as needed. Pause releases maintenance once the current operation
    reaches a checkpoint. Resume is explicit and rechecks authorization. A job
    unattended for five minutes pauses automatically. Maximum job duration is

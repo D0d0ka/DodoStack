@@ -167,7 +167,9 @@ try:
 
     app = server.service_apps['vibeyourdodostack']
     engine = app.state['engine']
-    response = {'role': 'assistant', 'text': 'Need confirmation', 'calls': [{'id': 'question', 'name': 'ask_user', 'args': {'question': 'Which layout?'}}]}
+    response = {'role': 'assistant', 'text': 'Need confirmation', 'calls': [
+        {'id': 'question', 'name': 'ask_user', 'args': {'question': 'Which layout?'}},
+        {'id': 'write', 'name': 'write_file', 'args': {'path': 'bulk.py', 'content': 'FIXTURE=1\n', 'expected': 'new'}}]}
     with patch('services.vibeyourdodostack.engine.providers.complete', return_value=response):
         run = api(f'/api/chats/{chat}/runs', user=1, data={'connection_id': connection, 'model': 'gpt-4.1', 'prompt': 'Build this', 'attachments': [attachment['id']]})['id']
         deadline = time.monotonic() + 8
@@ -176,6 +178,14 @@ try:
             if current['run']['state'] == 'waiting': break
             time.sleep(.05)
         assert current['run']['state'] == 'waiting', current
+        assert repository.run(users[1]['id'], run)['approval'] == 'mutations'
+        ids = [c['id'] for c in current['pending'] if c['name'] != 'ask_user']
+        bulk = f'/api/runs/{run}/approve-pending'
+        assert call(bulk, user=1, data={'call_ids': ids}, token=False)[0] == 400
+        assert call(bulk, user=3, data={'call_ids': ids})[0] == 503
+        assert call(bulk, user=1, data={'call_ids': [c['id'] for c in current['pending']]})[0] == 400
+        api(bulk, user=1, data={'call_ids': ids})
+        assert any(c['name'] == 'ask_user' for c in api(f'/api/runs/{run}', user=1)['pending'])
         assert call(f'/api/connections/{connection}/remove', user=1, data={'confirmed': True})[0] == 400
         assert call('/api/state', user=0)[0] == 503
         assert call('/api/state', user=3)[0] == 503

@@ -223,3 +223,21 @@ dialog .primary { margin-top: 8px; }
 @media (prefers-reduced-motion: no-preference) {
   button, .button, select { transition: background-color .12s, border-color .12s; }
 }
+/* Explicit columns keep hiding the sidebar from moving the workspace into its zero-width track. */
+.sidebar{grid-column:1;grid-row:1}.workspace{grid-column:2;grid-row:1}.file-panel{grid-column:3;grid-row:1}
+.composer-dock{display:flex;flex-direction:column;gap:8px;max-height:72%;overflow:hidden}
+.composer-dock>.composer,.composer-dock>.job-controls,.composer-dock>.approval-tray{width:100%;max-width:850px;margin:0 auto}
+.composer-dock>.composer{flex:none;max-height:48dvh;overflow-y:auto}
+.job-controls{flex:none;padding:7px 3px}.job-controls #job-note{font-size:.68rem;margin:5px 0 0}.job-controls .job-heading{font-size:.76rem}
+.prompt-heading{display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;gap:12px}.prompt-heading label{margin:0;font-size:.73rem;color:#aaa6a0}.prompt-heading span{font:10px ui-monospace,monospace;color:#82828a}
+.composer textarea#prompt{resize:none;min-height:64px;max-height:160px;padding:4px 0 12px;line-height:1.75;overflow-y:auto}
+.prompt-hint{margin:4px 0 6px;font-size:.65rem;color:#92929a}.approval-policy{font-size:.69rem;color:#b8b09d;margin:8px 0 0}
+.approval-tray{display:flex;flex-direction:column;min-height:100px;flex:0 1 auto;border:1px solid #6b6049;background:#27251f;border-radius:9px;overflow:hidden}
+.approval-heading{display:flex;align-items:center;justify-content:space-between;gap:10px;flex:none;padding:10px 12px 5px}.approval-heading strong{font-size:.8rem;font-weight:550}.approval-heading button{font-size:.73rem;padding:6px 9px}
+.approval-help{flex:none;margin:0;padding:0 12px 8px;font-size:.65rem;color:#ada795}
+.approval-list{min-height:0;max-height:28dvh;overflow-y:auto;overscroll-behavior:contain;padding:0 10px 10px}
+.approval-list .approval-card{margin:0 0 7px;padding:10px 12px;background:#1f1f20;border-color:#49453b}.approval-list .approval-card:last-child{margin-bottom:0}.approval-list .approval-card h3{font-size:.8rem}.approval-list .approval-card p{font-size:.83rem;margin:7px 0}.approval-list details{font-size:.74rem;margin:6px 0}.approval-list pre{max-height:130px;margin:6px 0}.approval-list textarea{min-height:60px;max-height:120px}.approval-list .buttons{margin-top:8px}.approval-list .buttons button{font-size:.74rem;padding:6px 10px}
+.composer-dock:has(.approval-tray:not([hidden])) .composer :is(.model-row,#model-status,.model-details,#verify-capabilities,#approval-policy,.prompt-hint,.composer-bottom>div,#sandbox-note){display:none}
+.composer-dock:has(.approval-tray:not([hidden])) .composer textarea#prompt{max-height:80px}
+.composer-dock:has(.approval-tray:not([hidden])) .composer-bottom{justify-content:flex-end;margin:4px 0}
+@media(max-width:760px){.workspace{grid-column:1}.composer-dock{max-height:78%;gap:6px}.composer-dock>.composer{max-height:44dvh}.approval-heading{padding:9px 10px 5px}.approval-heading strong{font-size:.73rem}.approval-heading button{font-size:.68rem}.approval-list{max-height:26dvh}.job-controls #job-note{display:none}}
