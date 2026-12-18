@@ -94,6 +94,14 @@ try:
     assert api(f'/api/projects/{project}/file?path=README.md', user=1)['content'].endswith('\n')
     assert call(f'/api/projects/{project}/review', user=1)[0] == 403
     assert call(f'/api/projects/{project}/export', user=0)[0] == 404
+    # Review and publish must both reject a leftover starter with a nested app,
+    # even if a client tries to bypass the review screen.
+    owner_project = api('/api/projects', user=0, data={'name': 'Packaging fixture', 'service_id': 'packaging-fixture'})['id']
+    root_guide = api(f'/api/projects/{owner_project}/file?path=AGENTS.md', user=0)
+    assert 'already' in root_guide['content'] or 'IS the service package' in root_guide['content']
+    api(f'/api/projects/{owner_project}/file', user=0, data={'path': 'services/nested/service.json', 'content': '{}', 'expected': 'new'})
+    assert call(f'/api/projects/{owner_project}/review', user=0)[0] == 400
+    assert call(f'/api/projects/{owner_project}/publish', user=0, data={'reviewed': True, 'revision': 'a' * 64})[0] == 400
     # A host without the optional template submodule still creates real source.
     import shutil
     shutil.rmtree(server.BASE_DIR / 'DodoStack-service-template')

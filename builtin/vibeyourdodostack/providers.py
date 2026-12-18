@@ -50,7 +50,7 @@ PROVIDER_HELP = {
     'opencode': 'Use an OpenCode Console (Zen) API key. Its model catalog selects the API automatically. Paid model access is required for third-party clients.',
     'ollama': 'Local Ollama needs no key by default. Additional endpoints must be allowed in the server configuration.',
     'ollama_cloud': 'Use an Ollama API key for the official cloud endpoint.',
-    'copilot': 'Connect through GitHub with a verification link and code, or paste a supported token. Inference also needs the optional official SDK and isolated runtime.',
+    'copilot': 'Connect through GitHub. The service prepares and isolates the official Copilot runtime automatically. Your Copilot subscription and organization policies determine access.',
 }
 
 
@@ -525,82 +525,25 @@ def complete(connection, model, system, history, tools, on_delta, checkpoint):
 
 
 async def copilot_request(connection, *, listing=False, model='', system='', history=(), tools=(), checkpoint=lambda: None):
-    """Connect to an owner-provisioned official runtime; never spawn it on host.
-
-    Empty mode, no native tools, no discovery and unconditional permission
-    rejection keep SDK operations out of the host. A model's JSON action
-    envelope is parsed as data and handled by our ordinary approval engine.
-    """
-    address = os.environ.get('VIBE_COPILOT_RUNTIME', '')
-    if not address or importlib.util.find_spec('copilot') is None:
-        raise Problem('Copilot needs the optional official SDK and an isolated runtime. See docs/providers.md.')
-    if not re.fullmatch(r'127\.0\.0\.1:[0-9]{1,5}', address):
-        raise Problem('VIBE_COPILOT_RUNTIME must name a loopback runtime port.')
-    # SDK diagnostic exceptions and JSON-RPC payloads must not reach host debug
-    # logs. Our public errors and durable events use classified messages only.
-    logger = logging.getLogger('copilot')
-    logger.handlers = [logging.NullHandler()]
-    logger.propagate = False
+    """The SDK/runtime run only in a clean, OS-restricted helper process."""
+    from .copilot_runtime import request as managed_request
+    instructions = (system + '\nReturn only a JSON object with text (string) and calls (array). '
+        'Each call contains name and args. Request at most one action, then wait for its result. '
+        'Do not execute tools yourself. Available actions: ' + pack(tools))
+    result = await asyncio.to_thread(managed_request, key=connection.get('key', ''), listing=listing,
+        model=model, instructions=instructions, history=pack(history), checkpoint=checkpoint)
+    if listing:
+        ids = result.get('models')
+        if not isinstance(ids, list) or len(ids) > 200 or any(not isinstance(item, str) or not item or len(item) > 180 for item in ids):
+            raise Problem('Copilot returned an invalid model list.')
+        return [{'id': item, 'capabilities': model_capabilities('copilot', item)} for item in ids]
     try:
-        from copilot import CopilotClient, RuntimeConnection
-        from copilot.rpc import PermissionDecisionReject
-    except ImportError:
-        raise Problem('Install a compatible official Copilot SDK v2. See docs/providers.md.') from None
-    host, port = address.split(':')
-    if not 1 <= int(port) <= 65535:
-        raise Problem('Configure a valid loopback Copilot runtime port.')
-    runtime = RuntimeConnection.for_tcp(host, int(port),
-        connection_token=os.environ.get('VIBE_COPILOT_RUNTIME_TOKEN') or None)
-    try:
-        async with CopilotClient(mode='empty', runtime=runtime) as client:
-            if listing:
-                result = await asyncio.wait_for(client.list_models(), 20)
-                return [{'id': item.id, 'capabilities': model_capabilities('copilot', item.id)} for item in result][:200]
-            instructions = (system + '\nReturn only a JSON object with text (string) and calls (array). '
-                'Each call contains name and args. Request at most one action, then wait for its result. '
-                'Do not execute tools yourself. Available actions: ' + pack(tools))
-            async def token_provider(args):
-                if args.get('host', 'github.com') != 'github.com':
-                    raise Problem('Copilot requested an unexpected authentication host.')
-                return {'kind': 'token', 'accessToken': connection['key'], 'expiresIn': 3600}
-            async with await client.create_session(model=model,
-                tools={'available_tools': [], 'definitions': []},
-                permissions={'on_request': lambda *_: PermissionDecisionReject()},
-                github={'token_provider': token_provider, 'telemetry_enabled': False,
-                        'mcp': {'enable_all_tools': False, 'additional_toolsets': [], 'additional_tools': []}},
-                instructions={'skip_custom_instructions': True, 'on_demand_discovery': False, 'directories': []},
-                skills={'enabled': False, 'included_builtin_skills': [], 'directories': []},
-                agents={'included_builtin_agents': [], 'directories': []},
-                git={'enable_host_git_operations': False, 'coauthor_enabled': False},
-                state={'enable_cross_session_store': False, 'skip_embedding_retrieval': True},
-                mcp={'servers': {}, 'enable_apps': False},
-                hooks={'handlers': {'on_pre_tool_use': lambda *_: {
-                    'permissionDecision': 'deny', 'permissionDecisionReason': 'Native tools are disabled by this integration.'}}},
-                system_message={'mode': 'replace', 'content': instructions}) as session:
-                task = asyncio.create_task(session.send_and_wait(pack(history), timeout=120, max_tool_turns=1))
-                try:
-                    deadline = time.monotonic() + 125
-                    while not task.done():
-                        checkpoint()
-                        if time.monotonic() >= deadline:
-                            raise Problem('The Copilot response timed out.')
-                        await asyncio.wait({task}, timeout=0.25)
-                    reply = await task
-                finally:
-                    if not task.done():
-                        task.cancel()
-                        try:
-                            await asyncio.wait_for(task, 2)
-                        except (asyncio.CancelledError, asyncio.TimeoutError):
-                            pass
-                value = json.loads(reply.data.content)
-                if not isinstance(value.get('text'), str) or not isinstance(value.get('calls'), list) or len(value['calls']) > 1:
-                    raise Problem('Copilot returned an invalid action envelope.')
-                calls = [{'id': identifier(), 'name': c['name'], 'args': c['args']} for c in value['calls']]
-                if any(not isinstance(c['name'], str) or not isinstance(c['args'], dict) for c in calls):
-                    raise Problem('Copilot returned invalid action arguments.')
-                return {'role': 'assistant', 'text': value['text'], 'calls': calls}
-    except Problem:
-        raise
-    except Exception:
-        raise Problem('Copilot could not complete the request. Check SDK/runtime versions, authentication and subscription access.') from None
+        value = json.loads(result['content'])
+        if not isinstance(value.get('text'), str) or not isinstance(value.get('calls'), list) or len(value['calls']) > 1:
+            raise ValueError()
+        calls = [{'id': identifier(), 'name': c['name'], 'args': c['args']} for c in value['calls']]
+        if any(not isinstance(c['name'], str) or not isinstance(c['args'], dict) for c in calls):
+            raise ValueError()
+        return {'role': 'assistant', 'text': value['text'], 'calls': calls}
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise Problem('Copilot returned an invalid action envelope.') from None

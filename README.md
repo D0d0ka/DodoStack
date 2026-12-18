@@ -340,14 +340,14 @@ Run these commands from the repository root using `.venv`:
 
 ```bash
 # Create backup.bak with ZIP DEFLATE compression level 9 (the defaults).
-.venv/bin/python create_backup.py
+.venv/bin/python data.py create_backup
 
 # Choose another output file and compression level (0–9).
-.venv/bin/python create_backup.py --ziplevel 5 --output /path/to/dodostack.bak
+.venv/bin/python data.py create_backup --ziplevel 5 --output /path/to/dodostack.bak
 
 # Restore backup.bak, or specify another backup file.
-.venv/bin/python restore_backup.py
-.venv/bin/python restore_backup.py /path/to/dodostack.bak
+.venv/bin/python data.py restore_backup
+.venv/bin/python data.py restore_backup /path/to/dodostack.bak
 ```
 
 Both commands show progress on stderr. Packing and extraction display file
@@ -430,9 +430,9 @@ data is included centrally and does not need a service-local path. For example:
 
 ## Cleanup
 
-Run `.venv/bin/python cleanup.py` from the repository root to preview cleanup
+Run `.venv/bin/python data.py cleanup` from the repository root to preview cleanup
 for all services. Stop the workspace and standalone services, then run
-`.venv/bin/python cleanup.py --apply` to remove old unreferenced uploads and
+`.venv/bin/python data.py cleanup --apply` to remove old unreferenced uploads and
 expired upload metadata, and reclaim unused SQLite space. Individual services
 also provide `cleanup.py`. Unreferenced files have a 48-hour grace period;
 database-referenced media and active DodoTV jobs are preserved.
@@ -449,6 +449,33 @@ the interruption to its child and stops before starting another service.
 An interrupted run returns exit code 130 and can be run again. Leave SQLite's
 `-journal`, `-wal` and `-shm` files alone so it can recover normally. Already
 running cleanup processes pick up these progress indicators on the next run.
+
+## Wipe data
+
+Stop the workspace and every standalone service before wiping. These commands
+permanently delete data immediately; there is no undo or interactive confirmation.
+
+```bash
+# Delete saved data, retaining the installation and installed service source.
+.venv/bin/python data.py wipe
+
+# Also delete the entire DodoStack installation directory, including .venv and Git.
+.venv/bin/python data.py wipe --dodostack
+
+# Preview either deletion plan without changing files.
+.venv/bin/python data.py wipe --dry-run
+.venv/bin/python data.py wipe --dodostack --dry-run
+```
+
+Wipe uses the backup manifest paths for all installed services, including disabled
+ones, plus shared `instance/`, `.env`, configured TLS files and root `backup.bak`.
+It removes accounts, databases, media, keys and configuration, including configured
+external database/upload paths and SQLite sidecars. Other backup archives and
+undeclared files outside those paths must be removed separately. With
+`--dodostack`, all files inside the installation are also removed. Declared path
+symlinks are rejected before deletion; links inside deleted directories are
+removed without following them. A failure or interruption may leave a partial
+wipe. Restarting a retained installation creates fresh stores and signing keys.
 
 ## DodoMail and calendar invitations
 

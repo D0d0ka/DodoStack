@@ -1,0 +1,89 @@
+"""Standalone helper. Loaded only inside the OS sandbox; no workspace imports."""
+import asyncio
+import json
+import logging
+import os
+from pathlib import Path
+import resource
+import sys
+
+MAX_INPUT = 8 * 1024 * 1024
+
+
+async def request(data):
+    from copilot import CopilotClient, RuntimeConnection
+    from copilot.rpc import PermissionDecisionReject
+    key = data.get('key', '')
+    runtime = RuntimeConnection.for_inprocess(base_directory=os.getcwd())
+    port = os.environ['VIBE_COPILOT_PROXY_PORT']
+    password = os.environ['VIBE_COPILOT_PROXY_PASSWORD']
+    from copilot.rpc import NetworkAuthenticateBasicResult
+    async def proxy_auth(args):
+        if args.proxy not in {f'http://127.0.0.1:{port}', f'http://localhost:{port}'}:
+            return None
+        return NetworkAuthenticateBasicResult(username='copilot', password=password)
+    async with CopilotClient(mode='empty', runtime=runtime,
+            github={'token': key, 'use_logged_in_user': False},
+            network={'scope': 'runtime', 'resolve_proxy': lambda *_: f'PROXY 127.0.0.1:{port}', 'authenticate_basic': proxy_auth},
+            plugins={'builtin_directories': []}, observability={'log_level': 'error'}) as client:
+        if data.get('probe'):
+            return {'ready': True}
+        if data['listing']:
+            result = await asyncio.wait_for(client.list_models(), 30)
+            return {'models': [model.id for model in result][:200]}
+        async with await client.create_session(model=data['model'], working_directory=os.getcwd(),
+                config_directory=os.getcwd(), enable_config_discovery=False,
+                tools={'available_tools': [], 'definitions': []},
+                permissions={'on_request': lambda *_: PermissionDecisionReject()},
+                github={'token': key, 'telemetry_enabled': False, 'fetch_managed_settings': False,
+                    'mcp': {'enable_all_tools': False, 'additional_toolsets': [], 'additional_tools': []}},
+                instructions={'skip_custom_instructions': True, 'on_demand_discovery': False, 'directories': []},
+                skills={'enabled': False, 'included_builtin_skills': [], 'directories': []},
+                agents={'included_builtin_agents': [], 'directories': []},
+                git={'enable_host_git_operations': False, 'coauthor_enabled': False},
+                state={'enable_cross_session_store': False, 'skip_embedding_retrieval': True},
+                mcp={'servers': {}, 'enable_apps': False},
+                hooks={'enable_repository_hooks': False, 'enable_host_hooks': False, 'handlers': {'on_pre_tool_use': lambda *_: {
+                    'permissionDecision': 'deny', 'permissionDecisionReason': 'Native tools are disabled.'}}},
+                system_message={'mode': 'replace', 'content': data['instructions']}) as session:
+            reply = await session.send_and_wait(data['history'], timeout=120, max_tool_turns=1)
+            return {'content': reply.data.content}
+
+
+def main():
+    # Credentials arrive over stdin, never through argv, environment or a file.
+    raw = sys.stdin.buffer.read(MAX_INPUT + 1)
+    if len(raw) > MAX_INPUT:
+        return {'error': 'input_limit'}
+    data = json.loads(raw)
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    resource.setrlimit(resource.RLIMIT_FSIZE, (2 * 1024 * 1024, 2 * 1024 * 1024))
+    resource.setrlimit(resource.RLIMIT_NOFILE, (256, 256))
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(Path(__file__).parent))
+    from copilot_isolation import restrict, IsolationUnavailable
+    try:
+        restrict(os.environ['VIBE_COPILOT_CACHE'], os.getcwd(), int(os.environ['VIBE_COPILOT_PROXY_PORT']))
+    except IsolationUnavailable:
+        return {'error': 'isolation'}
+    if data.get('isolation_probe'):
+        # Tests exercise the same restricted process without loading the SDK.
+        results = []
+        for path in data['paths']:
+            try:
+                with open(path, 'rb') as stream: stream.read(1)
+                results.append(True)
+            except OSError:
+                results.append(False)
+        return {'readable': results}
+    logging.disable(logging.CRITICAL)
+    return asyncio.run(request(data))
+
+
+if __name__ == '__main__':
+    try:
+        output = main()
+    except BaseException:
+        output = {'error': 'copilot_unavailable'}
+    # Never serialize runtime exceptions, diagnostic text, tokens or history.
+    print(json.dumps(output), flush=True)

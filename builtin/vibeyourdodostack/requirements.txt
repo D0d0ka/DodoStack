@@ -1,0 +1,2 @@
+# The service manages the matching official runtime automatically on first use.
+microsoft-copilot-sdk==2.0.15

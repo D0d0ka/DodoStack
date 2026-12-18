@@ -99,7 +99,11 @@ selected model’s details; required capability confirmations stay visible.
 8. Inspect/edit source while the project is idle, export a source ZIP, or, as an
    approved owner, choose **Review & publish**. Publication pins both project and
    installed-source fingerprints, shows source changes/dependencies, and requires
-   explicit acknowledgement. The host validates, drains, installs dependencies,
+   explicit acknowledgement. Review/publication first rejects nested service
+   manifests and invalid Python/Jinja syntax without executing the application.
+   The project root is the service package; write app.py, templates/ and static/
+   there, not under services/<name>/. This static check does not establish that
+   runtime imports, database queries or downloads work. The host validates, drains, installs dependencies,
    installs/updates source and restarts through Service Store. Existing declared
    service data and disabled state are preserved; source updates use its rollback
    journal. Review the *complete* exported source if a diff exceeds the display

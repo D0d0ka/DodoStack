@@ -1,0 +1,141 @@
+"""Automatically provision the official runtime, then use an OS-restricted helper."""
+import fcntl
+import hashlib
+import importlib.metadata
+import json
+import os
+from pathlib import Path
+import signal
+import subprocess
+import sys
+import tempfile
+from threading import Event, Thread
+import time
+
+from .copilot_isolation import mac_profile
+from .copilot_proxy import broker
+from .models import Problem
+
+SDK_VERSION = '2.0.15'
+MAX_OUTPUT = 2 * 1024 * 1024
+
+
+def environment(home, cache):
+    return {'PATH': os.defpath, 'HOME': str(home), 'TMPDIR': str(home), 'TMP': str(home), 'TEMP': str(home),
+        'LANG': 'en_US.UTF-8', 'PYTHONUTF8': '1', 'PYTHONDONTWRITEBYTECODE': '1',
+        'COPILOT_CLI_EXTRACT_DIR': str(cache), 'COPILOT_AUTO_UPDATE': 'false',
+        'COPILOT_OTEL_ENABLED': 'false', 'COPILOT_TELEMETRY_DISABLED': 'true',
+        'VIBE_COPILOT_CACHE': str(cache)}
+
+
+def run_process(command, *, cwd, env, payload=b'', timeout=150, checkpoint=lambda: None):
+    output = bytearray()
+    exceeded = Event()
+    process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
+    def write():
+        try:
+            process.stdin.write(payload); process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+    def read():
+        try:
+            while chunk := process.stdout.read1(65536):
+                output.extend(chunk[:max(0, MAX_OUTPUT - len(output))])
+                if len(output) >= MAX_OUTPUT:
+                    exceeded.set(); break
+        except OSError:
+            pass
+    writer = Thread(target=write, daemon=True); reader = Thread(target=read, daemon=True)
+    writer.start(); reader.start()
+    try:
+        deadline = time.monotonic() + timeout
+        while process.poll() is None:
+            checkpoint()
+            if exceeded.is_set() or time.monotonic() > deadline:
+                raise Problem('Copilot preparation or response reached its limit. Retry the connection.')
+            time.sleep(.1)
+        reader.join(2); writer.join(2)
+        if process.returncode or exceeded.is_set():
+            raise Problem('Copilot could not start securely. Retry or check the server platform support.')
+        return bytes(output)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+        process.wait()
+        for stream in (process.stdin, process.stdout):
+            try: stream.close()
+            except OSError: pass
+
+
+def prepare(checkpoint=lambda: None):
+    if sys.platform not in {'darwin', 'linux'}:
+        raise Problem('Managed Copilot currently supports macOS and Linux with Landlock 4 or later. No unrestricted fallback is allowed.')
+    try:
+        if importlib.metadata.version('microsoft-copilot-sdk') != SDK_VERSION:
+            raise importlib.metadata.PackageNotFoundError()
+    except importlib.metadata.PackageNotFoundError:
+        raise Problem('Update VibeYourDodoStack through Service Store to install its managed Copilot dependency.') from None
+    root = Path(__file__).resolve().parent / 'instance' / 'copilot-runtime'
+    root.mkdir(parents=True, mode=0o700, exist_ok=True)
+    if root.is_symlink():
+        raise Problem('Copilot runtime storage is unavailable.')
+    root.chmod(0o700)
+    cache = root / SDK_VERSION
+    cache.mkdir(mode=0o700, exist_ok=True)
+    if cache.is_symlink():
+        raise Problem('Copilot runtime storage is unavailable.')
+    descriptor = os.open(root / '.prepare.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(descriptor, 'w') as lock:
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB); break
+            except BlockingIOError:
+                checkpoint(); time.sleep(.1)
+        marker = cache / '.ready'
+        if not marker.is_file() or marker.is_symlink():
+            with tempfile.TemporaryDirectory(prefix='vibe-copilot-prepare-') as home:
+                # No credentials are passed during download. The official SDK
+                # pins its runtime and verifies GitHub release SHA256SUMS.
+                run_process([sys.executable, '-I', '-m', 'copilot', 'download-runtime', '--in-process'],
+                    cwd=home, env=environment(home, cache), timeout=300, checkpoint=checkpoint)
+            if not any(cache.rglob('runtime.node')):
+                raise Problem('The official Copilot runtime download did not complete. Retry the connection.')
+            marker.write_text(SDK_VERSION, encoding='ascii'); marker.chmod(0o600)
+    return cache
+
+
+def launch_worker(data, cache, checkpoint=lambda: None):
+    with tempfile.TemporaryDirectory(prefix='vibe-copilot-session-') as directory, broker() as proxy:
+        work = Path(directory).resolve()
+        for name in ('copilot_worker.py', 'copilot_isolation.py'):
+            (work / name).write_bytes((Path(__file__).parent / name).read_bytes())
+        env = environment(work, cache)
+        env['VIBE_COPILOT_PROXY_PORT'] = str(proxy.server_address[1])
+        env['VIBE_COPILOT_PROXY_PASSWORD'] = proxy.password
+        for key in ('HTTPS_PROXY', 'HTTP_PROXY', 'https_proxy', 'http_proxy'):
+            env[key] = f'http://copilot:{proxy.password}@127.0.0.1:{proxy.server_address[1]}'
+        env['COPILOT_SKIP_CLI_DOWNLOAD'] = '1'
+        command = [sys.executable, '-I', str(work / 'copilot_worker.py')]
+        if sys.platform == 'darwin':
+            if not Path('/usr/bin/sandbox-exec').is_file():
+                raise Problem('The macOS isolation facility is unavailable; Copilot will not run without it.')
+            env['VIBE_COPILOT_SANDBOX'] = 'seatbelt'
+            command = ['/usr/bin/sandbox-exec', '-p', mac_profile(cache, work, proxy.server_address[1]), *command]
+        elif sys.platform != 'linux':
+            raise Problem('This platform cannot isolate the Copilot helper.')
+        payload = json.dumps(data, ensure_ascii=False).encode('utf-8')
+        if len(payload) > 8 * 1024 * 1024:
+            raise Problem('The Copilot context exceeds the input limit.')
+        result = json.loads(run_process(command, cwd=work, env=env, payload=payload, checkpoint=checkpoint))
+        if result.get('error') == 'isolation':
+            raise Problem('The operating system could not enforce Copilot isolation. Linux requires Landlock ABI 4 or later.')
+        if result.get('error'):
+            raise Problem('Copilot could not complete the request. Reconnect GitHub and check Copilot subscription or organization access.')
+        return result
+
+
+def request(**data):
+    checkpoint = data.pop('checkpoint', lambda: None)
+    cache = prepare(checkpoint)
+    return launch_worker(data, cache, checkpoint)

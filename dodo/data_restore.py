@@ -12,7 +12,7 @@ import tempfile
 import zipfile
 import zlib
 
-from create_backup import (ROOT, INDEX, FORMAT, configuration, specifications,
+from dodo.data_backup import (ROOT, INDEX, FORMAT, configuration, specifications,
                            resolved_paths, reject_symlinks, is_sqlite, is_sidecar, absolute_path, destination,
                            Progress, FileProgress, copy_stream)
 
@@ -239,14 +239,14 @@ def restore_backup(root, source, config=None):
     return len(stages)
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=(
         'Restore DodoStack data from a ZIP backup. STOP the workspace and every '
         'standalone service first. Present backup roots replace their current contents. '
         'Missing roots are left unchanged. Only restore trusted backups.'))
     parser.add_argument('backup', nargs='?', type=Path, default=Path('backup.bak'),
                         help='Backup file (default: backup.bak).')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     print('Offline restore: the workspace and all services must be stopped.', flush=True)
     try:
         count = restore_backup(ROOT, args.backup)

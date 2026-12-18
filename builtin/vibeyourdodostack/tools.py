@@ -54,6 +54,9 @@ def validate(name, args):
         raise Problem('Invalid source scope.')
     if 'path' in args:
         parts(args['path'])
+    if name in {'write_file', 'copy_attachment'} and args.get('path', '').endswith('/service.json'):
+        raise Problem('Write service.json at the project root. This project already IS the service package; '
+                      'do not create services/<name>/ or another nested service. Update root app.py/templates/static instead.')
     if 'expected' in args and args['expected'] != 'new':
         if len(args['expected']) != 64 or any(c not in '0123456789abcdef' for c in args['expected']):
             raise Problem('A source revision is required.')

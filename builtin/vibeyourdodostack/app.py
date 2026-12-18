@@ -23,6 +23,7 @@ from .engine import Engine, ACTIVE, RESUMABLE
 from .filesystem import MAX_FILE, MAX_SOURCE, SourceTree, parts
 from .models import Repository, Problem, identifier, pack, text
 from .copilot_auth import DeviceLogin
+from .publication import PROJECT_LAYOUT, project_definition
 
 app = WebApplication(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024
@@ -298,6 +299,11 @@ def admin_project_create():
         manifest.update(id=service_id, name=name, description='A DodoStack service built with VibeYourDodoStack.')
         tree.write('service.json', (json.dumps(manifest, indent=2) + '\n').encode())
         tree.write('README.md', ('# ' + name + '\n\nDescribe this service, configuration, storage and isolated checks here.\n').encode())
+    try:
+        instructions_file = tree.read('AGENTS.md').decode('utf-8')
+    except Problem:
+        instructions_file = ''
+    tree.write('AGENTS.md', (instructions_file + '\n\n## VibeYourDodoStack project layout\n\n' + PROJECT_LAYOUT + '\n').encode('utf-8'))
     with repo.store.transaction() as db:
         if db.execute('SELECT count(*) FROM projects WHERE account_id=?', (current_user.id,)).fetchone()[0] >= 200:
             raise Problem('Project limit reached.')
@@ -552,7 +558,7 @@ def admin_publish_review(project_id):
     idle_project(project_id)
     from dodo.servicestore import source_revision
     directory = repo.project_dir(project_id)
-    definition = next(iter(discover_services(directory.parent).values()))
+    definition = project_definition(directory)
     if definition.id == request.service:
         raise Problem('The development service cannot publish itself.')
     previous = discover_services(engine().workspace.root / 'services').get(definition.id)
@@ -590,7 +596,7 @@ def admin_publish(project_id):
     from dodo.servicestore import StoreError
     with engine().lock:
         idle_project(project_id)
-        definition = next(iter(discover_services(repo.project_dir(project_id).parent).values()))
+        definition = project_definition(repo.project_dir(project_id))
         if definition.id == request.service:
             raise Problem('The development service cannot publish itself.')
         try:

@@ -162,8 +162,8 @@ class StoreTests(unittest.TestCase):
         self.updates.operation.release()
 
     def test_disable_enable_preserves_files_and_backup_state(self):
-        from create_backup import create_backup
-        from restore_backup import restore_backup
+        from dodo.data_backup import create_backup
+        from dodo.data_restore import restore_backup
         package = self.service('services', backup={'description': 'Data', 'paths': [{'path': '/data', 'kind': 'directory'}]})
         (package / 'data').mkdir()
         data = package / 'data/value.txt'
@@ -188,8 +188,8 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(data.read_text(), 'private data')
 
     def test_legacy_subsites_archive_restores_into_services(self):
-        from create_backup import INDEX, FORMAT
-        from restore_backup import restore_backup
+        from dodo.data_backup import INDEX, FORMAT
+        from dodo.data_restore import restore_backup
         package = self.service('services', backup={'description': 'Data', 'paths': [{'path': '/data', 'kind': 'directory'}]})
         (package / 'data').mkdir()
         data = package / 'data/value.txt'
@@ -206,8 +206,8 @@ class StoreTests(unittest.TestCase):
         self.assertFalse((self.root / 'subsites').exists())
 
     def test_restore_failure_rolls_back_existing_data(self):
-        from create_backup import create_backup
-        from restore_backup import restore_backup
+        from dodo.data_backup import create_backup
+        from dodo.data_restore import restore_backup
         package = self.service('services', backup={'description': 'Data', 'paths': [{'path': '/data', 'kind': 'directory'}]})
         (package / 'data').mkdir()
         data = package / 'data/value.txt'
@@ -225,15 +225,15 @@ class StoreTests(unittest.TestCase):
             if Path(source).name == 'data' and Path(target) == package / 'data':
                 raise OSError('fixture installation failure')
             return replace(source, target)
-        with patch('restore_backup.os.replace', side_effect=fail_install), redirect_stderr(io.StringIO()):
+        with patch('dodo.data_restore.os.replace', side_effect=fail_install), redirect_stderr(io.StringIO()):
             with self.assertRaises(OSError):
                 restore_backup(self.root, archive, config={})
         self.assertEqual(data.read_text(), 'preserve on failure')
         self.assertEqual(shared.read_text(), 'preserve shared state on failure')
 
     def test_backup_captures_committed_wal_and_restore_removes_stale_sidecars(self):
-        from create_backup import create_backup
-        from restore_backup import restore_backup
+        from dodo.data_backup import create_backup
+        from dodo.data_restore import restore_backup
         package = self.service('services', backup={'description': 'Database', 'paths': [
             {'path': '/data.sqlite3', 'kind': 'sqlite'}]})
         database = package / 'data.sqlite3'
@@ -261,8 +261,8 @@ class StoreTests(unittest.TestCase):
             self.assertEqual(restored.execute('SELECT body FROM records').fetchall(), [('committed WAL value',)])
 
     def test_backup_restore_uses_installed_services_only(self):
-        from create_backup import create_backup, INDEX
-        from restore_backup import restore_backup
+        from dodo.data_backup import create_backup, INDEX
+        from dodo.data_restore import restore_backup
         backup = {'description': 'Data', 'paths': [{'path': '/data', 'kind': 'directory'}]}
         package = self.service('services', backup=backup)
         self.service('builtin', name='not_installed', id='not-installed', backup=backup)

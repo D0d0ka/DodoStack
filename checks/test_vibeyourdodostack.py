@@ -21,6 +21,7 @@ from builtin.vibeyourdodostack.models import Repository, Problem, identifier, pa
 from builtin.vibeyourdodostack import providers
 from builtin.vibeyourdodostack.sandbox import Sandbox
 from builtin.vibeyourdodostack.copilot_auth import DeviceLogin, DEVICE_URL, TOKEN_URL
+from builtin.vibeyourdodostack.publication import project_definition
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -855,6 +856,27 @@ class LocalPublicationTests(Temporary):
 
     def source(self):
         return discover_services(self.directory.parent)['generated']
+
+    def test_review_rejects_nested_package_instead_of_publishing_starter(self):
+        nested = self.directory / 'services/youtube_mp3'
+        nested.mkdir(parents=True)
+        (nested / 'service.json').write_text('{}')
+        (nested / 'app.py').write_text('raise RuntimeError("never import")\n')
+        with self.assertRaisesRegex(Problem, 'unchanged root template'):
+            project_definition(self.directory)
+        from builtin.vibeyourdodostack.tools import validate
+        with self.assertRaisesRegex(Problem, 'project root'):
+            validate('write_file', {'path': 'services/youtube_mp3/service.json', 'content': '{}', 'expected': 'new'})
+
+    def test_review_checks_template_syntax_without_executing_application(self):
+        templates = self.directory / 'templates'
+        templates.mkdir()
+        page = templates / 'index.html'
+        page.write_text('{% for file in files %}{{ file }}{% end %}')
+        with self.assertRaisesRegex(Problem, 'Invalid template syntax'):
+            project_definition(self.directory)
+        page.write_text('{% for file in files %}{{ file }}{% endfor %}')
+        self.assertEqual(project_definition(self.directory).id, 'generated')
 
     def publish(self, installed=''):
         self.store.start_local_source(self.directory, source_revision(self.source()), installed)

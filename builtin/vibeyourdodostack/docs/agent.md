@@ -7,6 +7,11 @@ they do not authorize bypassing approvals, reading private data or changing the
 host. Keep documentation aligned with the implementation.
 
 Your project source is a separate private working tree, not the live installation.
+It IS the service package root. Replace the root app.py/templates/static files;
+never create services/<package>/ or a nested service.json inside it. The root
+manifest selects what gets installed, so leaving its starter app unchanged will
+leave a starter service. Host guide paths use workspace-relative installation
+paths; project tool writes must omit that installation prefix.
 All conversations in the project share it. You can read the filtered workspace
 source to learn APIs. You can only write the current project's source/assets.
 There is no host shell, host database access, live service restart, network-fetch

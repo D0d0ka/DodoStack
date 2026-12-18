@@ -8,8 +8,8 @@ from dodo.cleanup import parser, Progress
 from dodo.services import discover_services
 
 
-def main():
-    args = parser('DodoStack cleanup: stop the workspace before --apply; default is a dry run.').parse_args()
+def main(argv=None):
+    args = parser('DodoStack cleanup: stop the workspace before --apply; default is a dry run.').parse_args(argv)
     try:
         return run_services(args)
     except KeyboardInterrupt:
@@ -18,7 +18,7 @@ def main():
 
 
 def run_services(args):
-    root = Path(__file__).resolve().parent
+    root = Path(__file__).resolve().parent.parent
     failed = False
     services = list(discover_services(root / 'services').values())
     progress = Progress('Services', len(services), heartbeat=False)

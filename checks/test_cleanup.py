@@ -191,9 +191,9 @@ class CleanupTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT data FROM records').fetchall(), [('x' * 10000,)])
 
     def runner_workspace(self):
-        shutil.copy(ROOT / 'cleanup.py', self.base)
+        shutil.copy(ROOT / 'data.py', self.base)
         (self.base / 'dodo').mkdir()
-        for filename in ('__init__.py', 'cleanup.py', 'services.py'):
+        for filename in ('__init__.py', 'cleanup.py', 'data_cleanup.py', 'services.py'):
             shutil.copy(ROOT / 'dodo' / filename, self.base / 'dodo')
         for manifest in (ROOT / 'builtin').glob('*/service.json'):
             base = self.base / 'services' / manifest.parent.name
@@ -214,7 +214,7 @@ class CleanupTests(unittest.TestCase):
         service_count = len(list((self.base / 'services').glob('*/service.json')))
         env = {k: v for k, v in os.environ.items() if k not in ('DATABASE_URL', 'UPLOAD_FOLDER', 'PYTHONPATH')}
         for flag in ('--dry-run', '--apply'):
-            result = subprocess.run([sys.executable, str(self.base / 'cleanup.py'), flag],
+            result = subprocess.run([sys.executable, str(self.base / 'data.py'), 'cleanup', flag],
                                     cwd=self.base, env=env, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertEqual(result.stdout.count('Database absent'), service_count)
@@ -247,7 +247,7 @@ class CleanupTests(unittest.TestCase):
         tv_orphan = self.file(self.base / 'services/DodoTV/uploads/movies/orphan.mp4', 0)
         root_video = self.file(self.base / 'video.mp4', 0)
         env = {k: v for k, v in os.environ.items() if k not in ('DATABASE_URL', 'UPLOAD_FOLDER', 'PYTHONPATH')}
-        result = subprocess.run([sys.executable, str(self.base / 'cleanup.py'), '--apply'],
+        result = subprocess.run([sys.executable, str(self.base / 'data.py'), 'cleanup', '--apply'],
                                 cwd=self.base, env=env, capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn('Checking upload files', result.stderr)
@@ -282,7 +282,7 @@ class CleanupTests(unittest.TestCase):
             id='added', name='Added', description='Test', entrypoint='app:app', logo='logo.png', order=999)))
         (extra / 'cleanup.py').write_text('print("Additional service checked")')
         (self.base / 'services/dodomail/cleanup.py').write_text('raise SystemExit(3)')
-        result = subprocess.run([sys.executable, str(self.base / 'cleanup.py')], cwd=self.base,
+        result = subprocess.run([sys.executable, str(self.base / 'data.py'), 'cleanup'], cwd=self.base,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1)
         self.assertIn('Additional service checked', result.stdout)
@@ -336,7 +336,7 @@ raise SystemExit(main(cleanup, 'Interrupt check'))
         with closing(sqlite3.connect(path)) as db, db:
             db.execute('CREATE TABLE records (data TEXT)')
             db.execute("INSERT INTO records VALUES ('keep')")
-        with subprocess.Popen([sys.executable, '-u', str(self.base / 'cleanup.py'), '--apply'],
+        with subprocess.Popen([sys.executable, '-u', str(self.base / 'data.py'), 'cleanup', '--apply'],
                               cwd=self.base, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True, start_new_session=True) as process:
             try:

@@ -1,6 +1,6 @@
 """Offline, manifest-driven DodoStack data backup. No application is imported.
 
-Stop the workspace and every standalone service before running either tool.
+Stop the workspace and every standalone service before running backup, restore or wipe.
 The ZIP contains data/configuration, not source code or the Python environment.
 """
 import argparse
@@ -22,7 +22,7 @@ from sqlalchemy.exc import ArgumentError
 from dodo.services import discover_services
 from dodo.cleanup import Progress
 
-ROOT = Path(__file__).resolve().parent
+ROOT = Path(__file__).resolve().parent.parent
 INDEX = '__dodostack_backup__.json'
 FORMAT = 'dodostack-data-backup'
 SQLITE_HEADER = b'SQLite format 3\x00'
@@ -291,7 +291,7 @@ def create_backup(root, output, ziplevel=9, config=None):
     return count
 
 
-def main():
+def main(argv=None):
     parser = argparse.ArgumentParser(description=(
         'Back up DodoStack data, configuration and keys as ZIP. '
         'STOP the workspace and all standalone services first. '
@@ -300,7 +300,7 @@ def main():
                         help='ZIP DEFLATE compression level, 0–9 (default: 9).')
     parser.add_argument('--output', type=Path, default=Path('backup.bak'),
                         help='Output archive (default: backup.bak).')
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     print('Offline backup: the workspace and all services must be stopped.', flush=True)
     try:
         count = create_backup(ROOT, args.output, args.ziplevel)

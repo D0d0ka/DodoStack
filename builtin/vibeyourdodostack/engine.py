@@ -14,6 +14,7 @@ from . import providers
 from .filesystem import WorkspaceSource
 from .models import Problem, identifier, pack, text
 from .sandbox import Sandbox
+from .publication import PROJECT_LAYOUT
 from .tools import Tools, DEFINITIONS, MUTATIONS, validate, canonical
 
 ACTIVE = {'queued', 'running', 'waiting', 'pausing', 'cancelling'}
@@ -240,6 +241,9 @@ class Engine:
                         system += '\n\n' + path + ':\n' + self.workspace.read(path).decode('utf-8')[:100_000]
                     except Problem:
                         pass
+                # This comes after the host guide so its workspace-relative
+                # examples cannot be mistaken for project write destinations.
+                system += '\n\nVibeYourDodoStack project layout:\n' + PROJECT_LAYOUT
                 system += '\n\nProject instructions:\n' + chat['instructions']
                 system = self.repo.redact(system)
                 for step in range(MAX_STEPS):
