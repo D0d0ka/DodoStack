@@ -452,6 +452,28 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(providers.model_capabilities('copilot', 'any')['images'])
         self.assertTrue(providers.model_capabilities('ollama', 'fixture', {'capabilities': ['tools', 'vision']})['images'])
 
+    def test_copilot_structured_actions_and_rejection_of_ambiguous_output(self):
+        from builtin.vibeyourdodostack import copilot_runtime
+        from builtin.vibeyourdodostack.tools import DEFINITIONS
+        envelope = pack({'text': 'Read source', 'calls': [{'name': 'list_files', 'args': {'scope': 'project'}}]})
+        for content in (envelope, '\n```json\n' + envelope + '\n```\n', pack({'text': 'Done', 'calls': []})):
+            with self.subTest(content=content), patch.object(copilot_runtime, 'request', return_value={'content': content}) as managed:
+                result = providers.complete({'provider': 'copilot'}, 'fixture', 'System', [], DEFINITIONS, lambda x: None, lambda: None)
+                self.assertIn(result['text'], ('Read source', 'Done'))
+                schema = managed.call_args.kwargs['response_schema']
+                self.assertFalse(schema['additionalProperties'])
+                self.assertEqual(schema['properties']['calls']['maxItems'], 1)
+                variants = schema['properties']['calls']['items']['anyOf']
+                self.assertEqual([v['properties']['args'] for v in variants], [t['parameters'] for t in DEFINITIONS])
+                self.assertIn('overrides native-tool instructions', managed.call_args.kwargs['instructions'])
+        for content in ('Hello', 'Here is JSON: ' + envelope, envelope + envelope, 'null', '[]',
+                        pack({'text': 'Partial', 'calls': [{'name': 'read_file'}]}),
+                        pack({'text': 'Too many', 'calls': [{'name': 'list_files', 'args': {}}] * 2}),
+                        pack({'text': 'Invalid', 'calls': [{'name': '', 'args': {}}]})):
+            with self.subTest(content=content), patch.object(copilot_runtime, 'request', return_value={'content': content}):
+                with self.assertRaisesRegex(Problem, 'invalid action envelope'):
+                    providers.complete({'provider': 'copilot'}, 'fixture', '', [], DEFINITIONS, lambda x: None, lambda: None)
+
     def test_http_endpoint_secrets_and_missing_copilot_are_not_fake_success(self):
         for provider in ('openai', 'anthropic', 'gemini', 'ollama_cloud', 'openrouter', 'groq', 'opencode'):
             with self.assertRaises(Problem):
@@ -496,6 +518,36 @@ class ProviderTests(unittest.TestCase):
             with self.subTest(provider=provider), patch.object(providers, '_session', return_value=FakeSession(lines)):
                 result = providers.complete({'provider': provider, 'endpoint': 'http://fixture.invalid'}, 'fixture', '', [], [], lambda x: None, lambda: None)
                 self.assertEqual(result['calls'][0]['args'], {'scope': 'project'})
+        initial = [line({'type': 'content_block_start', 'index': 0, 'content_block': {
+            'type': 'text', 'text': 'Initial text'}}), line({'type': 'content_block_start', 'index': 1,
+            'content_block': {'type': 'tool_use', 'id': 'call1', 'name': 'list_files', 'input': {'scope': 'project'}}}),
+            line({'type': 'message_delta', 'delta': {'stop_reason': 'tool_use'}})]
+        with patch.object(providers, '_session', return_value=FakeSession(initial)):
+            result = providers.complete({'provider': 'anthropic', 'endpoint': ''}, 'fixture', '', [], [], lambda x: None, lambda: None)
+            self.assertEqual(result['text'], 'Initial text')
+            self.assertEqual(result['calls'][0]['args'], {'scope': 'project'})
+        gemini = [line({'candidates': [
+            {'index': 0, 'content': {'parts': [{'thought': True, 'text': 'Private reasoning', 'thoughtSignature': 'thought-signature'},
+                {'functionCall': {'id': 'native-id', 'name': 'list_files', 'args': {'scope': 'project'}}, 'thoughtSignature': 'call-signature'}]}, 'finishReason': 'STOP'},
+            {'index': 1, 'content': {'parts': [{'text': 'Other candidate'}]}, 'finishReason': 'MAX_TOKENS'}]})]
+        with patch.object(providers, '_session', return_value=FakeSession(gemini)):
+            result = providers.complete({'provider': 'gemini', 'endpoint': ''}, 'fixture', '', [], [], lambda x: None, lambda: None)
+            self.assertEqual(result['text'], '')
+            self.assertEqual(result['calls'][0]['id'], 'native-id')
+            self.assertEqual(result['_gemini'][0]['thoughtSignature'], 'thought-signature')
+            messages = providers.gemini_messages([result, {'role': 'tool', 'call_id': 'native-id', 'name': 'list_files', 'text': '[]'}])
+            self.assertEqual(messages[0]['parts'], result['_gemini'])
+            self.assertEqual(messages[1]['parts'][0]['functionResponse']['id'], 'native-id')
+        for provider, lines in {
+            'openai': [line({'type': 'response.completed', 'response': {'status': 'completed', 'output': [
+                {'type': 'function_call', 'call_id': '', 'name': 'list_files', 'arguments': '{}'}]}})],
+            'anthropic': initial[:-1] + [line({'type': 'message_delta', 'delta': {'stop_reason': 'max_tokens'}})],
+            'gemini': [line({'candidates': [{'content': {'parts': [{'functionCall': {'name': 'list_files', 'args': {}}}]}, 'finishReason': 'MAX_TOKENS'}]})],
+            'ollama': [b'[]'],
+            'groq': [line({'choices': [{'delta': {'tool_calls': [{'index': 0, 'function': {'name': 'list_files', 'arguments': '{}'}}]}, 'finish_reason': 'tool_calls'}]})],
+        }.items():
+            with self.subTest(invalid_provider=provider), patch.object(providers, '_session', return_value=FakeSession(lines)), self.assertRaises(Problem):
+                providers.complete({'provider': provider, 'endpoint': ''}, 'fixture', '', [], [], lambda x: None, lambda: None)
         unfinished = [line({'type': 'response.function_call_arguments.delta', 'delta': '{'}), b'data: [DONE]']
         with patch.object(providers, '_session', return_value=FakeSession(unfinished)), self.assertRaises(Problem):
             providers.complete({'provider': 'openai', 'endpoint': ''}, 'fixture', '', [], [], lambda x: None, lambda: None)

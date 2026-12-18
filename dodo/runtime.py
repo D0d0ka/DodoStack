@@ -171,7 +171,8 @@ def supervise(root):
     # Do not load .env into this long-lived parent's environment: deleted or
     # changed values must not be inherited by the next worker as shell overrides.
     effective = workspace_environment(root)
-    configure_logging(effective.get("DODO_DEBUG", "false").lower() in {"true", "1", "yes", "on"})
+    configure_logging(effective.get("DODO_DEBUG", "false").lower() in {"true", "1", "yes", "on"},
+                      root=root, supervisor=True)
     address, tls = listener_settings(root, effective)
     listener = open_listener(address)
     worker = None

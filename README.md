@@ -53,7 +53,8 @@ All services require a DodoStack account. Sign in with your username, email addr
 
 - `DODO_MIN_PASSWORD_LENGTH` sets the minimum length for new and changed passwords. The default is 8.
 - `DODO_PRIVATE=true` requires workspace approval for new accounts. Approve them in **Admin → Accounts**.
-- `DODO_DEBUG=true` enables detailed diagnostics on stderr after a restart. The default is `false`.
+- Server errors are saved automatically in `error_logs/server.log`; supervisor errors use `error_logs/supervisor.log`. Each log rotates at 5 MiB and retains three older files. The directory is private (0700), files are 0600 and excluded from Git. Records include time, a fixed error description, exception type, source locations and the request ID where available; exception messages, request bodies and credentials are omitted. Match `X-Request-ID` with the log to investigate a failed request. If logging storage is unavailable, stderr reports a fixed warning and the server continues.
+- `DODO_DEBUG=true` enables detailed diagnostics on stderr after a restart. The default is `false`; error files retain source locations in both modes.
 
 ### Debugging requests
 

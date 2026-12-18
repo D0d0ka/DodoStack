@@ -8,6 +8,7 @@ __pycache__/
 .env
 *.pem
 instance/
+error_logs/
 
 # macOS system files
 .DS_Store

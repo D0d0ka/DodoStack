@@ -42,7 +42,7 @@ load_dotenv(BASE_DIR / ".env")
 DEBUG = os.environ.get("DODO_DEBUG", "false").strip().lower() in {"true", "1", "yes", "on"}
 log = logging.getLogger("dodo.server")
 if __name__ == "__main__":
-    configure_logging(DEBUG)
+    configure_logging(DEBUG, root=BASE_DIR)
     log.info("Starting DodoStack debug=%s", DEBUG)
 PORT = int(os.environ.get("DODO_PORT", "8000"))
 HTTPS = os.environ.get("DODO_HTTPS", "false").strip().lower()
@@ -592,7 +592,10 @@ class DodoHandler(BaseHTTPRequestHandler):
                 self.close_connection = True
                 log.exception("HTTP error after response started")
             else:
-                log.debug("HTTP error status=%s type=%s", error.code, type(error).__name__)
+                if error.code and error.code >= 500:
+                    log.exception("HTTP server error status=%s type=%s", error.code, type(error).__name__)
+                else:
+                    log.debug("HTTP error status=%s type=%s", error.code, type(error).__name__)
                 self.close_connection = True
                 try:
                     self.send_failure(error.code)
@@ -607,7 +610,7 @@ class DodoHandler(BaseHTTPRequestHandler):
                 except (BrokenPipeError, ConnectionResetError, TimeoutError):
                     log.debug("Client disconnected before the error response")
         finally:
-            level = logging.WARNING if self.status and self.status >= 500 else logging.INFO
+            level = logging.ERROR if self.status and self.status >= 500 else logging.INFO
             log.log(level, "Response route=%s status=%s duration_ms=%.2f", self.route_name,
                     self.status, (perf_counter() - started) * 1000)
             request_id.reset(token)

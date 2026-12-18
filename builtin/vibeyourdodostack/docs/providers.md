@@ -156,13 +156,26 @@ subscription, organization policies and token support still determine access.
 
 Sessions use SDK `mode='empty'`, an empty native tool allowlist, disabled skills,
 custom-instruction discovery and MCP, and a rejecting native permission handler.
-Text responses must be a validated `{text,calls}` JSON envelope, at most one action
-per turn. Calls become ordinary local pending actions. No SDK shell/edit tool is
+Each inference request supplies the SDK's `response_schema`: a closed
+`{text,calls}` object with action-specific name/argument variants and at most one
+action per turn. The final message is validated again locally; a single complete
+JSON Markdown fence is accepted, but prose, partial JSON and multiple envelopes
+are rejected without executing actions. The protocol instructions explicitly
+override native-tool wording in the generic development guide. Models must
+support structured output; unsupported schemas/models fail without an inference
+retry or native-tool fallback. Calls become ordinary local pending actions. No SDK shell/edit tool is
 enabled, and the isolated runtime cannot access host files. The bridge currently
 supports text and supervised actions, **not image input**, even if a Copilot model
 supports vision elsewhere. This limitation appears in the model capability UI.
 SDK/runtime incompatibility, unavailable OS isolation or access failure is a real
 error; there is no pretend Copilot response or silent provider fallback.
+
+HTTP adapters retain Anthropic tool inputs supplied in the initial content block
+as well as streamed JSON argument fragments. Gemini keeps the first candidate's
+parts (including thought signatures) server-side and returns native function-call
+IDs in function responses; alternate candidates cannot add actions to that turn.
+Missing/duplicate tool IDs, malformed payloads and incomplete generation fail
+before local action execution across all HTTP protocols.
 
 ## Official references
 

@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import tempfile
 import time
 
 from dodo.storage import SQLiteStore
@@ -199,6 +200,50 @@ class Repository:
             db.execute("UPDATE connections SET removed=1,name='Removed connection',endpoint='',models='[]',secret_ref='' WHERE id=?", (connection_id,))
         for ref in filter(None, refs):
             (self.instance / 'credentials' / ref).unlink(missing_ok=True)
+
+    def remove_workspace_item(self, account, *, project_id=None, chat_id=None):
+        """Called under the engine lock; stage files so SQL failure can roll back."""
+        project = self.project(account, project_id) if project_id else None
+        chat = self.chat(account, chat_id) if chat_id else None
+        selector = 'project_id=?' if project else 'id=?'
+        target = project['id'] if project else chat['id']
+        staged = []
+        with tempfile.TemporaryDirectory(prefix='.deleting-', dir=self.instance) as temporary:
+            try:
+                with self.store.transaction() as db:
+                    chats = [row[0] for row in db.execute(f'SELECT id FROM chats WHERE {selector}', (target,))]
+                    for item in chats:
+                        if db.execute("SELECT 1 FROM runs WHERE chat_id=? AND state IN "
+                                "('queued','running','waiting','paused','interrupted','pausing','cancelling')", (item,)).fetchone():
+                            raise Problem('Finish or cancel unfinished jobs before deleting this project or conversation.')
+                    paths = []
+                    if project:
+                        paths.append(self.project_dir(target).parent)
+                    for item in chats:
+                        for row in db.execute('SELECT id FROM attachments WHERE chat_id=?', (item,)):
+                            if not re.fullmatch('[a-f0-9]{32}', row[0]):
+                                raise Problem('Invalid attachment reference.')
+                            paths.append(self.instance / 'attachments' / row[0])
+                    for path in paths:
+                        if path.parent.is_symlink() or path.is_symlink():
+                            raise Problem('Invalid workspace storage path.')
+                        if path.exists():
+                            destination = Path(temporary) / str(len(staged))
+                            path.rename(destination)
+                            staged.append((path, destination))
+                    for item in chats:
+                        db.execute('DELETE FROM messages WHERE chat_id=?', (item,))
+                        for table in ('calls', 'events'):
+                            db.execute(f'DELETE FROM {table} WHERE run_id IN (SELECT id FROM runs WHERE chat_id=?)', (item,))
+                        db.execute('DELETE FROM runs WHERE chat_id=?', (item,))
+                        db.execute('DELETE FROM attachments WHERE chat_id=?', (item,))
+                        db.execute('DELETE FROM chats WHERE id=?', (item,))
+                    if project:
+                        db.execute('DELETE FROM projects WHERE id=? AND account_id=?', (target, account))
+            except Exception:
+                for path, destination in reversed(staged):
+                    destination.rename(path)
+                raise
 
     def message(self, db, chat_id, run_id, body):
         db.execute('INSERT INTO messages(chat_id,run_id,body,created) VALUES (?,?,?,?)',

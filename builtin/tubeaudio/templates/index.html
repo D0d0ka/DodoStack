@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin">
+  <title>TubeAudio</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="/static/account-menu.css">
+  <script src="{{ url_for('static', filename='app.js') }}" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="{{ workspace_url }}/">← DodoStack</a>
+    {{ account_menu() }}
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="hero-copy">
+        <img class="logo" src="{{ url_for('static', filename='logo.png') }}" alt="">
+        <div>
+          <p class="eyebrow">Private media downloads</p>
+          <h1>TubeAudio</h1>
+        </div>
+      </div>
+      <p>Download one public YouTube video as an MP3 or MP4. Converted files stay in your account.</p>
+      <form class="converter" method="post" action="{{ url_for('convert') }}" data-converter>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label for="url">YouTube video URL</label>
+        <div class="format-row" data-format-picker>
+          <label class="format-card">
+            <input type="radio" name="media_type" value="audio"
+                   {% if media_type == 'audio' %}checked{% endif %}>
+            <span><strong>MP3</strong>Audio only</span>
+          </label>
+          <label class="format-card">
+            <input type="radio" name="media_type" value="video"
+                   {% if media_type == 'video' %}checked{% endif %}>
+            <span><strong>MP4</strong>Video + audio</span>
+          </label>
+        </div>
+        <div class="quality-row">
+          <label for="audio-quality" data-audio-quality>Audio quality</label>
+          <select id="audio-quality" name="quality" data-audio-select
+                  {% if media_type == 'video' %}disabled{% endif %}>
+            {% for value in ['128', '192', '320'] %}
+              <option value="{{ value }}" {% if quality == value %}selected{% endif %}>{{ value }} kbps</option>
+            {% endfor %}
+          </select>
+          <label for="video-quality" data-video-quality>Video quality</label>
+          <select id="video-quality" name="quality" data-video-select
+                  {% if media_type == 'audio' %}disabled{% endif %}>
+            {% for value in ['360', '720', '1080'] %}
+              <option value="{{ value }}" {% if quality == value %}selected{% endif %}>{{ value }}p</option>
+            {% endfor %}
+          </select>
+        </div>
+        <div class="input-row">
+          <input id="url" name="url" type="url" maxlength="2048" value="{{ url }}" required
+                 placeholder="https://www.youtube.com/watch?v=..." autocomplete="url">
+          <button type="submit" data-submit-label>Convert to MP3</button>
+        </div>
+        <p class="hint">Individual videos only, up to three hours and 1 GB.</p>
+      </form>
+      {% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
+      {% for message in messages %}<div class="notice success" role="status">{{ message }}</div>{% endfor %}
+      <div class="working" data-working hidden>
+        <span class="spinner" aria-hidden="true"></span>
+        Downloading and converting. Keep this tab open.
+      </div>
+    </section>
+
+    <section class="history">
+      <div class="section-heading">
+        <div>
+          <p class="eyebrow">Your library</p>
+          <h2>Recent downloads</h2>
+        </div>
+        <span>{{ downloads|length }}/{{ 12 }}</span>
+      </div>
+      {% if downloads %}
+        <div class="download-list">
+          {% for item in downloads %}
+            <article class="download">
+              <div class="audio-icon" aria-hidden="true">
+                {{ '♪' if item.media_type == 'audio' else '▶' }}
+              </div>
+              <div class="download-copy">
+                <h3>{{ item.title }}</h3>
+                <p>
+                  {{ 'MP3 · ' if item.media_type == 'audio' else 'MP4 · ' }}
+                  {{ item.quality }}{{ ' kbps' if item.media_type == 'audio' else 'p' }}
+                  · {{ item.created|when }} · {{ item.size|size }}
+                </p>
+              </div>
+              <a class="download-button" href="{{ url_for('download', download_id=item.id) }}">Download</a>
+              <form method="post" action="{{ url_for('remove', download_id=item.id) }}"
+                    data-confirm-delete>
+                <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+                <button class="delete-button" type="submit" aria-label="Delete {{ item.title }}">Delete</button>
+              </form>
+            </article>
+          {% endfor %}
+        </div>
+      {% else %}
+        <div class="empty">
+          <p>No downloads yet.</p>
+          <span>Your converted audio and video will appear here.</span>
+        </div>
+      {% endif %}
+    </section>
+  </main>
+</body>
+</html>

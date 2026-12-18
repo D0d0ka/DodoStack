@@ -22,7 +22,7 @@
       <div class="sidebar-heading"><span class="eyebrow">YOUR WORKSPACE</span></div>
       <div class="section-title"><h2>Projects</h2><button id="new-project" aria-label="New project">＋</button></div>
       <div id="projects" class="nav-list"><p class="muted">Loading your workshop…</p></div>
-      <div class="section-title"><h2>Conversations</h2><button id="new-chat" disabled aria-label="New conversation">＋</button></div>
+      <div class="section-title"><h2 id="chats-title">Conversations</h2><button id="new-chat" disabled aria-label="New conversation">＋</button></div>
       <div id="chats" class="nav-list"><p class="muted">Choose a project.</p></div>
       <div class="sidebar-footer"><span class="dot"></span>Private workspace<small>Projects and conversations are visible only to you.</small><a href="{{ workspace_url }}/">← Back to DodoStack</a></div>
     </aside>
@@ -86,5 +86,6 @@
   </dialog>
   <dialog id="publish-dialog" class="wide-dialog"><div class="section-title"><h2>Review publication</h2><button type="button" data-close>×</button></div><p id="publish-summary"></p><p id="publish-warning" class="warning"></p><details open><summary>Source changes</summary><pre id="publish-diff"></pre></details><details><summary>Dependencies</summary><pre id="publish-requirements"></pre></details><form id="publish-form"><label class="check"><input id="publish-reviewed" type="checkbox" required> I reviewed the complete source and dependencies. I authorize host execution and a workspace restart.</label><button class="primary">Publish reviewed version</button></form></dialog>
   <dialog id="connection-remove-dialog"><h2>Remove connection?</h2><p>Remove <strong id="connection-remove-name"></strong> and its saved credential? Projects, conversations and completed job history stay available. Finish or cancel unfinished jobs using this connection first.</p><form id="connection-remove-form"><input type="hidden" name="id"><button type="button" data-close>Keep connection</button><button class="danger">Remove connection</button></form></dialog>
+  <dialog id="delete-dialog"><form id="delete-form"><h2 id="delete-title">Delete?</h2><p><strong id="delete-name"></strong></p><p id="delete-description"></p><p class="muted">Finish or cancel unfinished jobs first. This cannot be undone.</p><button type="button" data-close>Keep it</button><button class="danger">Delete permanently</button></form></dialog>
 </body>
 </html>

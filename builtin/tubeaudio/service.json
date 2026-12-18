@@ -1,0 +1,15 @@
+{
+  "id": "tubeaudio",
+  "name": "TubeAudio",
+  "description": "Convert individual YouTube videos into private MP3 or MP4 downloads.",
+  "entrypoint": "app:app",
+  "logo": "static/logo.png",
+  "search_aliases": ["youtube", "mp3", "audio", "download"],
+  "order": 145,
+  "backup": {
+    "description": "Private conversion history and downloaded audio/video files.",
+    "paths": [
+      {"path": "/instance", "kind": "directory"}
+    ]
+  }
+}

@@ -195,6 +195,8 @@ try:
         api(bulk, user=1, data={'call_ids': ids})
         assert any(c['name'] == 'ask_user' for c in api(f'/api/runs/{run}', user=1)['pending'])
         assert call(f'/api/connections/{connection}/remove', user=1, data={'confirmed': True})[0] == 400
+        assert call(f'/api/projects/{project}/remove', user=1, data={'confirmed': True})[0] == 400
+        assert call(f'/api/chats/{chat}/remove', user=1, data={'confirmed': True})[0] == 400
         assert call('/api/state', user=0)[0] == 503
         assert call('/api/state', user=3)[0] == 503
         assert call('/', user=1)[0] == 503
@@ -214,6 +216,56 @@ try:
     api(f'/api/connections/{connection}/remove', user=1, data={'confirmed': True})
     assert api(f'/api/runs/{run}', user=1)['run']['state'] == 'cancelled'
     assert api(f'/api/chats/{chat}', user=1)['messages']
+    # Removal stays account scoped, requires CSRF and explicit confirmation,
+    # and removes dependent history/files without touching siblings or services.
+    project_path = repository.project_dir(project).parent
+    attachment_path = repository.instance / 'attachments' / attachment['id']
+    assert project_path.is_dir() and attachment_path.is_file()
+    for path in (f'/api/chats/{chat}/remove', f'/api/projects/{project}/remove'):
+        assert call(path, user=None, data={'confirmed': True})[0] == 303
+        assert call(path, user=2, data={'confirmed': True})[0] == 403
+        assert call(path, user=3, data={'confirmed': True})[0] == 404
+        assert call(path, user=1, data={'confirmed': True}, token=False)[0] == 400
+        assert call(path, user=1, data={})[0] == 400
+    # Paused jobs must also block deletion even though maintenance has ended.
+    with repository.store.transaction() as db:
+        db.execute("UPDATE runs SET state='paused' WHERE id=?", (run,))
+    assert call(f'/api/chats/{chat}/remove', user=1, data={'confirmed': True})[0] == 400
+    assert call(f'/api/projects/{project}/remove', user=1, data={'confirmed': True})[0] == 400
+    assert attachment_path.is_file() and project_path.is_dir()
+    with repository.store.transaction() as db:
+        db.execute("UPDATE runs SET state='cancelled' WHERE id=?", (run,))
+    # A failed SQL deletion restores staged private files and all rows.
+    import sqlite3
+    with repository.store.transaction() as db:
+        db.execute("CREATE TRIGGER reject_project_delete BEFORE DELETE ON projects BEGIN SELECT RAISE(ABORT, 'fixture'); END")
+    try:
+        with engine.lock:
+            repository.remove_workspace_item(users[1]['id'], project_id=project)
+        raise AssertionError('Expected rollback')
+    except sqlite3.IntegrityError:
+        pass
+    finally:
+        with repository.store.transaction() as db:
+            db.execute('DROP TRIGGER reject_project_delete')
+    assert attachment_path.is_file() and project_path.is_dir()
+    assert api(f'/api/chats/{chat}', user=1)['messages']
+    assert not list(repository.instance.glob('.deleting-*'))
+    api(f'/api/chats/{chat}/remove', user=1, data={'confirmed': True})
+    assert not attachment_path.exists() and project_path.is_dir()
+    assert call(f'/api/chats/{chat}', user=1)[0] == 404
+    assert call(f'/api/runs/{run}', user=1)[0] == 404
+    assert api(f'/api/chats/{second_chat}', user=1)['chat']['id'] == second_chat
+    with repository.store.transaction() as db:
+        for table in ('messages', 'runs', 'calls', 'events', 'attachments'):
+            assert db.execute(f'SELECT count(*) FROM {table}').fetchone()[0] == 0
+    api(f'/api/projects/{project}/remove', user=1, data={'confirmed': True})
+    assert not project_path.exists()
+    assert call(f'/api/chats/{second_chat}', user=1)[0] == 404
+    assert call(f'/api/projects/{project}', user=1)[0] == 404
+    assert api(f'/api/projects/{fallback}', user=1)['project']['id'] == fallback
+    assert api(f'/api/projects/{owner_project}', user=0)['project']['id'] == owner_project
+    assert (server.BASE_DIR / 'services/vibeyourdodostack/service.json').is_file()
     print('Vibe HTTP: admin-only access, CSRF/origin, account isolation, projects/chats, source revisions, attachments and maintenance controller passed')
 finally:
     if 'engine' in locals() and engine.worker and engine.worker.is_alive():

@@ -88,6 +88,7 @@ class ManagedTests(unittest.TestCase):
             async def __aexit__(self,*args):pass
             async def send_and_wait(self,prompt,**kwargs):
                 calls['prompt']=prompt
+                calls['send']=kwargs
                 return types.SimpleNamespace(data=types.SimpleNamespace(content='{"text":"Proposal","calls":[]}'))
         class Client:
             def __init__(self,**kwargs):calls['client']=kwargs
@@ -106,8 +107,11 @@ class ManagedTests(unittest.TestCase):
         with patch.dict(sys.modules,{'copilot':sdk,'copilot.rpc':rpc}), patch.dict(os.environ,{
                 'VIBE_COPILOT_PROXY_PORT':'43210','VIBE_COPILOT_PROXY_PASSWORD':'fixture-proxy'}):
             result=asyncio.run(worker.request({'key':'fixture-account-token','listing':False,'model':'fixture',
-                'instructions':'System','history':'[{"role":"user","text":"Build"}]'}))
+                'instructions':'System','history':'[{"role":"user","text":"Build"}]',
+                'response_schema': {'type': 'object'}}))
         self.assertIn('content',result)
+        self.assertEqual(calls['send']['response_schema'], {'type': 'object'})
+        self.assertEqual(calls['send']['max_tool_turns'], 1)
         self.assertEqual(calls['client']['mode'],'empty')
         self.assertFalse(calls['client']['github']['use_logged_in_user'])
         self.assertEqual(calls['client']['github']['token'],'fixture-account-token')

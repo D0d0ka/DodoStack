@@ -11,6 +11,7 @@
   const active = new Set(['queued', 'running', 'waiting', 'pausing', 'cancelling']);
   const resumable = new Set(['paused', 'interrupted']);
   let noticeTimer, capabilityTimer, loginTimer;
+  let projectSelection = 0, chatSelection = 0, deletion = null;
   const narrowLayout = window.matchMedia('(max-width: 760px)');
   function showSidebar(open) {
     document.body.classList.toggle('sidebar-open', open);
@@ -96,12 +97,54 @@
         : 'Maintenance has ended. Check the activity log and files before trying again.';
     }
   }
+  function removeButton(kind, item) {
+    const button = node('button', '×', 'nav-remove danger');
+    button.type = 'button';
+    button.setAttribute('aria-label', `Delete ${kind}: ${item.name}`);
+    button.title = `Delete ${kind}`;
+    button.onclick = () => {
+      deletion = {kind, id: item.id};
+      $('delete-title').textContent = `Delete ${kind}?`;
+      $('delete-name').textContent = item.name;
+      $('delete-description').textContent = kind === 'project'
+        ? 'This permanently deletes the project source, all its conversations, attachments and job history. Published services remain installed.'
+        : 'This permanently deletes the conversation, its attachments and job history. The project source is preserved.';
+      $('delete-dialog').showModal();
+    };
+    return button;
+  }
+  function clearConversation() {
+    ++chatSelection;
+    state.chat = null; state.run = null; state.attachments.clear();
+    state.cursor = 0; state.events.clear();
+    for (const id of ['thread', 'events', 'approvals', 'attachment-list']) $(id).replaceChildren();
+    $('stream').textContent = ''; $('prompt').value = ''; resizePrompt();
+    renderPending([]);
+    $('welcome').hidden = false; $('welcome-create').hidden = false;
+    updateControls();
+  }
+  function clearProject() {
+    ++projectSelection;
+    state.project = null;
+    clearConversation();
+    $('project-title').textContent = 'New session';
+    $('project-description').textContent = 'Choose a project to begin';
+    $('welcome-create').textContent = 'Create your first project';
+    $('chats-title').textContent = 'Conversations';
+    $('chats').replaceChildren(node('p', 'Choose a project.', 'muted'));
+    renderFiles([]);
+    $('file-panel').hidden = true;
+    $('file-path').value = ''; $('file-content').value = ''; state.fileRevision = 'new';
+    renderProjects(); remember();
+  }
   function renderProjects() {
     $('projects').replaceChildren();
     for (const project of state.projects) {
       const button = node('button', project.name, state.project?.id === project.id ? 'active' : '');
       button.onclick = action(() => selectProject(project.id));
-      $('projects').append(button);
+      const row = node('div', undefined, 'nav-row');
+      row.append(button, removeButton('project', project));
+      $('projects').append(row);
     }
     if (!state.projects.length) $('projects').append(node('p', 'Your next service starts here.', 'muted'));
   }
@@ -137,7 +180,10 @@
     if (state.run && active.has(state.run.state) && state.project?.id !== id) {
       throw new Error('Pause or finish the active job before switching projects.');
     }
+    clearProject();
+    const selection = ++projectSelection;
     const result = await api(`/api/projects/${id}`);
+    if (selection !== projectSelection) return;
     state.project = result.project;
     state.chat = null; state.run = null;
     renderPending([]);
@@ -150,6 +196,7 @@
     $('attachments')?.replaceChildren();
     $('attachment-list').replaceChildren();
     renderProjects();
+    $('chats-title').textContent = `${result.project.name} · Conversations`;
     renderChats(result.chats);
     renderFiles(result.files);
     if (result.chats.length) await selectChat(result.chats.some(c => c.id === preferredChat) ? preferredChat : result.chats[0].id);
@@ -161,7 +208,9 @@
       const button = node('button', chat.name, state.chat?.id === chat.id ? 'active' : '');
       button.dataset.id = chat.id;
       button.onclick = action(() => selectChat(chat.id));
-      $('chats').append(button);
+      const row = node('div', undefined, 'nav-row');
+      row.append(button, removeButton('conversation', chat));
+      $('chats').append(row);
     }
     if (!chats.length) $('chats').append(node('p', 'Start a conversation to build.', 'muted'));
   }
@@ -169,7 +218,11 @@
     if (state.run && active.has(state.run.state) && state.chat?.id !== id) {
       throw new Error('Pause or finish the active job before switching conversations.');
     }
+    const project = state.project?.id;
+    const selection = ++chatSelection;
     const result = await api(`/api/chats/${id}`);
+    if (selection !== chatSelection || state.project?.id !== project || result.chat.project_id !== project) return;
+    clearConversation();
     state.chat = result.chat;
     state.attachments.clear();
     $('welcome').hidden = result.messages.length > 0 || result.runs.length > 0;
@@ -177,7 +230,7 @@
     $('project-description').textContent = result.chat.name;
     $('thread').replaceChildren();
     for (const message of result.messages) renderMessage(message);
-    for (const button of $('chats').querySelectorAll('button')) button.classList.toggle('active', button.dataset.id === id);
+    for (const button of $('chats').querySelectorAll('button[data-id]')) button.classList.toggle('active', button.dataset.id === id);
     renderAttachments(result.attachments);
     state.run = result.runs[0] || null;
     if (state.run && state.connections.some(c => c.id === state.run.connection_id)) {
@@ -459,13 +512,19 @@
       if (active.has(state.run.state) && Date.now() - state.lastHeartbeat > 10000) {
         await api(`/api/runs/${id}/heartbeat`, {}); state.lastHeartbeat = Date.now();
       }
+      if (state.run?.id !== id) return;
       if (previousState !== state.run.state && !active.has(state.run.state)) {
-        const chat = await api(`/api/chats/${state.chat.id}`);
+        const projectId = state.project?.id, chatId = state.chat?.id;
+        const chat = await api(`/api/chats/${chatId}`);
+        if (state.run?.id !== id || state.chat?.id !== chatId) return;
         $('thread').replaceChildren(); chat.messages.forEach(renderMessage);
-        const project = await api(`/api/projects/${state.project.id}`); renderFiles(project.files);
+        const project = await api(`/api/projects/${projectId}`);
+        if (state.project?.id !== projectId) return;
+        renderFiles(project.files);
       }
       state.heartbeatError = false;
     } catch (error) {
+      if (state.run?.id !== id) return;
       if (!state.heartbeatError) notice(error.message + ' Reconnecting…', true);
       state.heartbeatError = true;
     } finally { state.polling = false; }
@@ -539,6 +598,22 @@
     $('connection-remove-dialog').close();
     await loadState();
     notice(result.message);
+  });
+  $('delete-form').onsubmit = action(async () => {
+    if (!deletion) return;
+    const target = deletion;
+    const projectId = state.project?.id, chatId = state.chat?.id;
+    await api(`/api/${target.kind === 'project' ? 'projects' : 'chats'}/${target.id}/remove`, {confirmed: true});
+    $('delete-dialog').close(); deletion = null;
+    if (target.kind === 'project' && projectId === target.id) clearProject();
+    if (target.kind === 'conversation' && chatId === target.id) clearConversation();
+    await loadState();
+    if (target.kind === 'project' && projectId === target.id) {
+      if (state.projects.length) await selectProject(state.projects[0].id);
+    } else if (target.kind === 'conversation' && state.project?.id === projectId) {
+      await selectProject(projectId, target.kind === 'conversation' && chatId === target.id ? undefined : chatId);
+    }
+    notice(target.kind === 'project' ? 'Project deleted.' : 'Conversation deleted.');
   });
   $('project-source').onchange = () => {
     $('service-id-label').hidden = Boolean($('project-source').value);

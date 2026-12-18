@@ -8,8 +8,10 @@ import threading
 from unittest.mock import Mock, patch
 
 import server
-from dodo.diagnostics import DiagnosticFormatter
+from dodo.diagnostics import DiagnosticFormatter, configure_logging
 
+
+configure_logging(False, root=server.BASE_DIR)
 
 httpd = server.DodoServer(('127.0.0.1', 0), None)
 try:
@@ -61,6 +63,25 @@ except BaseException:
 thread = threading.Thread(target=httpd.serve_forever, daemon=True)
 thread.start()
 try:
+    # Routed failures persist safe details with the response request ID.
+    from werkzeug.exceptions import InternalServerError
+    for failure in (ValueError('private-exception-marker'), InternalServerError('private-http-marker')):
+        connection = http.client.HTTPConnection(*httpd.server_address, timeout=5)
+        try:
+            with patch.object(server.DodoHandler, 'route_request', side_effect=failure):
+                connection.request('GET', '/?secret=private-query-marker', headers={'Host': 'localhost'})
+                response = connection.getresponse()
+                assert response.status == 500, response.status
+                reference = response.getheader('X-Request-ID')
+                response.read()
+            output = (server.BASE_DIR / 'error_logs/server.log').read_text()
+            assert reference and reference in output, output
+            assert type(failure).__name__ in output, output
+            assert 'private-exception-marker' not in output, output
+            assert 'private-http-marker' not in output, output
+            assert 'private-query-marker' not in output, output
+        finally:
+            connection.close()
     connection = http.client.HTTPConnection(*httpd.server_address, timeout=5)
     try:
         connection.request('GET', '/', headers={'Host': 'localhost'})

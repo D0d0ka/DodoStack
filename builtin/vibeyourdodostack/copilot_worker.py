@@ -72,7 +72,10 @@ async def request(data):
                     'permissionDecision': 'deny', 'permissionDecisionReason': 'Native tools are disabled.'}}},
                 system_message={'mode': 'replace', 'content': data['instructions']}) as session:
             PHASE = 'inference'
-            reply = await session.send_and_wait(data['history'], timeout=120, max_tool_turns=1)
+            reply = await session.send_and_wait(data['history'], timeout=120, max_tool_turns=1,
+                                               response_schema=data['response_schema'])
+            if reply is None or not isinstance(reply.data.content, str) or not reply.data.content.strip():
+                raise ValueError('Missing structured assistant response')
             return {'content': reply.data.content}
 
 

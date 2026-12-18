@@ -321,6 +321,30 @@ def admin_project(project_id):
     return {'project': project, 'chats': chats, 'files': SourceTree(repo.project_dir(project_id)).files()}
 
 
+@app.post('/api/projects/<project_id>/remove')
+@endpoint
+def admin_project_remove(project_id):
+    with engine().lock:
+        owned_project(project_id)
+        engine().ensure_idle()
+        if body().get('confirmed') is not True:
+            raise Problem('Confirm deletion of this project and all its conversations and source files.')
+        repo.remove_workspace_item(current_user.id, project_id=project_id)
+    return {'deleted': True}
+
+
+@app.post('/api/chats/<chat_id>/remove')
+@endpoint
+def admin_chat_remove(chat_id):
+    with engine().lock:
+        owned_chat(chat_id)
+        engine().ensure_idle()
+        if body().get('confirmed') is not True:
+            raise Problem('Confirm deletion of this conversation and its attachments and job history.')
+        repo.remove_workspace_item(current_user.id, chat_id=chat_id)
+    return {'deleted': True}
+
+
 @app.post('/api/projects/<project_id>/settings')
 @endpoint
 def admin_project_settings(project_id):
@@ -338,14 +362,15 @@ def admin_project_settings(project_id):
 @app.post('/api/projects/<project_id>/chats')
 @endpoint
 def admin_chat_create(project_id):
-    owned_project(project_id)
-    name = repo.redact(text(body().get('name'), 100))
-    chat_id = identifier()
-    with repo.store.transaction() as db:
-        if db.execute('SELECT count(*) FROM chats WHERE project_id=?', (project_id,)).fetchone()[0] >= 200:
-            raise Problem('Conversation limit reached.')
-        db.execute('INSERT INTO chats(id,project_id,name,created) VALUES (?,?,?,?)', (chat_id, project_id, name, time.time()))
-    return {'id': chat_id}
+    with engine().lock:
+        owned_project(project_id)
+        name = repo.redact(text(body().get('name'), 100))
+        chat_id = identifier()
+        with repo.store.transaction() as db:
+            if db.execute('SELECT count(*) FROM chats WHERE project_id=?', (project_id,)).fetchone()[0] >= 200:
+                raise Problem('Conversation limit reached.')
+            db.execute('INSERT INTO chats(id,project_id,name,created) VALUES (?,?,?,?)', (chat_id, project_id, name, time.time()))
+        return {'id': chat_id}
 
 
 @app.get('/api/chats/<chat_id>')
@@ -370,52 +395,53 @@ def admin_chat(chat_id):
 @app.post('/api/chats/<chat_id>/attachments')
 @endpoint
 def admin_attachment_upload(chat_id):
-    owned_chat(chat_id)
-    file = request.files.get('file')
-    if not file or not file.filename:
-        raise Problem('Choose a file.')
-    content = file.stream.read(4 * 1024 * 1024 + 1)
-    if len(content) > 4 * 1024 * 1024:
-        raise Problem('Input attachments must be at most 4 MiB; optimized stored files at most 512 KiB.')
-    name = repo.redact(text(Path(file.filename.replace('\\', '/')).name, 150))
-    suffix = Path(name).suffix.lower()
-    if suffix in {'.png', '.jpg', '.jpeg', '.webp', '.gif'}:
-        try:
-            with Image.open(io.BytesIO(content)) as image:
-                if image.width * image.height > 16_000_000:
-                    raise Problem('Image dimensions exceed the limit.')
-                image.seek(0)
-                image = image.convert('RGBA' if image.mode in {'RGBA', 'P'} else 'RGB')
-                image.thumbnail((1600, 1600))
-                output = io.BytesIO()
-                image.save(output, format='PNG', optimize=True)
-                content = output.getvalue()
-        except (UnidentifiedImageError, Image.DecompressionBombError):
-            raise Problem('Upload a valid bounded image.') from None
-        mime = 'image/png'
-    elif suffix in {'.txt', '.md', '.py', '.json', '.html', '.css', '.js', '.csv', '.svg'}:
-        content = repo.redact(content.decode('utf-8')).encode('utf-8')
-        if b'\x00' in content:
-            raise Problem('Upload UTF-8 text without null characters.')
-        mime = 'text/plain'
-    else:
-        raise Problem('Supported attachments: images, UTF-8 text, Markdown, code, SVG, JSON and CSV.')
-    if len(content) > MAX_FILE:
-        raise Problem('The optimized attachment exceeds 512 KiB. Resize or split it before uploading.')
-    attachment_id = identifier()
-    directory = repo.instance / 'attachments'
-    directory.mkdir(mode=0o700, exist_ok=True)
-    if directory.is_symlink():
-        raise Problem('Invalid attachment storage directory.')
-    with repo.store.transaction() as db:
-        if db.execute('SELECT count(*) FROM attachments WHERE chat_id=?', (chat_id,)).fetchone()[0] >= 100:
-            raise Problem('Attachment limit reached for this conversation.')
-        descriptor = os.open(directory / attachment_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(descriptor, 'wb') as stream:
-            stream.write(content)
-        db.execute('INSERT INTO attachments(id,chat_id,name,mime,size,created) VALUES (?,?,?,?,?,?)',
-                   (attachment_id, chat_id, name, mime, len(content), time.time()))
-    return {'id': attachment_id, 'name': name, 'mime': mime, 'size': len(content)}
+    with engine().lock:
+        owned_chat(chat_id)
+        file = request.files.get('file')
+        if not file or not file.filename:
+            raise Problem('Choose a file.')
+        content = file.stream.read(4 * 1024 * 1024 + 1)
+        if len(content) > 4 * 1024 * 1024:
+            raise Problem('Input attachments must be at most 4 MiB; optimized stored files at most 512 KiB.')
+        name = repo.redact(text(Path(file.filename.replace('\\', '/')).name, 150))
+        suffix = Path(name).suffix.lower()
+        if suffix in {'.png', '.jpg', '.jpeg', '.webp', '.gif'}:
+            try:
+                with Image.open(io.BytesIO(content)) as image:
+                    if image.width * image.height > 16_000_000:
+                        raise Problem('Image dimensions exceed the limit.')
+                    image.seek(0)
+                    image = image.convert('RGBA' if image.mode in {'RGBA', 'P'} else 'RGB')
+                    image.thumbnail((1600, 1600))
+                    output = io.BytesIO()
+                    image.save(output, format='PNG', optimize=True)
+                    content = output.getvalue()
+            except (UnidentifiedImageError, Image.DecompressionBombError):
+                raise Problem('Upload a valid bounded image.') from None
+            mime = 'image/png'
+        elif suffix in {'.txt', '.md', '.py', '.json', '.html', '.css', '.js', '.csv', '.svg'}:
+            content = repo.redact(content.decode('utf-8')).encode('utf-8')
+            if b'\x00' in content:
+                raise Problem('Upload UTF-8 text without null characters.')
+            mime = 'text/plain'
+        else:
+            raise Problem('Supported attachments: images, UTF-8 text, Markdown, code, SVG, JSON and CSV.')
+        if len(content) > MAX_FILE:
+            raise Problem('The optimized attachment exceeds 512 KiB. Resize or split it before uploading.')
+        attachment_id = identifier()
+        directory = repo.instance / 'attachments'
+        directory.mkdir(mode=0o700, exist_ok=True)
+        if directory.is_symlink():
+            raise Problem('Invalid attachment storage directory.')
+        with repo.store.transaction() as db:
+            if db.execute('SELECT count(*) FROM attachments WHERE chat_id=?', (chat_id,)).fetchone()[0] >= 100:
+                raise Problem('Attachment limit reached for this conversation.')
+            descriptor = os.open(directory / attachment_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+            with os.fdopen(descriptor, 'wb') as stream:
+                stream.write(content)
+            db.execute('INSERT INTO attachments(id,chat_id,name,mime,size,created) VALUES (?,?,?,?,?,?)',
+                       (attachment_id, chat_id, name, mime, len(content), time.time()))
+        return {'id': attachment_id, 'name': name, 'mime': mime, 'size': len(content)}
 
 
 @app.get('/api/chats/<chat_id>/attachments/<attachment_id>')

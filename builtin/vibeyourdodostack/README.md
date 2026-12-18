@@ -178,3 +178,12 @@ Tests use temporary source/accounts and loopback HTTP/provider fixtures, not
 personal stores or paid inference. Container execution is exercised separately
 when an engine is available; the unavailable-engine path must remain fail-closed.
 See [architecture](docs/architecture.md) for extension points and state semantics.
+
+Projects and conversations have a delete button in the studio sidebar. Deletion
+requires confirmation and unfinished jobs must be finished or cancelled first.
+Deleting a conversation removes its messages, attachments and job history while
+preserving the project's shared source. Deleting a project removes its source
+and all conversations; published services remain installed. Only the selected
+project's conversations are shown, including when switching projects quickly.
+
+Studio selection regressions: `node --test checks/test_vibe_studio.cjs`.

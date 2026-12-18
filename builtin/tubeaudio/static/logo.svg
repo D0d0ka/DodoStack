@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-labelledby="title desc">
+  <title id="title">TubeAudio</title>
+  <desc id="desc">A play button joined to an audio waveform</desc>
+  <defs>
+    <linearGradient id="bg" x1="72" y1="40" x2="440" y2="480" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#ff9b68"/>
+      <stop offset="1" stop-color="#e84f45"/>
+    </linearGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#671b1a" flood-opacity=".28"/>
+    </filter>
+  </defs>
+  <rect width="512" height="512" rx="116" fill="url(#bg)"/>
+  <circle cx="222" cy="256" r="126" fill="#191412" filter="url(#shadow)"/>
+  <path d="M190 186c0-10 11-16 19-11l105 68c8 5 8 18 0 23l-105 68c-8 5-19-1-19-11V186Z" fill="#fff7ef"/>
+  <g fill="none" stroke="#191412" stroke-linecap="round" stroke-width="18">
+    <path d="M370 218v76"/>
+    <path d="M410 188v136" opacity=".78"/>
+  </g>
+</svg>

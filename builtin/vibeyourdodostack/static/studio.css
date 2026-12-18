@@ -58,9 +58,9 @@ label input, label select, label textarea { margin-top: 6px; }
 .nav-list button { position: relative; text-align: left; justify-content: flex-start; white-space: normal; border-color: transparent; background: transparent; padding: 8px 10px; font-size: .84rem; font-weight: 400; overflow-wrap: anywhere; }
 .nav-list button:hover { background: #252528; }
 .nav-list button.active { background: #2d2d31; color: #fff; }
-#projects button::before { content: "▱"; flex: none; color: #aaa59a; font-size: 16px; }
-#chats button::before { content: "◦"; flex: none; color: #77777e; }
-#chats button.active::before { color: #d6c6a9; }
+#projects .nav-row > button:first-child::before { content: "▱"; flex: none; color: #aaa59a; font-size: 16px; }
+#chats .nav-row > button:first-child::before { content: "◦"; flex: none; color: #77777e; }
+#chats .nav-row > button.active:first-child::before { color: #d6c6a9; }
 .nav-list > p { padding: 0 10px; }
 .sidebar-footer { margin-top: auto; padding: 20px 9px 0; color: var(--muted); font-size: .75rem; }
 .sidebar-footer small { display: block; margin: 7px 0 18px; font-size: .73rem; line-height: 1.6; color: #737379; }
@@ -241,3 +241,8 @@ dialog .primary { margin-top: 8px; }
 .composer-dock:has(.approval-tray:not([hidden])) .composer textarea#prompt{max-height:80px}
 .composer-dock:has(.approval-tray:not([hidden])) .composer-bottom{justify-content:flex-end;margin:4px 0}
 @media(max-width:760px){.workspace{grid-column:1}.composer-dock{max-height:78%;gap:6px}.composer-dock>.composer{max-height:44dvh}.approval-heading{padding:9px 10px 5px}.approval-heading strong{font-size:.73rem}.approval-heading button{font-size:.68rem}.approval-list{max-height:26dvh}.job-controls #job-note{display:none}}
+
+.nav-row { display: flex; align-items: stretch; min-width: 0; }
+.nav-row > button:first-child { flex: 1; min-width: 0; }
+.nav-row .nav-remove { flex: none; padding: 6px 9px; font-size: 1.1rem; }
+#chats-title { overflow-wrap: anywhere; min-width: 0; }

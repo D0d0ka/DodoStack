@@ -93,6 +93,7 @@ class Engine:
         now = time.time()
         with self.lock:
             self.ensure_idle()
+            self.repo.chat(account_id, chat_id)
             with self.repo.store.transaction() as db:
                 if not db.execute('SELECT 1 FROM connections WHERE id=? AND account_id=? AND removed=0', (connection_id, account_id)).fetchone():
                     raise Problem('Connection not found. Choose another saved connection.')

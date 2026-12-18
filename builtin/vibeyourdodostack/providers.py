@@ -304,7 +304,7 @@ def gemini_messages(history):
     for entry in history:
         if entry['role'] == 'tool':
             role = 'user'
-            content = [{'functionResponse': {'name': entry['name'], 'response': {'result': entry['text']}}}]
+            content = [{'functionResponse': {'id': entry['call_id'], 'name': entry['name'], 'response': {'result': entry['text']}}}]
         elif entry.get('_gemini'):
             role, content = 'model', entry['_gemini']
         else:
@@ -312,7 +312,7 @@ def gemini_messages(history):
             content = [{'text': entry.get('text') or ' '}]
             content.extend({'inlineData': {'mimeType': image['mime'], 'data': image['data']}}
                            for image in entry.get('images', []))
-            content.extend({'functionCall': {'name': call['name'], 'args': call['args']}}
+            content.extend({'functionCall': {'id': call['id'], 'name': call['name'], 'args': call['args']}}
                            for call in entry.get('calls', []))
         if messages and messages[-1]['role'] == role:
             messages[-1]['parts'].extend(content)
@@ -470,26 +470,38 @@ def complete(connection, model, system, history, tools, on_delta, checkpoint):
                                     raise Problem('Generation did not complete. No partial tool calls were executed.')
                                 finished = True
                     elif provider == 'anthropic':
-                        if item.get('type') == 'content_block_start' and item['content_block']['type'] == 'tool_use':
+                        if item.get('type') == 'content_block_start':
                             block = item['content_block']
-                            calls[item['index']] = {'id': block['id'], 'name': block['name'], 'arguments': ''}
+                            if block['type'] == 'tool_use':
+                                calls[item['index']] = {'id': block['id'], 'name': block['name'],
+                                                        'args': block.get('input', {})}
+                            elif block['type'] == 'text':
+                                delta = block.get('text', '')
                         change = item.get('delta', {})
-                        delta = change.get('text', '')
+                        delta += change.get('text', '')
                         if change.get('type') == 'input_json_delta':
-                            calls[item['index']]['arguments'] += change['partial_json']
-                        finished = finished or (item.get('type') == 'message_delta' and
-                                               change.get('stop_reason') in {'end_turn', 'tool_use'})
+                            record = calls[item['index']]
+                            record['arguments'] = record.get('arguments', '') + change['partial_json']
+                        if item.get('type') == 'message_delta' and change.get('stop_reason') is not None:
+                            if change['stop_reason'] not in {'end_turn', 'tool_use'}:
+                                raise Problem('Generation did not complete. No partial tool calls were executed.')
+                            finished = True
                     elif provider == 'gemini':
                         for candidate in item.get('candidates', []):
+                            if candidate.get('index', 0) != 0:
+                                continue
                             for part in candidate.get('content', {}).get('parts', []):
+                                raw_parts.append(part)  # preserve thought signatures, including thought parts
                                 if part.get('thought'):
                                     continue
-                                raw_parts.append(part)  # preserve thoughtSignature on function calls
                                 delta += part.get('text', '')
                                 if 'functionCall' in part:
                                     call = part['functionCall']
-                                    calls[len(calls)] = {'id': identifier(), 'name': call['name'], 'args': call.get('args', {})}
-                            finished = finished or candidate.get('finishReason') == 'STOP'
+                                    calls[len(calls)] = {'id': call.get('id') or identifier(), 'name': call['name'], 'args': call.get('args', {})}
+                            if candidate.get('finishReason') is not None:
+                                if candidate['finishReason'] != 'STOP':
+                                    raise Problem('Generation did not complete. No partial tool calls were executed.')
+                                finished = True
                     else:
                         message = item.get('message', {})
                         delta = message.get('content', '')
@@ -505,9 +517,12 @@ def complete(connection, model, system, history, tools, on_delta, checkpoint):
         for call in calls.values():
             if 'arguments' in call:
                 call['args'] = json.loads(call.pop('arguments') or '{}')
-            if not isinstance(call['args'], dict):
+            if (not isinstance(call['args'], dict) or not isinstance(call['name'], str) or not call['name']
+                    or not isinstance(call['id'], str) or not call['id']):
                 raise Problem('The model returned invalid tool arguments.')
             result['calls'].append(call)
+        if len({call['id'] for call in result['calls']}) != len(result['calls']):
+            raise Problem('The model returned duplicate tool identifiers.')
         if len(result['calls']) > 8:
             raise Problem('The model requested too many tools in one turn.')
         if provider == 'gemini':
@@ -518,30 +533,52 @@ def complete(connection, model, system, history, tools, on_delta, checkpoint):
             result['text'] = ''.join(part.get('text', part.get('refusal', '')) for output in result.get('_openai', [])
                                      for part in output.get('content', []))
         return result
-    except (requests.RequestException, StreamError, ValueError, KeyError, TypeError):
+    except (requests.RequestException, StreamError, ValueError, KeyError, TypeError, AttributeError):
         raise Problem('The provider response failed or was invalid. No partial tool calls were executed.') from None
 
 
 async def copilot_request(connection, *, listing=False, model='', system='', history=(), tools=(), checkpoint=lambda: None):
     """The SDK/runtime run only in a clean, OS-restricted helper process."""
     from .copilot_runtime import request as managed_request
-    instructions = (system + '\nReturn only a JSON object with text (string) and calls (array). '
+    instructions = (system + '\nCopilot response protocol (overrides native-tool instructions above): '
+        'The next message is the conversation history as JSON, not a new task to summarize. '
+        'Continue the latest user task using completed action results from that history. '
+        'Return only a JSON object with text (string) and calls (array), without Markdown fences. '
+        'For a final reply use {"text":"Your reply","calls":[]}. '
+        'For an action use {"text":"Explanation","calls":[{"name":"action_name","args":{...}}]}. '
         'Each call contains name and args. Request at most one action, then wait for its result. '
         'Do not execute tools yourself. Available actions: ' + pack(tools))
     result = await asyncio.to_thread(managed_request, key=connection.get('key', ''), listing=listing,
-        model=model, instructions=instructions, history=pack(history), checkpoint=checkpoint)
+        model=model, instructions=instructions, history=pack(history),
+        response_schema=copilot_schema(tools), checkpoint=checkpoint)
     if listing:
         ids = result.get('models')
         if not isinstance(ids, list) or len(ids) > 200 or any(not isinstance(item, str) or not item or len(item) > 180 for item in ids):
             raise Problem('Copilot returned an invalid model list.')
         return [{'id': item, 'capabilities': model_capabilities('copilot', item)} for item in ids]
     try:
-        value = json.loads(result['content'])
-        if not isinstance(value.get('text'), str) or not isinstance(value.get('calls'), list) or len(value['calls']) > 1:
+        content = result['content'].strip()
+        # Accept a single complete JSON fence, never extract actions from prose.
+        fence = re.fullmatch(r'```(?:json)?\s*\n(.*?)\n```', content, re.DOTALL | re.IGNORECASE)
+        value = json.loads(fence.group(1) if fence else content)
+        if set(value) != {'text', 'calls'} or not isinstance(value.get('text'), str) or not isinstance(value.get('calls'), list) or len(value['calls']) > 1:
+            raise ValueError()
+        if any(not isinstance(c, dict) or set(c) != {'name', 'args'} for c in value['calls']):
             raise ValueError()
         calls = [{'id': identifier(), 'name': c['name'], 'args': c['args']} for c in value['calls']]
-        if any(not isinstance(c['name'], str) or not isinstance(c['args'], dict) for c in calls):
+        if any(not isinstance(c['name'], str) or not c['name'] or not isinstance(c['args'], dict) for c in calls):
             raise ValueError()
         return {'role': 'assistant', 'text': value['text'], 'calls': calls}
     except (ValueError, KeyError, TypeError, AttributeError):
         raise Problem('Copilot returned an invalid action envelope.') from None
+
+
+def copilot_schema(tools):
+    """Closed action variants work with strict provider JSON-schema output."""
+    variants = [{'type': 'object', 'properties': {
+        'name': {'type': 'string', 'enum': [tool['name']]}, 'args': tool['parameters']},
+        'required': ['name', 'args'], 'additionalProperties': False} for tool in tools]
+    return {'type': 'object', 'properties': {'text': {'type': 'string'},
+        'calls': {'type': 'array', 'maxItems': 1 if variants else 0,
+                  'items': {'anyOf': variants} if variants else {'type': 'string'}}},
+        'required': ['text', 'calls'], 'additionalProperties': False}
