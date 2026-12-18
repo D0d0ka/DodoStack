@@ -187,6 +187,56 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(active_services(self.root), {})
         self.assertEqual(data.read_text(), 'private data')
 
+    def test_remove_deletes_disabled_service_but_preserves_shared_and_external_data(self):
+        package = self.service('services')
+        (package / 'instance').mkdir()
+        (package / 'instance/private.txt').write_text('service-local data')
+        external = self.root / 'external.txt'
+        external.write_text('external data')
+        (package / 'external-link').symlink_to(external)
+        shared = self.root / 'instance'
+        shared.mkdir()
+        (shared / 'accounts.sqlite3').write_text('shared account fixture')
+        self.store.write_json(shared / 'service-settings.json', {'disabled': ['example', 'another']})
+        self.store.record_installation('example', 'builtin', 'example', 'a' * 64)
+        self.store.write_checks({'example': {'status': 'current'}, 'another': {'status': 'unknown'}}, 'fixture')
+        self.updates.offline = True
+        self.store.start_remove('example', confirmed=True)
+        self.assertFalse(package.exists())
+        self.assertEqual(external.read_text(), 'external data')
+        self.assertEqual((shared / 'accounts.sqlite3').read_text(), 'shared account fixture')
+        self.assertNotIn('example', self.store.installations())
+        self.assertEqual(self.store.disabled(), {'another'})
+        self.assertEqual(set(self.store.snapshot()['checks']), {'another'})
+        self.assertEqual(self.restarts, [True])
+        self.assertFalse(list(self.root.glob('.service-install-remove-*')))
+        self.assertFalse(self.updates.operation.locked())
+
+    def test_remove_requires_confirmation_and_installed_identity(self):
+        package = self.service('services')
+        self.updates.offline = True
+        with self.assertRaises(StoreError):
+            self.store.start_remove('example')
+        with self.assertRaises(StoreError):
+            self.store.start_remove('../example', confirmed=True)
+        self.assertTrue(package.exists())
+        self.assertEqual(self.restarts, [])
+        self.assertFalse(self.updates.operation.locked())
+
+    def test_remove_metadata_failure_restores_service_and_metadata(self):
+        package = self.service('services')
+        self.store.record_installation('example', 'builtin', 'example', 'a' * 64)
+        previous = self.store.installations_file.read_bytes()
+        self.updates.offline = True
+        with patch.object(self.store, 'write_checks', side_effect=OSError('fixture')):
+            self.store.start_remove('example', confirmed=True)
+        self.assertTrue((package / 'app.py').is_file())
+        self.assertEqual(self.store.installations_file.read_bytes(), previous)
+        self.assertEqual(self.restarts, [])
+        self.assertFalse(self.updates.maintenance)
+        self.assertFalse(self.updates.operation.locked())
+        self.assertFalse(list(self.root.glob('.service-install-remove-*')))
+
     def test_legacy_subsites_archive_restores_into_services(self):
         from dodo.data_backup import INDEX, FORMAT
         from dodo.data_restore import restore_backup
@@ -425,6 +475,24 @@ print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf
                         home = call('/')[1]
                         self.assertEqual(b'dodokey.localhost' in home, enabled == 'yes')
                         self.assertEqual(vault.read_text(), 'keep this data')
+                    body = call('/admin/servicestore')[1]
+                    self.assertIn(b'action="/admin/servicestore/remove"', body)
+                    self.assertIn(b'name="confirm_delete" value="yes" required', body)
+                    result = call('/admin/servicestore/remove', {'csrf': 'invalid',
+                                  'service': 'dodokey', 'confirm_delete': 'yes'})
+                    self.assertEqual(result[0], 403)
+                    self.assertTrue(vault.exists())
+                    result = call('/admin/servicestore/remove', {'csrf': credentials['csrf'],
+                                  'service': 'dodokey'})
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore')
+                    self.assertTrue(vault.exists())
+                    result = call('/admin/servicestore/remove', {'csrf': credentials['csrf'],
+                                  'service': 'dodokey', 'confirm_delete': 'yes'})
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore/maintenance')
+                    wait_for(lambda: b'Removed DodoKey' in call('/admin/servicestore')[1])
+                    self.assertFalse((root / 'services/dodokey').exists())
+                    self.assertTrue((root / 'builtin/dodokey/app.py').exists())
+                    self.assertTrue((root / 'services/dodomail/app.py').exists())
                 finally:
                     process.terminate()
                     process.wait(timeout=20)

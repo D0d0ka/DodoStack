@@ -234,6 +234,7 @@ CONTROL_PATHS = {
     "/admin/updates", "/admin/updates/check", "/admin/updates/install",
     "/admin/servicestore", "/admin/servicestore/install",
     "/admin/servicestore/toggle", "/admin/servicestore/maintenance",
+    "/admin/servicestore/remove",
     "/admin/servicestore/check", "/admin/servicestore/source",
     "/admin/servicestore/update",
     "/admin/servicestore/update-all",
@@ -339,6 +340,9 @@ def control_panel(request, identity):
                     if request.value('enabled') not in {'yes', 'no'}:
                         raise StoreError('Choose enable or disable.')
                     servicestore.start_activation(request.value('service'), request.value('enabled') == 'yes')
+                elif path == '/admin/servicestore/remove':
+                    servicestore.start_remove(request.value('service'),
+                                              confirmed=request.value('confirm_delete') == 'yes')
                 elif path == '/admin/servicestore/update':
                     servicestore.start_update(request.value('service'), request.value('version'),
                                               confirmed=request.value('confirm_untrusted') == 'yes')

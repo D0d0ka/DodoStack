@@ -49,6 +49,7 @@ class UpdateManager:
         self.stopped = Event()
         self.restart = None
         self.thread = None
+        self.offline = False
         self.state = dict(current="Unknown", latest="", checked="Never", available=False,
                           busy=False, message="No update check has run yet.", blocked="")
 
@@ -218,6 +219,13 @@ class UpdateManager:
                 except (SyntaxError, ValueError):
                     raise UpdateError("The update contains invalid Python source and was not installed.") from None
 
+    def launch(self, target, args=(), *, name):
+        """Run CLI operations synchronously; HTTP operations use background workers."""
+        if self.offline:
+            target(*args)
+        else:
+            Thread(target=target, args=args, daemon=True, name=name).start()
+
     def start_update(self, expected):
         if not self.restart:
             raise UpdateError("Automatic restart is unavailable. Start DodoStack with .venv/bin/python server.py.")
@@ -228,7 +236,7 @@ class UpdateManager:
         self.set_state(busy=True, message="Preparing update…")
         with self.requests:
             self.maintenance = True
-        Thread(target=self.apply, args=(expected,), daemon=True, name="dodo-update-install").start()
+        self.launch(self.apply, (expected,), name="dodo-update-install")
 
     def apply(self, expected):
         current = None
@@ -256,7 +264,8 @@ class UpdateManager:
                 dependencies_started = True
                 self.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-r", "requirements.txt"],
                          timeout=900)
-            self.set_state(current=expected, available=False, message="Restarting DodoStack…")
+            self.set_state(current=expected, available=False,
+                           message="DodoStack updated." if self.offline else "Restarting DodoStack…")
             log.info("Installed DodoStack version=%s; restarting", expected)
             self.stopped.set()
             self.restart()

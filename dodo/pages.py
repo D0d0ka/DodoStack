@@ -469,7 +469,15 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
           <input type="hidden" name="service" value="{safe(service.id)}">
           <input type="hidden" name="enabled" value="{'no' if enabled else 'yes'}">
           <button class="button {'store-secondary' if enabled else 'primary'}" type="submit"{inactive}>{'Disable' if enabled else 'Enable'}</button>
-        </form></div>'''
+        </form><details class="store-remove"><summary>Remove service</summary>
+          <p>Deletes this service and all data inside its installation directory.
+          Shared accounts, shared mail and configured external data remain.</p>
+          <form method="post" action="/admin/servicestore/remove">{csrf}
+            <input type="hidden" name="service" value="{safe(service.id)}">
+            <label><input type="checkbox" name="confirm_delete" value="yes" required>
+              I confirm permanent deletion of {safe(service.name)} and its local data.</label>
+            <button class="button store-danger" type="submit"{inactive}>Delete service</button>
+          </form></details></div>'''
 
     def local_card(service, builtin):
         present = service.id in installed

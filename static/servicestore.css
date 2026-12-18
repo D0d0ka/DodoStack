@@ -64,5 +64,11 @@
 .store-confirm input { flex: 0 0 18px; width: 18px; height: 18px; margin-top: 3px; accent-color: var(--green); }
 .store-warning-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
 #store-empty { padding: 40px 0; text-align: center; }
+.store-remove { flex-basis: 100%; font-size: .85rem; }
+.store-remove summary { cursor: pointer; color: #962e2e; }
+.store-remove form { display: grid; gap: 12px; margin-top: 12px; }
+.store-remove label { display: flex; align-items: flex-start; gap: 8px; }
+.store-remove input[type="checkbox"] { flex: 0 0 18px; width: 18px; height: 18px; margin-top: 2px; }
+.store-danger { color: #962e2e; border: 1px solid #962e2e; }
 @media (max-width: 700px) { .store-stat { display: none; }.store-heading { align-items: stretch; flex-direction: column; gap: 18px; }
   .store-search input { min-width: 0; }.store-git-panel { grid-template-columns: 1fr; gap: 24px; }.store-card { padding: 20px; } }

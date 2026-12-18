@@ -162,6 +162,12 @@ class ServiceStore:
         except (StoreError, OSError):
             pass
 
+    def launch(self, target, args=(), *, name):
+        if self.updates.offline:
+            target(*args)
+        else:
+            Thread(target=target, args=args, daemon=True, name=name).start()
+
     def set_state(self, **values):
         with self.lock:
             self.state.update(values)
@@ -273,7 +279,7 @@ class ServiceStore:
         with self.lock:
             self.checking = True
         try:
-            Thread(target=self.check_locked, daemon=True, name='dodo-service-update-check').start()
+            self.launch(self.check_locked, name='dodo-service-update-check')
         except RuntimeError:
             with self.lock:
                 self.checking = False
@@ -421,7 +427,7 @@ class ServiceStore:
         with self.updates.requests:
             self.updates.maintenance = True
         try:
-            Thread(target=self.install, args=(kind, value), daemon=True, name='dodo-service-install').start()
+            self.launch(self.install, (kind, value), name='dodo-service-install')
         except RuntimeError:
             self.set_state(busy=False)
             with self.updates.requests:
@@ -466,7 +472,7 @@ class ServiceStore:
             self.set_state(busy=True, message='Publishing reviewed project source…')
             with self.updates.requests:
                 self.updates.maintenance = True
-            Thread(target=target, args=args, daemon=True, name='dodo-local-source-publish').start()
+            self.launch(target, args, name='dodo-local-source-publish')
         except Exception as error:
             self.set_state(busy=False)
             with self.updates.requests:
@@ -488,7 +494,7 @@ class ServiceStore:
         with self.updates.requests:
             self.updates.maintenance = True
         try:
-            Thread(target=self.activate, args=(service_id, enabled), daemon=True, name='dodo-service-activation').start()
+            self.launch(self.activate, (service_id, enabled), name='dodo-service-activation')
         except RuntimeError:
             self.set_state(busy=False)
             with self.updates.requests:
@@ -527,6 +533,108 @@ class ServiceStore:
             log.error('Service activation failed type=%s', type(error).__name__)
         finally:
             if not restarting:
+                with self.updates.requests:
+                    self.updates.maintenance = False
+            self.set_state(busy=False)
+            self.updates.operation.release()
+
+    def start_remove(self, service_id, *, confirmed=False):
+        if not confirmed:
+            raise StoreError('Confirm deletion of the service files and service-local data.')
+        if not self.updates.restart:
+            raise StoreError('Restart support is required to remove services.')
+        if not self.updates.operation.acquire(blocking=False):
+            raise StoreError('Another workspace operation is in progress. Try again shortly.')
+        try:
+            installed, _ = self.catalog()
+            service = installed.get(service_id)
+            if service is None:
+                raise StoreError('Choose an installed service.')
+            if (service.directory.parent != self.root / 'services'
+                    or service.directory.is_symlink() or service.directory.parent.is_symlink()):
+                raise StoreError('Service removal requires a regular installed service directory.')
+            self.set_state(busy=True, message=f'Removing {service.name}…')
+            with self.updates.requests:
+                self.updates.maintenance = True
+            self.launch(self.remove, (service,), name='dodo-service-remove')
+        except Exception as error:
+            self.set_state(busy=False)
+            with self.updates.requests:
+                self.updates.maintenance = False
+            self.updates.operation.release()
+            if isinstance(error, StoreError):
+                raise
+            raise StoreError('Service removal could not start. Inspect the installation and try again.') from None
+
+    def remove(self, service):
+        temporary = None
+        moved = False
+        deleting = False
+        keep_maintenance = False
+        saved = {}
+        previous_checks = self.snapshot()
+        settings = self.root / 'instance' / 'service-settings.json'
+        try:
+            self.updates.drain()
+            # Recheck the fixed manifest destination after active requests finish.
+            installed, _ = self.catalog()
+            current = installed.get(service.id)
+            if (current is None or current.directory != service.directory
+                    or service.directory.is_symlink() or service.directory.parent.is_symlink()):
+                raise StoreError('The installed service changed. Review it and try again.')
+            sources = self.installations()
+            disabled = self.disabled()
+            checks = self.snapshot()['checks']
+            for path in (self.installations_file, self.checks_file, settings):
+                saved[path] = path.read_bytes() if path.exists() else None
+            temporary = Path(tempfile.mkdtemp(prefix='.service-install-remove-', dir=self.root))
+            service.directory.rename(temporary / 'service')
+            moved = True
+            sources.pop(service.id, None)
+            checks.pop(service.id, None)
+            disabled.discard(service.id)
+            self.status_file.parent.mkdir(exist_ok=True)
+            self.write_json(self.installations_file, sources)
+            self.write_checks(checks, self.checked)
+            self.write_json(settings, {'disabled': sorted(disabled)})
+            self.save_result(f'Removed {service.name} and its service-local data. Shared accounts/mail and external data are preserved.')
+            # After this point, a failed deletion must not reactivate partial source.
+            deleting = True
+            shutil.rmtree(temporary)
+            temporary = None
+            self.updates.stopped.set()
+            keep_maintenance = True
+            self.updates.restart()
+            self.set_state(message=f'Removed {service.name}.')
+        except Exception as error:
+            keep_maintenance = deleting
+            if not deleting:
+                try:
+                    if moved:
+                        (temporary / 'service').rename(service.directory)
+                    for path, content in saved.items():
+                        if content is None:
+                            path.unlink(missing_ok=True)
+                        else:
+                            self.write_json(path, json.loads(content))
+                    if temporary is not None:
+                        temporary.rmdir()
+                    with self.lock:
+                        self.checks = previous_checks['checks']
+                        self.checked = previous_checks['checked']
+                except Exception:
+                    keep_maintenance = True
+            message = 'Service removal failed.'
+            if keep_maintenance:
+                message += ' Inspect retained .service-install-remove-* files, repair the installation and restart; maintenance remains active.'
+            self.set_state(message=message)
+            log.error('Service removal failed service=%s type=%s', service.id, type(error).__name__)
+            try:
+                self.save_result(message)
+            except OSError:
+                pass
+        finally:
+            if not keep_maintenance:
                 with self.updates.requests:
                     self.updates.maintenance = False
             self.set_state(busy=False)
@@ -585,7 +693,7 @@ class ServiceStore:
             self.set_state(busy=True, message=f"Preparing {len(plan['operations'])} service updates…")
             with self.updates.requests:
                 self.updates.maintenance = True
-            Thread(target=self.apply_updates, args=(plan['operations'],), daemon=True, name='dodo-service-update-all').start()
+            self.launch(self.apply_updates, (plan['operations'],), name='dodo-service-update-all')
         except Exception as error:
             self.set_state(busy=False)
             with self.updates.requests:
@@ -659,8 +767,8 @@ class ServiceStore:
             self.set_state(busy=True, message=f'Preparing {service.name} update…')
             with self.updates.requests:
                 self.updates.maintenance = True
-            Thread(target=self.apply_update, args=(service, source, expected, fingerprint),
-                   daemon=True, name='dodo-service-update-install').start()
+            self.launch(self.apply_update, (service, source, expected, fingerprint),
+                        name='dodo-service-update-install')
         except Exception as error:
             self.set_state(busy=False)
             with self.updates.requests:
@@ -961,9 +1069,11 @@ class ServiceStore:
                 previous_sources = self.installations()
                 self.record_installation(service.id, kind, value, revision, files=files, fingerprint=fingerprint)
                 source_recorded = True
-                message = f"Installed {service.name}. DodoStack restarted to activate the service."
+                message = (f"Installed {service.name}. Start DodoStack to activate the service."
+                           if self.updates.offline else
+                           f"Installed {service.name}. DodoStack restarted to activate the service.")
                 self.save_result(message)
-                self.set_state(message="Restarting DodoStack to activate the service…")
+                self.set_state(message=message if self.updates.offline else "Restarting DodoStack to activate the service…")
                 self.updates.stopped.set()
                 self.updates.restart()
                 restarting = True

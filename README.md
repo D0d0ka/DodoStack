@@ -167,6 +167,14 @@ Run isolated configuration, access-control and real restart checks with
 ## Service Store
 
 Only approved owners can use **Admin → Service Store** (`/admin/servicestore`).
+Installed cards also offer **Remove service**. Expand it, confirm permanent
+deletion and choose **Delete service** to remove the service's installation
+directory and all data inside it. This works for disabled services too. Shared
+accounts, shared DodoMail and externally configured data are preserved. Removal
+drains requests in maintenance, clears installation/update/activation records and
+restarts DodoStack. Built-in source remains available for a fresh installation.
+If removal reports a failure requiring repair, keep the workspace stopped and
+inspect the retained `.service-install-remove-*` directory before restarting.
 `builtin/` contains the bundled service source; only manifests under `services/`
 are loaded at startup. The store copies a selected built-in service into `services/`
 without its local databases, uploads, credentials or runtime configuration.
@@ -316,6 +324,52 @@ Run the isolated update and restart checks with
 `.venv/bin/python -m unittest discover -s checks -p test_updates.py -v`.
 They use temporary Git repositories and local HTTP listeners, without GitHub
 requests or personal databases.
+
+## Offline updates and service management
+
+Stop DodoStack and every standalone service before changing the installation
+through the CLI. These commands do not start a server. They use the same source
+validation, publisher trust rules, pinned revisions and data protections as the
+administration pages. DodoStack updates require `SOURCE` in `.env`, a clean Git
+checkout and a fast-forward history. Service updates preserve local data and
+reject unreviewed local source changes.
+
+```bash
+# Check or update DodoStack itself.
+.venv/bin/python data.py update --check
+.venv/bin/python data.py update
+
+# List installed services and available built-ins; check service updates.
+.venv/bin/python data.py services list
+.venv/bin/python data.py services check
+
+# Install a built-in ID or an HTTPS Git repository.
+.venv/bin/python data.py services install dodokey
+.venv/bin/python data.py services install https://github.com/owner/service.git
+
+# Update one service or all installed services, including disabled ones.
+.venv/bin/python data.py services update dodokey
+.venv/bin/python data.py services update
+
+# Change activation without deleting any data.
+.venv/bin/python data.py services disable dodokey
+.venv/bin/python data.py services enable dodokey
+
+# Permanently delete a service and all data inside its installation directory.
+.venv/bin/python data.py services remove dodokey --confirm-delete
+```
+
+`services install` also accepts `load` and `download`; `services remove` also
+accepts `delete`. Git install/update requires `--allow-untrusted` for publishers
+outside the configured trust list; this explicitly accepts the publisher and
+does not promise safety. Bind an older installation's update source with
+`data.py services source SERVICE builtin` or
+`data.py services source SERVICE https://github.com/owner/service.git`.
+Shared mail/accounts and externally configured data remain after removing a
+service. Back up needed data before removal. Failed operations return a nonzero
+status; repair any reported dependency or partial-removal failure before starting
+the workspace. To refresh built-in service source from upstream, update DodoStack
+first and then run `data.py services update`.
 
 ## Local databases
 
