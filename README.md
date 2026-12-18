@@ -335,6 +335,11 @@ checkout and a fast-forward history. Service updates preserve local data and
 reject unreviewed local source changes.
 
 ```bash
+# Show general or command-specific help.
+.venv/bin/python data.py help
+.venv/bin/python data.py help services install
+.venv/bin/python data.py services help remove
+
 # Check or update DodoStack itself.
 .venv/bin/python data.py update --check
 .venv/bin/python data.py update

@@ -25,6 +25,9 @@ def offline_manager(root=None):
 
 
 def main(argv=None):
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == 'help':
+        argv = [*argv[1:], '--help']
     parser = argparse.ArgumentParser(
         prog=f'{Path(sys.argv[0]).name} services',
         description='Manage installed services offline. Stop the workspace and every service first.')
