@@ -62,9 +62,11 @@ class Engine:
             raise Problem('Invalid approval policy.')
         caps = providers.capabilities(connection, model)
         if caps['tools'] is None and verified:
-            caps = {'tools': True, 'images': bool(verified.get('images')), 'source': 'Explicitly verified by this administrator.'}
+            caps = {**caps, 'tools': True, 'images': bool(verified.get('images')), 'source': 'Explicitly verified by this administrator.'}
         if caps['tools'] is not True:
             raise Problem('This model has no verified tool support. Verify its capabilities before starting an agent.')
+        if connection['provider'] == 'opencode' and not caps.get('protocol'):
+            raise Problem('OpenCode did not report a supported chat protocol. Refresh its model list and select a text model.')
         caps['provider'] = connection['provider']
         if len(attachment_ids) > 8 or len(set(attachment_ids)) != len(attachment_ids):
             raise Problem('Choose at most eight attachments.')
@@ -91,6 +93,8 @@ class Engine:
         with self.lock:
             self.ensure_idle()
             with self.repo.store.transaction() as db:
+                if not db.execute('SELECT 1 FROM connections WHERE id=? AND account_id=? AND removed=0', (connection_id, account_id)).fetchone():
+                    raise Problem('Connection not found. Choose another saved connection.')
                 unfinished = db.execute("SELECT 1 FROM runs JOIN chats ON chats.id=runs.chat_id "
                     "WHERE chats.project_id=? AND runs.state IN ('queued','running','waiting','paused','interrupted','pausing','cancelling')",
                     (chat['project_id'],)).fetchone()
@@ -208,6 +212,8 @@ class Engine:
                 chat = self.repo.chat(account_id, run['chat_id'])
                 tools = Tools(self.repo, chat['project_id'], run['chat_id'], self.workspace, self.sandbox)
                 connection = self.repo.connection(account_id, run['connection_id'], secret=True)
+                if connection['provider'] == 'opencode':
+                    connection['protocol'] = json.loads(run['capabilities']).get('protocol')
                 system = (Path(__file__).parent / 'docs' / 'agent.md').read_text(encoding='utf-8')
                 for path in ('AGENTS.md', 'DodoStack-service-template/foragentsdevelopingaservice.md'):
                     try:

@@ -11,38 +11,73 @@
   <script defer src="{{ url_for('static', filename='studio.js') }}"></script>
 </head>
 <body data-base="{{ admin_base }}">
-  <header class="topbar"><a class="brand" href="{{ workspace_url }}/"><img src="{{ url_for('static', filename='logo.png') }}" alt=""><span>VibeYourDodoStack<small>Your service workshop</small></span></a><div class="top-actions"><button id="connections-open">AI connections</button>{{ account_menu() }}</div></header>
-  {{ admin_navigation }}
+  <header class="topbar">
+    <div class="topbar-start"><button id="sidebar-toggle" class="icon-button" type="button" aria-label="Toggle projects sidebar" aria-controls="studio-sidebar" aria-expanded="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></svg></button><a class="brand" href="{{ workspace_url }}/"><img src="{{ url_for('static', filename='logo.png') }}" alt=""><span class="brand-full">VibeYourDodoStack</span><span class="brand-short">Vibe</span></a></div>
+    <div class="top-actions"><details class="workspace-menu"><summary>Workspace <span aria-hidden="true">⌄</span></summary><div class="workspace-menu-panel">{{ admin_navigation }}</div></details><button id="connections-open">AI connections</button>{{ account_menu() }}</div>
+  </header>
   <div id="notice" role="status" aria-live="polite" hidden></div>
+  <button id="sidebar-backdrop" class="sidebar-backdrop" type="button" aria-label="Close projects sidebar" hidden></button>
   <main class="studio">
-    <aside class="sidebar" aria-label="Projects and conversations">
+    <aside id="studio-sidebar" class="sidebar" aria-label="Projects and conversations">
+      <div class="sidebar-heading"><span class="eyebrow">YOUR WORKSPACE</span></div>
       <div class="section-title"><h2>Projects</h2><button id="new-project" aria-label="New project">＋</button></div>
       <div id="projects" class="nav-list"><p class="muted">Loading your workshop…</p></div>
       <div class="section-title"><h2>Conversations</h2><button id="new-chat" disabled aria-label="New conversation">＋</button></div>
       <div id="chats" class="nav-list"><p class="muted">Choose a project.</p></div>
-      <div class="sidebar-footer"><span class="dot"></span>Private to your account<br><small>Other members see a maintenance break while your agent works.</small></div>
+      <div class="sidebar-footer"><span class="dot"></span>Private workspace<small>Projects and conversations are visible only to you.</small><a href="{{ workspace_url }}/">← Back to DodoStack</a></div>
     </aside>
     <section class="workspace" aria-label="Development conversation">
-      <div class="project-header"><div><span class="eyebrow">SERVICE STUDIO</span><h1 id="project-title">A little idea. A working service.</h1><p id="project-description">Create a project, connect a model, and build together.</p></div><div class="project-actions"><button id="project-settings" disabled>Instructions</button><button id="files-open" disabled>Files</button><a id="export" class="button" hidden>Export source</a><button id="publish" class="primary" hidden>Review &amp; publish</button></div></div>
-      <div id="welcome" class="welcome"><div class="welcome-mark">⌘</div><h2>What would you like to make?</h2><p>Your agent understands DodoStack. Give it an idea, share a sketch, then review the changes as they happen.</p><div class="welcome-features"><span>One project, many conversations</span><span>You approve the actions</span><span>Your files stay in their project</span></div><button id="welcome-create" class="primary">Create your first project</button></div>
+      <div class="project-header"><div class="session-heading"><span class="session-icon" aria-hidden="true">⌘</span><div><h1 id="project-title">New session</h1><p id="project-description">Choose a project to begin</p></div></div><div class="project-actions"><button id="project-settings" disabled>Instructions</button><button id="files-open" disabled>Files</button><a id="export" class="button" hidden>Export source</a><button id="publish" class="primary" hidden>Review &amp; publish</button></div></div>
+      <div id="conversation-scroll" class="conversation-scroll" tabindex="0" aria-label="Conversation and agent activity">
+      <div id="welcome" class="welcome"><div class="welcome-wordmark" aria-hidden="true"><span>[</span> dodo<span>stack</span> <span>]</span></div><h2>What are we building?</h2><p>A new service, a small fix, your next idea.<br>Choose a project and start a conversation.</p><button id="welcome-create">Create your first project <span aria-hidden="true">＋</span></button></div>
       <div id="thread" class="thread" aria-live="polite"></div>
       <section id="job-panel" class="job-panel" hidden aria-label="Agent job"><div class="job-heading"><strong id="job-status">Agent</strong><div><button id="pause">Pause</button><button id="resume" hidden>Resume</button><button id="cancel" class="danger">Cancel</button></div></div><p id="job-note" class="muted"></p><div id="approvals"></div><details><summary>Activity &amp; tool results</summary><div id="events" class="event-list"></div></details><pre id="stream" class="stream" aria-live="polite"></pre></section>
+      </div>
+      <div class="composer-dock">
       <form id="composer" class="composer">
-        <div class="model-row"><label>Connection<select id="connection" required><option value="">Connect an AI provider</option></select></label><label>Model<input id="model" list="models" placeholder="Choose or enter a model ID" required maxlength="180"><datalist id="models"></datalist></label><label>Approvals<select id="approval"><option value="all">Every action</option><option value="mutations">Changes &amp; checks</option></select></label></div>
-        <p id="capabilities" class="capabilities">Select a model to see supported inputs and actions.</p>
-        <div id="verify-capabilities" hidden><label class="check"><input type="checkbox" id="verified-tools"> I checked this model’s documentation: it supports tools.</label><label class="check"><input type="checkbox" id="verified-images"> It also supports image input.</label></div>
         <div id="attachment-list" class="attachments"></div>
-        <label class="sr-only" for="prompt">Message to your agent</label><textarea id="prompt" placeholder="Describe the service or the next change…" rows="3" required maxlength="32000" disabled></textarea>
+        <label class="sr-only" for="prompt">Message to your agent</label><textarea id="prompt" placeholder="Ask for a feature, describe a fix, or share an idea…" rows="2" required maxlength="32000" disabled></textarea>
+        <div class="model-row"><label>Connection<select id="connection" required><option value="">Connect an AI provider</option></select></label><div class="model-field"><label for="model">Model</label><div class="model-picker"><select id="model" required disabled aria-describedby="model-status"><option value="">Choose a connection first</option></select><button type="button" id="models-refresh" disabled>Load models</button></div></div><label>Approvals<select id="approval"><option value="all">Every action</option><option value="mutations">Changes &amp; checks</option></select></label></div>
+        <p id="model-status" class="capabilities" role="status" aria-live="polite">Choose a connection to load its models.</p>
+        <details class="model-details"><summary>Model capabilities</summary>
+        <p id="capabilities" class="capabilities">Select a model to see supported inputs and actions.</p>
+        </details>
+        <div id="verify-capabilities" hidden><label class="check"><input type="checkbox" id="verified-tools"> I checked this model’s documentation: it supports tools.</label><label class="check"><input type="checkbox" id="verified-images"> It also supports image input.</label></div>
         <div class="composer-bottom"><div><label class="button attach" for="attachment-file">＋ Add files</label><input id="attachment-file" type="file" multiple accept="image/*,.txt,.md,.py,.json,.html,.css,.js,.csv,.svg" hidden><span id="sandbox-note" class="muted"></span></div><button id="send" class="primary" disabled>Start building <span aria-hidden="true">↗</span></button></div>
         <small>Starting sends this conversation and selected files to your chosen provider. The agent may read filtered DodoStack source.</small>
       </form>
+      </div>
     </section>
     <aside id="file-panel" class="file-panel" hidden aria-label="Project source editor"><div class="section-title"><h2>Project files</h2><button id="files-close" aria-label="Close files">×</button></div><div id="file-list" class="file-list"></div><form id="file-editor"><label>Source path<input id="file-path" placeholder="templates/index.html" required></label><textarea id="file-content" rows="20" spellcheck="false" aria-label="File source"></textarea><button class="primary" id="file-save">Save reviewed file</button><p class="muted">Manual editing is available while the project has no unfinished job. New paths use revision “new”.</p></form></aside>
   </main>
   <dialog id="project-dialog"><form id="project-form"><div class="section-title"><h2>New service project</h2><button type="button" data-close>×</button></div><label>Project name<input name="name" required maxlength="100" placeholder="My next idea"></label><label>Starting point<select name="source_id" id="project-source"><option value="">New service from the DodoStack template</option></select></label><label id="service-id-label">Service ID<input name="service_id" id="service-id" pattern="[a-z][a-z0-9]*(?:-[a-z0-9]+)*" maxlength="63" required placeholder="my-service"></label><label>Project instructions<textarea name="instructions" rows="4" maxlength="20000" placeholder="What should every conversation know?"></textarea></label><p class="muted">Installed services are copied as source only. Their live data stays in place.</p><button class="primary">Create project</button></form></dialog>
   <dialog id="chat-dialog"><form id="chat-form"><div class="section-title"><h2>New conversation</h2><button type="button" data-close>×</button></div><label>Conversation name<input name="name" required maxlength="100" placeholder="Build the first version"></label><button class="primary">Create conversation</button></form></dialog>
   <dialog id="settings-dialog"><form id="settings-form"><div class="section-title"><h2>Project instructions</h2><button type="button" data-close>×</button></div><label>Name<input name="name" required maxlength="100"></label><label>Instructions<textarea name="instructions" rows="10" maxlength="20000"></textarea></label><button class="primary">Save instructions</button></form></dialog>
-  <dialog id="connections-dialog" class="wide-dialog"><div class="section-title"><h2>AI connections</h2><button type="button" data-close>×</button></div><p class="muted">Credentials stay on your server and are never returned to this page.</p><label>Edit connection<select id="connection-edit"><option value="">New connection</option></select></label><form id="connection-form"><input name="id" type="hidden"><label>Name<input name="name" required maxlength="100" placeholder="My development model"></label><label>Provider<select name="provider" id="provider">{% for key,label in labels.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label><label>Endpoint<input name="endpoint" id="provider-endpoint" placeholder="Official provider endpoint"></label><label>API key / GitHub token<input name="key" type="password" autocomplete="new-password" maxlength="4096" placeholder="Leave empty to keep an existing credential"></label><p id="provider-help" class="muted"></p><button class="primary">Save connection</button><button type="button" id="connection-test" disabled>Test &amp; list models</button></form><pre id="connection-result"></pre></dialog>
+  <dialog id="connections-dialog" class="wide-dialog">
+    <div class="section-title"><h2>AI connections</h2><button type="button" data-close aria-label="Close connections">×</button></div>
+    <p class="muted">Save multiple providers and accounts, then choose one for each conversation. Credentials stay on your server.</p>
+    <h3 class="connection-heading">Saved connections</h3><div id="saved-connections" class="saved-connections"></div>
+    <div class="section-title"><h3 class="connection-heading">Add a connection from a template</h3><button type="button" id="connection-new">＋ New connection</button></div>
+    <div id="provider-templates" class="template-grid"></div>
+    <label>Edit a saved connection<select id="connection-edit"><option value="">Adding a new connection</option></select></label>
+    <h3 id="connection-form-title" class="connection-heading">New connection</h3>
+    <form id="connection-form"><input name="id" type="hidden">
+      <label>Name<input name="name" required maxlength="100" placeholder="My development model"></label>
+      <label>Provider<select name="provider" id="provider">{% for key,label in labels.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+      <label>Endpoint<input name="endpoint" id="provider-endpoint" placeholder="Official provider endpoint"></label>
+      <label id="provider-key-section">API key / GitHub token<input name="key" type="password" autocomplete="new-password" maxlength="4096" placeholder="Enter a key for a new connection; leave empty to keep an existing credential"></label>
+      <p id="provider-help" class="muted"></p>
+      <section id="copilot-connect" hidden>
+        <button type="button" id="copilot-start" class="primary">Connect with GitHub</button>
+        <button type="button" id="copilot-manual">Use an existing token</button>
+        <details id="copilot-app-settings"><summary>GitHub OAuth app settings</summary><label>OAuth Client ID<input id="copilot-client-id" maxlength="100" autocomplete="off" placeholder="Client ID of your GitHub OAuth app"></label><p class="muted">Use your own OAuth app with device flow enabled. Set VIBE_COPILOT_OAUTH_CLIENT_ID on the server to fill this automatically. No client secret is needed.</p></details>
+      </section>
+      <button class="primary" id="connection-save">Save new connection</button><button type="button" id="connection-test" disabled>Test &amp; list models</button>
+    </form>
+    <section id="copilot-login-status" class="approval-card" hidden aria-live="polite"><h3>GitHub authorization</h3><p id="copilot-login-message"></p><a id="copilot-verification" class="button" target="_blank" rel="noopener noreferrer" href="https://github.com/login/device">Open GitHub verification</a><p><strong id="copilot-user-code"></strong></p><button type="button" id="copilot-cancel">Cancel sign-in</button></section>
+    <pre id="connection-result"></pre>
+  </dialog>
   <dialog id="publish-dialog" class="wide-dialog"><div class="section-title"><h2>Review publication</h2><button type="button" data-close>×</button></div><p id="publish-summary"></p><p id="publish-warning" class="warning"></p><details open><summary>Source changes</summary><pre id="publish-diff"></pre></details><details><summary>Dependencies</summary><pre id="publish-requirements"></pre></details><form id="publish-form"><label class="check"><input id="publish-reviewed" type="checkbox" required> I reviewed the complete source and dependencies. I authorize host execution and a workspace restart.</label><button class="primary">Publish reviewed version</button></form></dialog>
+  <dialog id="connection-remove-dialog"><h2>Remove connection?</h2><p>Remove <strong id="connection-remove-name"></strong> and its saved credential? Projects, conversations and completed job history stay available. Finish or cancel unfinished jobs using this connection first.</p><form id="connection-remove-form"><input type="hidden" name="id"><button type="button" data-close>Keep connection</button><button class="danger">Remove connection</button></form></dialog>
 </body>
 </html>

@@ -59,6 +59,19 @@ SCHEMA = (
     "WHERE state IN ('queued','running','waiting','pausing','cancelling')",
 )
 
+AUTH_SCHEMA = (
+    'CREATE TABLE copilot_logins(id TEXT PRIMARY KEY,account_id INTEGER NOT NULL,session_version INTEGER NOT NULL,'
+    'client_id TEXT NOT NULL,name TEXT NOT NULL,target_id TEXT NOT NULL,expected_ref TEXT NOT NULL,'
+    'secret_ref TEXT NOT NULL,user_code TEXT NOT NULL,expires REAL NOT NULL,interval INTEGER NOT NULL,'
+    'next_poll REAL NOT NULL,state TEXT NOT NULL,created REAL NOT NULL,connection_id TEXT NOT NULL DEFAULT \'\')',
+    'CREATE INDEX copilot_logins_owner ON copilot_logins(account_id,created)',
+    'CREATE TABLE connection_auth(connection_id TEXT PRIMARY KEY REFERENCES connections(id),expires REAL NOT NULL)',
+)
+
+CONNECTION_REMOVAL_SCHEMA = (
+    'ALTER TABLE connections ADD COLUMN removed INTEGER NOT NULL DEFAULT 0',
+)
+
 
 class Repository:
     def __init__(self, instance):
@@ -66,7 +79,7 @@ class Repository:
         # Canonicalize trusted ancestors (e.g. macOS /var), but never follow a
         # substituted instance directory into somebody else's storage.
         self.instance = candidate.parent.resolve() / candidate.name
-        self.store = SQLiteStore(self.instance / 'vibe.sqlite3', migrations=(SCHEMA,))
+        self.store = SQLiteStore(self.instance / 'vibe.sqlite3', migrations=(SCHEMA, AUTH_SCHEMA, CONNECTION_REMOVAL_SCHEMA))
 
     def prepare(self):
         # Called at host binding, never as an import side effect.
@@ -85,6 +98,7 @@ class Repository:
             # A crash after a write but before its acknowledgement must never replay it.
             db.execute("UPDATE calls SET state='uncertain' WHERE state='executing'")
             db.execute("UPDATE calls SET state='pending' WHERE state='approved'")
+            db.execute("UPDATE copilot_logins SET state='pending' WHERE state='polling'")
 
     def project(self, account, project_id):
         with self.store.transaction() as db:
@@ -111,13 +125,17 @@ class Repository:
 
     def connection(self, account, connection_id, *, secret=False):
         with self.store.transaction() as db:
-            row = db.execute('SELECT * FROM connections WHERE id=? AND account_id=?', (connection_id, account)).fetchone()
+            row = db.execute('SELECT * FROM connections WHERE id=? AND account_id=? AND removed=0', (connection_id, account)).fetchone()
         if not row:
             raise Problem('Connection not found.')
         result = dict(row)
         result['models'] = json.loads(result['models'])
         ref = result.pop('secret_ref')
         if secret:
+            with self.store.transaction() as db:
+                auth = db.execute('SELECT expires FROM connection_auth WHERE connection_id=?', (connection_id,)).fetchone()
+            if auth and auth['expires'] and auth['expires'] <= time.time():
+                raise Problem('GitHub authorization expired. Reconnect this Copilot connection through GitHub.')
             result['key'] = self.read_secret(ref)
         return result
 
@@ -149,7 +167,7 @@ class Repository:
         # Never pass configured credentials back to a model or browser, even if
         # an upstream error, user prompt or generated file happens to contain one.
         with self.store.transaction() as db:
-            refs = [row[0] for row in db.execute('SELECT secret_ref FROM connections')]
+            refs = [row[0] for row in db.execute("SELECT secret_ref FROM connections WHERE secret_ref!='' UNION SELECT secret_ref FROM copilot_logins WHERE secret_ref!=''")]
         for ref in refs:
             try:
                 key = self.read_secret(ref)
@@ -160,6 +178,27 @@ class Repository:
             if key:
                 value = value.replace(key, '[credential removed]')
         return value
+
+    def remove_connection(self, account, connection_id):
+        # Call under the engine and device-login locks. Keep a credential-free
+        # tombstone for the foreign keys in completed jobs and their history.
+        with self.store.transaction() as db:
+            row = db.execute('SELECT secret_ref FROM connections WHERE id=? AND account_id=? AND removed=0',
+                             (connection_id, account)).fetchone()
+            if not row:
+                raise Problem('Connection not found.')
+            if db.execute("SELECT 1 FROM runs WHERE connection_id=? AND state IN "
+                    "('queued','running','waiting','paused','interrupted','pausing','cancelling')", (connection_id,)).fetchone():
+                raise Problem('Finish or cancel jobs using this connection before removing it.')
+            refs = {row['secret_ref']}
+            refs.update(item[0] for item in db.execute('SELECT secret_ref FROM copilot_logins WHERE account_id=? '
+                'AND (target_id=? OR connection_id=?)', (account, connection_id, connection_id)))
+            db.execute("UPDATE copilot_logins SET state='cancelled',secret_ref='',expected_ref='',user_code='' "
+                'WHERE account_id=? AND (target_id=? OR connection_id=?)', (account, connection_id, connection_id))
+            db.execute('DELETE FROM connection_auth WHERE connection_id=?', (connection_id,))
+            db.execute("UPDATE connections SET removed=1,name='Removed connection',endpoint='',models='[]',secret_ref='' WHERE id=?", (connection_id,))
+        for ref in filter(None, refs):
+            (self.instance / 'credentials' / ref).unlink(missing_ok=True)
 
     def message(self, db, chat_id, run_id, body):
         db.execute('INSERT INTO messages(chat_id,run_id,body,created) VALUES (?,?,?,?)',

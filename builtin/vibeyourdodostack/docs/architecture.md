@@ -8,14 +8,28 @@ database, network or worker-thread work. Host binding initializes/migrates the
 service store and marks unfinished work interrupted.
 
 - `models.py`: lazy SQLiteStore migrations, owned records, server credentials.
+- `copilot_auth.py`: standard GitHub device authorization, account/session-bound
+  durable flows, server-only device/token secrets and enforced polling intervals.
+  The additive schemas v2/v3 preserve existing projects, connections and history.
+  Connection removal clears credentials and authorization, cancels pending
+  reconnections and retains a hidden credential-free row for historical job
+  references. Unfinished jobs block removal; engine/device-login locks and a
+  pre-enqueue connection check prevent removal/start/reconnect races.
 - `filesystem.py`: bounded descriptor-relative source access, source inventory.
 - `providers.py`: canonical history conversion, official HTTP streaming APIs and
   optional tool-free SDK bridge. No provider owns tools or a filesystem.
+  OpenRouter/GroqCloud use Chat Completions, including fragmented tool calls and
+  server-side reasoning continuity. OpenCode Zen selects a fixed official native
+  API path from catalog protocol metadata; that protocol is pinned in the run's
+  capabilities and retained through explicit capability verification/resume.
 - `tools.py`: declared schemas, validation, read/write/asset/check actions.
 - `sandbox.py`: unprivileged disposable copies in a networkless container.
 - `engine.py`: durable agent loop, approvals, answers, pause/resume and revocation.
 - `static/studio.js`: escaped DOM rendering, event cursors, decisions, heartbeat
   and selection references. No credentials in persistent browser storage.
+  Provider templates always start a new connection; editing is explicit. Model
+  selections are kept separately by connection, and refreshing the provider list
+  does not replace an in-progress custom endpoint.
 
 ## Durable state
 

@@ -22,13 +22,42 @@ DEFAULTS = {
     'openai': 'https://api.openai.com/v1',
     'anthropic': 'https://api.anthropic.com/v1',
     'gemini': 'https://generativelanguage.googleapis.com/v1beta',
+    'openrouter': 'https://openrouter.ai/api/v1',
+    'groq': 'https://api.groq.com/openai/v1',
+    'opencode': 'https://opencode.ai/inference',
     'ollama': 'http://127.0.0.1:11434/api',
     'ollama_cloud': 'https://ollama.com/api',
     'copilot': '',
 }
 LABELS = {'openai': 'OpenAI', 'anthropic': 'Anthropic', 'gemini': 'Google Gemini',
+          'openrouter': 'OpenRouter', 'groq': 'GroqCloud', 'opencode': 'OpenCode Zen',
           'ollama': 'Ollama local', 'ollama_cloud': 'Ollama Cloud', 'copilot': 'GitHub Copilot'}
 MAX_RESPONSE = 4 * 1024 * 1024
+CATALOG_PROVIDERS = {'openrouter', 'groq', 'opencode'}
+OPENCODE_PROTOCOLS = {'responses': 'openai', 'messages': 'anthropic',
+                      'generate-content': 'gemini', 'chat-completions': 'chat'}
+GROQ_CHAT_MODELS = {'llama-3.1-8b-instant', 'llama-3.3-70b-versatile', 'openai/gpt-oss-20b',
+                    'openai/gpt-oss-120b', 'openai/gpt-oss-safeguard-20b', 'qwen/qwen3.8-27b',
+                    'minimaxai/minimax-m2.7', 'meta-models/muse-spark-open'}
+GROQ_VISION_MODELS = {'qwen/qwen3.8-27b'}
+
+PROVIDER_HELP = {
+    'openai': 'Use an OpenAI API key with model access. API billing is separate from ChatGPT subscriptions.',
+    'anthropic': 'Use an Anthropic API key with model access. Claude chat subscriptions do not provide API access.',
+    'gemini': 'Use a Gemini API key with access to the selected model.',
+    'openrouter': 'Use an OpenRouter API key, then discover models and their tool/image capabilities.',
+    'groq': 'Use a GroqCloud API key, then select a supported chat model from its catalog.',
+    'opencode': 'Use an OpenCode Console (Zen) API key. Its model catalog selects the API automatically. Paid model access is required for third-party clients.',
+    'ollama': 'Local Ollama needs no key by default. Additional endpoints must be allowed in the server configuration.',
+    'ollama_cloud': 'Use an Ollama API key for the official cloud endpoint.',
+    'copilot': 'Connect through GitHub with a verification link and code, or paste a supported token. Inference also needs the optional official SDK and isolated runtime.',
+}
+
+
+def templates():
+    return [{'id': provider, 'name': label, 'endpoint': DEFAULTS[provider],
+             'auth': 'github_device' if provider == 'copilot' else 'optional_key' if provider == 'ollama' else 'api_key',
+             'help': PROVIDER_HELP[provider]} for provider, label in LABELS.items()]
 
 
 def endpoint(provider, value=''):
@@ -53,7 +82,30 @@ def model_capabilities(provider, model, data=None):
     data = data or {}
     tools = images = None
     source = 'Not reported by the provider; verify with its model documentation.'
-    if provider.startswith('ollama') and isinstance(data.get('capabilities'), list):
+    protocol = None
+    if provider == 'openrouter':
+        if isinstance(data.get('supported_parameters'), list):
+            tools = 'tools' in data['supported_parameters']
+        modalities = (data.get('architecture') or {}).get('input_modalities')
+        if isinstance(modalities, list):
+            images = 'image' in modalities
+        source = 'OpenRouter model catalog: supported_parameters and input_modalities.'
+    elif provider == 'groq' and model in GROQ_CHAT_MODELS:
+        tools = True
+        # Only assert image support for the documented vision model. Future
+        # models remain unreported rather than inheriting another model's traits.
+        images = True if model in GROQ_VISION_MODELS else (
+            False if model.startswith(('llama-', 'openai/gpt-oss-')) else None)
+        source = 'GroqCloud tool-use and vision documentation; request acceptance is authoritative.'
+    elif provider == 'opencode':
+        reported = ((data.get('capabilities') or {}).get('tools') or {}).get('supported')
+        tools = reported if type(reported) is bool else None
+        modalities = (data.get('modalities') or {}).get('input')
+        if isinstance(modalities, list):
+            images = any(isinstance(value, str) and (value == 'image' or value.startswith('image/')) for value in modalities)
+        protocol = next((value for name, value in OPENCODE_PROTOCOLS.items() if name in (data.get('api') or {})), None)
+        source = 'OpenCode model catalog: tools, input modalities and native API protocol.'
+    elif provider.startswith('ollama') and isinstance(data.get('capabilities'), list):
         tools = 'tools' in data['capabilities']
         images = 'vision' in data['capabilities']
         source = 'Ollama /show capability metadata.'
@@ -73,7 +125,20 @@ def model_capabilities(provider, model, data=None):
         # The bridge uses a validated action envelope, not SDK-hosted tools.
         tools, images = True, False
         source = 'This integration supports supervised JSON actions; image input is unavailable in this bridge.'
-    return {'tools': tools, 'images': images, 'source': source}
+    result = {'tools': tools, 'images': images, 'source': source}
+    if provider == 'opencode':
+        result['protocol'] = protocol
+    return result
+
+
+def protocol(connection):
+    provider = connection['provider']
+    if provider == 'opencode':
+        value = connection.get('protocol')
+        if value not in OPENCODE_PROTOCOLS.values():
+            raise Problem('OpenCode did not report a supported chat protocol. Refresh its model list and select a text model.')
+        return value
+    return 'chat' if provider in {'openrouter', 'groq'} else provider
 
 
 def _session(connection):
@@ -89,6 +154,8 @@ def _session(connection):
         session.headers['x-goog-api-key'] = key
     elif key:
         session.headers['Authorization'] = 'Bearer ' + key
+    if provider == 'opencode' and connection.get('protocol') == 'anthropic':
+        session.headers['anthropic-version'] = '2023-06-01'
     return session
 
 
@@ -117,21 +184,34 @@ def check_response(response):
         raise Problem('The provider rejected the request. Check model availability and supported capabilities.')
 
 
+def catalog(connection):
+    provider = connection['provider']
+    path = '/tags' if provider.startswith('ollama') else '/v1/models' if provider == 'opencode' else '/models'
+    result = request_data(connection, path)
+    entries = result.get('models', result.get('data', []))
+    if not isinstance(entries, list):
+        raise Problem('The provider returned an invalid model catalog.')
+    return entries
+
+
 def models(connection):
     provider = connection['provider']
     if provider == 'copilot':
         return asyncio.run(copilot_request(connection, listing=True))
-    path = '/tags' if provider.startswith('ollama') else '/models'
-    result = request_data(connection, path)
-    entries = result.get('models', result.get('data', []))
     output = []
-    for item in entries[:200]:
+    for item in catalog(connection):
+        if not isinstance(item, dict):
+            continue
         model = item.get('id', item.get('name', '')).removeprefix('models/')
         if not re.fullmatch(r'[A-Za-z0-9._:/-]{1,180}', model):
             continue
         if provider == 'gemini' and 'generateContent' not in item.get('supportedGenerationMethods', []):
             continue
+        if provider == 'opencode' and item.get('type', 'chat') != 'chat':
+            continue
         output.append({'id': model, 'capabilities': model_capabilities(provider, model, item)})
+        if len(output) >= 200:
+            break
     return output
 
 
@@ -141,6 +221,18 @@ def capabilities(connection, model):
     if connection['provider'].startswith('ollama'):
         data = request_data(connection, '/show', {'model': model})
         return model_capabilities(connection['provider'], model, data)
+    if connection['provider'] in CATALOG_PROVIDERS:
+        # Cached entries were normalized server-side by models(), never accepted
+        # from a browser. Manual model IDs can still be resolved beyond page 1.
+        for item in connection.get('models', []):
+            if item.get('id') == model:
+                return dict(item['capabilities'])
+        for item in catalog(connection):
+            if isinstance(item, dict) and item.get('id') == model:
+                if connection['provider'] == 'opencode' and item.get('type', 'chat') != 'chat':
+                    raise Problem('Choose an OpenCode text/chat model.')
+                return model_capabilities(connection['provider'], model, item)
+        raise Problem('This model is absent from the provider catalog. Refresh the model list and check access.')
     return model_capabilities(connection['provider'], model)
 
 
@@ -161,6 +253,27 @@ def openai_messages(system, history):
         messages.append(message)
         messages.extend({'type': 'function_call', 'call_id': call['id'], 'name': call['name'], 'arguments': pack(call['args'])}
                         for call in entry.get('calls', []))
+    return messages
+
+
+def chat_messages(system, history):
+    messages = [{'role': 'system', 'content': system}]
+    for entry in history:
+        if entry['role'] == 'tool':
+            messages.append({'role': 'tool', 'tool_call_id': entry['call_id'], 'content': entry['text']})
+            continue
+        content = entry.get('text') or ''
+        if entry.get('images'):
+            content = [{'type': 'text', 'text': content or ' '}]
+            content.extend({'type': 'image_url', 'image_url': {'url': f"data:{image['mime']};base64,{image['data']}"}}
+                           for image in entry['images'])
+        message = {'role': entry['role'], 'content': content}
+        if entry.get('calls'):
+            message['tool_calls'] = [{'id': call['id'], 'type': 'function', 'function': {
+                'name': call['name'], 'arguments': pack(call['args'])}} for call in entry['calls']]
+        if entry.get('_chat'):
+            message['reasoning_details'] = entry['_chat']
+        messages.append(message)
     return messages
 
 
@@ -211,7 +324,14 @@ def gemini_messages(history):
 
 
 def build_request(connection, model, system, history, tools):
-    provider = connection['provider']
+    provider = protocol(connection)
+    if connection['provider'] == 'opencode':
+        prefix = {'openai': '/openai/v1', 'chat': '/openai/v1',
+                  'anthropic': '/anthropic/v1', 'gemini': '/google/v1beta'}[provider]
+        # Ignore catalog-provided URLs: credentials only go to fixed official
+        # destinations. The selected native protocol is pinned to the job.
+        path, body = build_request({'provider': provider}, model, system, history, tools)
+        return prefix + path, body
     if provider == 'openai':
         body = {'model': model, 'instructions': system, 'input': openai_messages(system, history), 'stream': True,
                 'store': False, 'include': ['reasoning.encrypted_content'], 'max_output_tokens': 8192}
@@ -229,6 +349,13 @@ def build_request(connection, model, system, history, tools):
         if tools:
             body['tools'] = [{'functionDeclarations': tools}]
         return '/models/' + quote(model, safe='-._') + ':streamGenerateContent?alt=sse', body
+    if provider == 'chat':
+        body = {'model': model, 'messages': chat_messages(system, history), 'stream': True}
+        if tools:
+            body['tools'] = [{'type': 'function', 'function': tool} for tool in tools]
+        if connection['provider'] == 'openrouter':
+            body['provider'] = {'require_parameters': True}
+        return '/chat/completions', body
     messages = [{'role': 'system', 'content': system}]
     for entry in history:
         message = {'role': entry['role'], 'content': entry.get('text', '')}
@@ -276,8 +403,9 @@ def complete(connection, model, system, history, tools, on_delta, checkpoint):
         return result
     path, body = build_request(connection, model, system, history, tools)
     result = {'role': 'assistant', 'text': '', 'calls': []}
-    provider = connection['provider']
+    provider = protocol(connection)
     calls = {}
+    reasoning = {}
     raw_parts = []
     total = 0
     finished = False
@@ -316,6 +444,33 @@ def complete(connection, model, system, history, tools, on_delta, checkpoint):
                                     calls[len(calls)] = {'id': output['call_id'], 'name': output['name'], 'arguments': output['arguments']}
                         if item.get('type') in {'response.failed', 'response.incomplete'}:
                             raise Problem('Generation did not complete. No partial tool calls were executed.')
+                    elif provider == 'chat':
+                        for choice in item.get('choices', []):
+                            if choice.get('index', 0) != 0:
+                                continue
+                            change = choice.get('delta', {})
+                            delta += change.get('content') or ''
+                            for call in change.get('tool_calls', []):
+                                index = call['index']
+                                if type(index) is not int or not 0 <= index < 8:
+                                    raise Problem('The model returned an invalid tool index.')
+                                record = calls.setdefault(index, {'id': '', 'name': '', 'arguments': ''})
+                                record['id'] += call.get('id') or ''
+                                record['name'] += call.get('function', {}).get('name') or ''
+                                record['arguments'] += call.get('function', {}).get('arguments') or ''
+                            for detail in change.get('reasoning_details') or []:
+                                index = detail.get('index', detail.get('id'))
+                                record = reasoning.setdefault(index, {})
+                                for key, value in detail.items():
+                                    if key in {'text', 'data', 'summary', 'signature'} and isinstance(value, str):
+                                        record[key] = (record.get(key) or '') + value
+                                    elif value is not None:
+                                        record[key] = value
+                            finish = choice.get('finish_reason')
+                            if finish is not None:
+                                if finish not in {'stop', 'tool_calls'}:
+                                    raise Problem('Generation did not complete. No partial tool calls were executed.')
+                                finished = True
                     elif provider == 'anthropic':
                         if item.get('type') == 'content_block_start' and item['content_block']['type'] == 'tool_use':
                             block = item['content_block']
@@ -359,6 +514,8 @@ def complete(connection, model, system, history, tools, on_delta, checkpoint):
             raise Problem('The model requested too many tools in one turn.')
         if provider == 'gemini':
             result['_gemini'] = raw_parts
+        if reasoning:
+            result['_chat'] = list(reasoning.values())
         if provider == 'openai' and not result['text']:
             result['text'] = ''.join(part.get('text', part.get('refusal', '')) for output in result.get('_openai', [])
                                      for part in output.get('content', []))

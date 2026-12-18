@@ -5,10 +5,24 @@
   const csrf = document.querySelector('meta[name="csrf-token"]').content;
   const state = {projects: [], connections: [], project: null, chat: null, run: null,
     cursor: 0, events: new Map(), attachments: new Set(), caps: null, review: null,
-    fileRevision: 'new', polling: false, lastHeartbeat: 0, heartbeatError: false};
+    fileRevision: 'new', polling: false, lastHeartbeat: 0, heartbeatError: false,
+    templates: [], modelByConnection: new Map(), modelLoads: new Map(), modelErrors: new Map(), currentConnection: '', deviceLogin: null};
   const active = new Set(['queued', 'running', 'waiting', 'pausing', 'cancelling']);
   const resumable = new Set(['paused', 'interrupted']);
-  let noticeTimer, capabilityTimer;
+  let noticeTimer, capabilityTimer, loginTimer;
+  const narrowLayout = window.matchMedia('(max-width: 760px)');
+  function showSidebar(open) {
+    document.body.classList.toggle('sidebar-open', open);
+    document.body.classList.toggle('sidebar-collapsed', !open);
+    $('sidebar-toggle').setAttribute('aria-expanded', String(open));
+    $('studio-sidebar').inert = !open;
+    document.querySelector('.workspace').inert = open && narrowLayout.matches;
+    $('file-panel').inert = open && narrowLayout.matches;
+    $('sidebar-backdrop').hidden = !open || !narrowLayout.matches;
+  }
+  function closeMobileSidebar() {
+    if (narrowLayout.matches) { showSidebar(false); $('conversation-scroll').focus({preventScroll: true}); }
+  }
 
   function notice(message, error = false) {
     clearTimeout(noticeTimer);
@@ -90,22 +104,29 @@
   async function loadState() {
     const result = await api('/api/state');
     Object.assign(state, {projects: result.projects, connections: result.connections, canInstall: result.can_install,
-      defaults: result.defaults, installed: result.installed, activeRun: result.active_run});
+      defaults: result.defaults, installed: result.installed, activeRun: result.active_run, templates: result.templates,
+      copilotClientId: result.copilot_client_id});
     renderProjects();
     const selected = $('connection').value;
     $('connection').replaceChildren(option('', 'Choose a connection'));
-    $('connection-edit').replaceChildren(option('', 'New connection'));
+    const editing = $('connection-form').elements.id.value;
+    $('connection-edit').replaceChildren(option('', 'Adding a new connection'));
     for (const connection of state.connections) {
-      $('connection').append(option(connection.id, connection.name));
-      $('connection-edit').append(option(connection.id, connection.name));
+      const label = `${connection.name} · ${result.providers[connection.provider]}`;
+      $('connection').append(option(connection.id, label));
+      $('connection-edit').append(option(connection.id, label));
     }
+    $('connection-edit').value = editing;
     $('connection').value = state.connections.some(c => c.id === selected) ? selected : state.connections[0]?.id || '';
     $('project-source').replaceChildren(option('', 'New service from the DodoStack template'));
     for (const service of result.installed) $('project-source').append(option(service.id, service.name));
     $('sandbox-note').textContent = result.sandbox.available ? 'Isolated checks ready' : 'Isolated checks need setup';
     $('sandbox-note').title = result.sandbox.message;
     refreshModels();
-    providerHelp();
+    renderConnectionChoices();
+    if (!$('connection-form').elements.name.value) applyTemplate($('provider').value);
+    if (!$('copilot-client-id').value) $('copilot-client-id').value = result.copilot_client_id;
+    if (result.copilot_login) renderDeviceLogin(result.copilot_login);
     updateControls();
   }
   async function selectProject(id, preferredChat) {
@@ -118,6 +139,7 @@
     $('project-title').textContent = result.project.name;
     $('project-description').textContent = 'A private source project · conversations share these files';
     $('welcome').hidden = false;
+    $('welcome-create').hidden = false;
     $('welcome-create').textContent = 'Start a conversation';
     $('thread').replaceChildren();
     $('attachments')?.replaceChildren();
@@ -145,16 +167,24 @@
     const result = await api(`/api/chats/${id}`);
     state.chat = result.chat;
     state.attachments.clear();
-    $('welcome').hidden = true;
+    $('welcome').hidden = result.messages.length > 0 || result.runs.length > 0;
+    $('welcome-create').hidden = true;
+    $('project-description').textContent = result.chat.name;
     $('thread').replaceChildren();
     for (const message of result.messages) renderMessage(message);
     for (const button of $('chats').querySelectorAll('button')) button.classList.toggle('active', button.dataset.id === id);
     renderAttachments(result.attachments);
     state.run = result.runs[0] || null;
+    if (state.run && state.connections.some(c => c.id === state.run.connection_id)) {
+      $('connection').value = state.run.connection_id;
+      refreshModels(state.run.model);
+    }
     state.cursor = 0; state.events.clear();
     $('events').replaceChildren(); $('stream').textContent = ''; $('approvals').replaceChildren();
     updateControls(); remember();
+    closeMobileSidebar();
     if (state.run) await pollRun();
+    $('conversation-scroll').scrollTop = $('conversation-scroll').scrollHeight;
   }
   function renderMessage(message) {
     const card = node('article', undefined, `message ${message.role}`);
@@ -193,14 +223,54 @@
       $('file-list').append(button);
     }
   }
-  function refreshModels() {
+  function refreshModels(preferred) {
+    const changed = state.currentConnection !== $('connection').value;
+    if (state.currentConnection && changed) {
+      state.modelByConnection.set(state.currentConnection, $('model').value);
+    }
+    const selected = preferred ?? (changed ? state.modelByConnection.get($('connection').value) || '' : $('model').value);
+    state.currentConnection = $('connection').value;
     const connection = state.connections.find(c => c.id === $('connection').value);
-    $('models').replaceChildren();
-    for (const model of connection?.models || []) $('models').append(option(model.id, model.id));
-    if (!$('model').value && connection?.models?.length) $('model').value = connection.models[0].id;
+    const models = connection?.models || [];
+    const loading = state.modelLoads.has(state.currentConnection);
+    $('model').replaceChildren(option('', !connection ? 'Choose a connection first'
+      : models.length ? 'Choose a model' : loading ? 'Loading models…' : 'Load models to choose'));
+    for (const model of models) $('model').append(option(model.id, model.name && model.name !== model.id ? `${model.name} · ${model.id}` : model.id));
+    // Keep an existing conversation's model visible even if discovery no longer lists it.
+    if (selected && !models.some(model => model.id === selected)) $('model').append(option(selected, `${selected} (previously selected)`));
+    $('model').value = selected || models[0]?.id || '';
+    $('model').disabled = !connection || (!models.length && !selected);
+    $('models-refresh').disabled = !connection || loading;
+    $('models-refresh').textContent = loading ? 'Loading…' : models.length ? 'Refresh' : 'Load models';
+    $('model-status').textContent = !connection ? 'Choose a connection to load its models.'
+      : loading ? 'Loading available models from this connection…'
+      : state.modelErrors.get(connection.id) || (models.length ? `${models.length} models available. Refresh to check for changes.`
+        : 'Load this connection’s available models, then choose from the list. No inference request is made.');
     state.caps = null;
     $('verified-tools').checked = false; $('verified-images').checked = false;
     scheduleCapabilities();
+  }
+  async function loadModels(id) {
+    if (!id) throw new Error('Choose a connection first.');
+    if (state.modelLoads.has(id)) return state.modelLoads.get(id);
+    state.modelErrors.delete(id);
+    const pending = api(`/api/connections/${id}/test`, {});
+    state.modelLoads.set(id, pending);
+    if ($('connection').value === id) refreshModels();
+    try {
+      const result = await pending;
+      const connection = state.connections.find(c => c.id === id);
+      if (connection) connection.models = result.models;
+      if (!result.models.length) state.modelErrors.set(id, 'This connection returned no models. Check its provider settings and access, then try again.');
+      renderConnectionChoices();
+      return result;
+    } catch (error) {
+      state.modelErrors.set(id, error.message);
+      throw error;
+    } finally {
+      state.modelLoads.delete(id);
+      if ($('connection').value === id) refreshModels();
+    }
   }
   function scheduleCapabilities() {
     clearTimeout(capabilityTimer);
@@ -221,15 +291,85 @@
     const provider = $('provider').value;
     $('provider-endpoint').readOnly = provider !== 'ollama';
     $('provider-endpoint').value = state.defaults?.[provider] || '';
-    const help = {
-      openai: 'Use an OpenAI API key with model access. API usage is billed separately from ChatGPT subscriptions.',
-      anthropic: 'Use an Anthropic API key. A Claude chat subscription does not provide API access.',
-      gemini: 'Use a Gemini API key with access to the selected model.',
-      ollama: 'No key is needed for the default local server. Other endpoints must first be allowed in the server configuration.',
-      ollama_cloud: 'Use an Ollama API key for the official cloud endpoint.',
-      copilot: 'Requires the optional official SDK, an isolated Copilot runtime and a supported GitHub token/subscription. This bridge supports text and supervised actions; image input is unavailable. See docs/providers.md.'
-    };
-    $('provider-help').textContent = help[provider];
+    $('provider-help').textContent = state.templates.find(t => t.id === provider)?.help || '';
+    $('copilot-connect').hidden = provider !== 'copilot';
+    $('provider-key-section').hidden = provider === 'copilot';
+    $('connection-save').hidden = provider === 'copilot' && !$('connection-form').elements.id.value;
+  }
+  function applyTemplate(provider) {
+    const template = state.templates.find(t => t.id === provider);
+    if (!template) return;
+    const clientId = $('copilot-client-id').value || state.copilotClientId || '';
+    $('connection-form').reset();
+    $('copilot-client-id').value = clientId;
+    $('connection-form').elements.id.value = '';
+    $('connection-edit').value = '';
+    $('provider').value = provider;
+    const count = state.connections.filter(c => c.provider === provider).length;
+    $('connection-form').elements.name.value = template.name + (count ? ` ${count + 1}` : '');
+    $('connection-form-title').textContent = `New ${template.name} connection`;
+    $('connection-save').textContent = 'Save new connection';
+    $('connection-test').disabled = true;
+    $('connection-result').textContent = '';
+    providerHelp();
+  }
+  function renderConnectionChoices() {
+    $('provider-templates').replaceChildren();
+    for (const template of state.templates) {
+      const button = node('button', template.name);
+      button.type = 'button'; button.dataset.template = template.id;
+      button.onclick = () => applyTemplate(template.id);
+      $('provider-templates').append(button);
+    }
+    $('saved-connections').replaceChildren();
+    for (const connection of state.connections) {
+      const card = node('div', undefined, 'connection-card');
+      const description = node('div');
+      description.append(node('strong', connection.name));
+      const expired = connection.auth_expires && connection.auth_expires * 1000 <= Date.now();
+      const template = state.templates.find(t => t.id === connection.provider);
+      description.append(node('small', `${template?.name || connection.provider} · ${expired ? 'GitHub sign-in expired' : `${connection.models.length} discovered models`}`, 'muted'));
+      const edit = node('button', 'Edit'); edit.type = 'button';
+      edit.onclick = () => { $('connection-edit').value = connection.id; $('connection-edit').onchange(); };
+      const remove = node('button', 'Remove', 'danger'); remove.type = 'button';
+      remove.onclick = () => {
+        $('connection-remove-form').elements.id.value = connection.id;
+        $('connection-remove-name').textContent = connection.name;
+        $('connection-remove-dialog').showModal();
+      };
+      const buttons = node('div', undefined, 'connection-buttons'); buttons.append(edit, remove);
+      card.append(description, buttons); $('saved-connections').append(card);
+    }
+    if (!state.connections.length) $('saved-connections').append(node('p', 'No connections saved yet. Choose a template below.', 'muted'));
+  }
+  function renderDeviceLogin(flow) {
+    state.deviceLogin = flow;
+    clearTimeout(loginTimer);
+    $('copilot-login-status').hidden = false;
+    const pending = ['pending', 'polling'].includes(flow.state);
+    $('copilot-verification').hidden = !pending;
+    $('copilot-user-code').textContent = pending ? flow.user_code : '';
+    $('copilot-cancel').hidden = !pending;
+    $('copilot-login-message').textContent = pending ? 'Open GitHub, enter this code and authorize your OAuth app. Waiting for your confirmation…'
+      : flow.state === 'connected' ? 'GitHub authorization saved on the server. Test model access to verify the SDK/runtime and subscription.'
+      : `GitHub sign-in ${flow.state.replaceAll('_', ' ')}. Start a new sign-in when ready.`;
+    if (pending && $('connections-dialog').open) loginTimer = setTimeout(pollDeviceLogin, Math.max(5, flow.interval) * 1000);
+  }
+  async function pollDeviceLogin() {
+    const flow = state.deviceLogin;
+    if (!flow || !$('connections-dialog').open || !['pending', 'polling'].includes(flow.state)) return;
+    try {
+      const result = await api(`/api/copilot/login/${flow.id}/poll`, {});
+      renderDeviceLogin(result);
+      if (result.state === 'connected') {
+        await loadState(); applyTemplate('copilot');
+        $('connection').value = result.connection_id; refreshModels();
+        notice('GitHub connection added. Your other providers are still saved.');
+      }
+    } catch (error) {
+      notice(error.message, true);
+      loginTimer = setTimeout(pollDeviceLogin, Math.max(5, flow.interval) * 1000);
+    }
   }
 
   function appendEvent(event) {
@@ -311,11 +451,45 @@
   for (const button of document.querySelectorAll('[data-close]')) button.onclick = () => button.closest('dialog').close();
   $('new-project').onclick = () => $('project-dialog').showModal();
   $('welcome-create').onclick = () => (state.project ? $('chat-dialog') : $('project-dialog')).showModal();
+  $('sidebar-toggle').onclick = () => showSidebar($('sidebar-toggle').getAttribute('aria-expanded') !== 'true');
+  $('sidebar-backdrop').onclick = () => { showSidebar(false); $('sidebar-toggle').focus(); };
+  narrowLayout.addEventListener('change', event => showSidebar(!event.matches));
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && narrowLayout.matches && document.body.classList.contains('sidebar-open')) {
+      showSidebar(false); $('sidebar-toggle').focus();
+    }
+  });
+  showSidebar(!narrowLayout.matches);
   $('new-chat').onclick = () => $('chat-dialog').showModal();
-  $('connections-open').onclick = () => $('connections-dialog').showModal();
-  $('provider').onchange = providerHelp;
-  $('connection').onchange = refreshModels;
-  $('model').oninput = scheduleCapabilities;
+  $('connections-open').onclick = () => { $('connections-dialog').showModal(); if (state.deviceLogin) renderDeviceLogin(state.deviceLogin); };
+  $('provider').onchange = () => { if ($('connection-form').elements.id.value) providerHelp(); else applyTemplate($('provider').value); };
+  $('connection-new').onclick = () => applyTemplate($('provider').value);
+  $('copilot-manual').onclick = () => { $('provider-key-section').hidden = false; $('connection-save').hidden = false; };
+  $('copilot-start').onclick = action(async () => {
+    if (!$('copilot-client-id').value.trim()) $('copilot-app-settings').open = true;
+    const flow = await api('/api/copilot/login', {name: $('connection-form').elements.name.value,
+      client_id: $('copilot-client-id').value.trim(), connection_id: $('connection-form').elements.id.value});
+    renderDeviceLogin(flow);
+  });
+  $('copilot-cancel').onclick = action(async () => {
+    if (state.deviceLogin) renderDeviceLogin(await api(`/api/copilot/login/${state.deviceLogin.id}/cancel`, {}));
+  });
+  $('connection').onchange = () => refreshModels();
+  $('model').onchange = () => {
+    state.modelByConnection.set($('connection').value, $('model').value);
+    $('verified-tools').checked = false; $('verified-images').checked = false;
+    scheduleCapabilities();
+  };
+  $('models-refresh').onclick = action(() => loadModels($('connection').value));
+  $('connection-remove-form').onsubmit = action(async () => {
+    const id = $('connection-remove-form').elements.id.value;
+    const result = await api(`/api/connections/${id}/remove`, {confirmed: true});
+    state.modelByConnection.delete(id); state.modelErrors.delete(id);
+    if ($('connection-form').elements.id.value === id) applyTemplate($('provider').value);
+    $('connection-remove-dialog').close();
+    await loadState();
+    notice(result.message);
+  });
   $('project-source').onchange = () => {
     $('service-id-label').hidden = Boolean($('project-source').value);
     $('service-id').required = !$('project-source').value;
@@ -339,12 +513,15 @@
     $('settings-dialog').close(); await loadState(); await selectProject(state.project.id, state.chat?.id);
   });
   $('connection-edit').onchange = () => {
-    $('connection-form').reset();
     const connection = state.connections.find(c => c.id === $('connection-edit').value);
     if (connection) {
+      $('connection-form').reset();
+      $('copilot-client-id').value = connection.auth_client_id || state.copilotClientId || '';
       for (const key of ['id', 'name', 'provider', 'endpoint']) $('connection-form').elements[key].value = connection[key];
       providerHelp(); $('provider-endpoint').value = connection.endpoint;
-    } else providerHelp();
+      $('connection-form-title').textContent = `Editing ${connection.name}`;
+      $('connection-save').textContent = 'Save changes';
+    } else applyTemplate($('provider').value);
     $('connection-test').disabled = !connection;
     $('connection-result').textContent = '';
   };
@@ -352,15 +529,14 @@
     const data = Object.fromEntries(new FormData($('connection-form')));
     $('connection-form').elements.key.value = '';
     const result = await api('/api/connections', data);
-    await loadState(); $('connection-edit').value = result.id; $('connection-edit').onchange();
-    $('connection').value = result.id; refreshModels(); notice('Connection saved. Test it to list available models.');
+    await loadState(); applyTemplate(data.provider);
+    $('connection').value = result.id; refreshModels(); notice('Connection saved. Use Load models beside the model picker to choose a model, or add another provider.');
   });
   $('connection-test').onclick = action(async () => {
     $('connection-result').textContent = 'Checking model access…';
     try {
-      const result = await api(`/api/connections/${$('connection-edit').value}/test`, {});
+      const result = await loadModels($('connection-edit').value);
       $('connection-result').textContent = result.message + '\n\n' + result.models.map(m => m.id).join('\n');
-      await loadState();
     } catch (error) { $('connection-result').textContent = error.message; throw error; }
   });
   $('attachment-file').onchange = action(async () => {

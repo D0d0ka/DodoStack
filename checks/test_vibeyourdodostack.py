@@ -20,6 +20,7 @@ from builtin.vibeyourdodostack.filesystem import SourceTree, WorkspaceSource, MA
 from builtin.vibeyourdodostack.models import Repository, Problem, identifier, pack
 from builtin.vibeyourdodostack import providers
 from builtin.vibeyourdodostack.sandbox import Sandbox
+from builtin.vibeyourdodostack.copilot_auth import DeviceLogin, DEVICE_URL, TOKEN_URL
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -316,8 +317,65 @@ class EngineTests(Temporary):
         run_id = self.start(responder)
         self.assertEqual(self.done(run_id)['state'], 'done')
 
+    def test_opencode_native_protocol_is_pinned_through_explicit_verification(self):
+        with self.repo.store.transaction() as db:
+            db.execute("UPDATE connections SET provider='opencode',endpoint=? WHERE id=?",
+                       (providers.DEFAULTS['opencode'], self.connection_id))
+        def responder(connection, *args):
+            self.assertEqual(connection['provider'], 'opencode')
+            self.assertEqual(connection['protocol'], 'chat')
+            return {'role': 'assistant', 'text': 'Protocol retained', 'calls': []}
+        with patch.object(providers, 'capabilities', return_value={'tools': None, 'images': None, 'protocol': 'chat', 'source': 'Fixture catalog'}), \
+             patch.object(providers, 'complete', side_effect=responder):
+            run_id = self.engine.start(1, self.chat_id, self.connection_id, 'fixture-model', 'Build', verified={'images': False})
+            completed = self.done(run_id)
+        self.assertEqual(completed['state'], 'done')
+        self.assertEqual(json.loads(completed['capabilities'])['protocol'], 'chat')
+
 
 class ProviderTests(unittest.TestCase):
+    def test_templates_cover_every_provider_without_credentials(self):
+        templates = providers.templates()
+        self.assertEqual({row['id'] for row in templates}, set(providers.LABELS))
+        self.assertEqual(len(templates), 9)
+        for row in templates:
+            self.assertEqual(row['endpoint'], providers.DEFAULTS[row['id']])
+            self.assertNotIn('key', row)
+        self.assertEqual(next(row['auth'] for row in templates if row['id'] == 'copilot'), 'github_device')
+    def test_gateway_catalog_capabilities_and_opencode_native_routing(self):
+        router_entry = {'id': 'vendor/fixture', 'supported_parameters': ['tools'],
+                        'architecture': {'input_modalities': ['text', 'image']}}
+        opencode_entry = {'id': 'fixture-claude', 'type': 'chat',
+            'capabilities': {'tools': {'supported': True}}, 'modalities': {'input': ['text', 'image/png']},
+            'api': {'messages': {'base_url': 'https://untrusted.invalid/never-use-this'}}}
+        with patch.object(providers, 'request_data', return_value={'data': [router_entry]}) as request:
+            connection = {'provider': 'openrouter'}
+            listed = providers.models(connection)
+            self.assertTrue(listed[0]['capabilities']['tools'])
+            self.assertTrue(listed[0]['capabilities']['images'])
+            request.assert_called_once_with(connection, '/models')
+            connection['models'] = listed
+            self.assertTrue(providers.capabilities(connection, 'vendor/fixture')['images'])
+            self.assertEqual(request.call_count, 1)
+        with patch.object(providers, 'request_data', return_value={'data': [opencode_entry]}) as request:
+            connection = {'provider': 'opencode'}
+            caps = providers.capabilities(connection, 'fixture-claude')
+            self.assertEqual(caps['protocol'], 'anthropic')
+            self.assertTrue(caps['images'])
+            request.assert_called_once_with(connection, '/v1/models')
+            connection['protocol'] = caps['protocol']
+            path, payload = providers.build_request(connection, 'fixture-claude', 'System', [{'role': 'user', 'text': 'Hello'}], [])
+            self.assertEqual(path, '/anthropic/v1/messages')
+            self.assertEqual(payload['system'], 'System')
+        with self.assertRaises(Problem):
+            providers.build_request({'provider': 'opencode'}, 'unreported', '', [], [])
+        self.assertTrue(providers.model_capabilities('groq', 'llama-3.3-70b-versatile')['tools'])
+        self.assertFalse(providers.model_capabilities('groq', 'llama-3.3-70b-versatile')['images'])
+        self.assertTrue(providers.model_capabilities('groq', 'qwen/qwen3.8-27b')['images'])
+        self.assertIsNone(providers.model_capabilities('groq', 'unreported-new-model')['tools'])
+        self.assertFalse(providers.model_capabilities('openrouter', 'no-tools', {
+            'supported_parameters': [], 'architecture': {'input_modalities': ['text']}})['tools'])
+
     def test_copilot_uses_tool_free_official_sdk_contract_and_local_approvals(self):
         import types
         calls = {}
@@ -363,7 +421,7 @@ class ProviderTests(unittest.TestCase):
             {'role': 'assistant', 'text': '', 'calls': [{'id': 'tool1', 'name': 'list_files', 'args': {'scope': 'project'}}],
              '_gemini': [{'functionCall': {'name': 'list_files', 'args': {'scope': 'project'}}, 'thoughtSignature': 'signature-fixture'}]},
             {'role': 'tool', 'call_id': 'tool1', 'name': 'list_files', 'text': '["app.py"]'}]
-        for provider in ('openai', 'anthropic', 'gemini', 'ollama', 'ollama_cloud'):
+        for provider in ('openai', 'anthropic', 'gemini', 'ollama', 'ollama_cloud', 'openrouter', 'groq'):
             path, data = providers.build_request({'provider': provider}, 'fixture-model', 'System', history, [])
             self.assertIn('Build', pack(data))
             self.assertIn('aW1hZ2U=', pack(data))
@@ -375,7 +433,7 @@ class ProviderTests(unittest.TestCase):
         self.assertTrue(providers.model_capabilities('ollama', 'fixture', {'capabilities': ['tools', 'vision']})['images'])
 
     def test_http_endpoint_secrets_and_missing_copilot_are_not_fake_success(self):
-        for provider in ('openai', 'anthropic', 'gemini', 'ollama_cloud'):
+        for provider in ('openai', 'anthropic', 'gemini', 'ollama_cloud', 'openrouter', 'groq', 'opencode'):
             with self.assertRaises(Problem):
                 providers.endpoint(provider, 'https://attacker.invalid/api')
         with self.assertRaises(Problem):
@@ -457,7 +515,248 @@ class MaintenanceAndSandboxTests(Temporary):
         self.assertEqual(sum(value.startswith('type=bind') for value in command), 1)
 
 
+class CopilotDeviceTests(Temporary):
+    def setUp(self):
+        super().setUp()
+        self.repo = Repository(self.root / 'instance')
+        self.repo.prepare()
+        self.login = DeviceLogin(self.repo)
+        self.details = {'device_code': 'private-device-code-fixture', 'user_code': 'TEST-CODE',
+                        'verification_uri': 'https://github.com/login/device', 'expires_in': 900, 'interval': 5}
+
+    def begin(self, target=''):
+        with patch('builtin.vibeyourdodostack.copilot_auth.post_github', return_value=self.details) as post:
+            flow = self.login.begin(1, 7, 'GitHub personal', 'Iv1.fixture-client-id', target)
+            self.assertEqual(post.call_args.args[0], DEVICE_URL)
+            self.assertEqual(post.call_args.args[1]['scope'], 'read:user')
+        self.assertNotIn('device_code', flow)
+        self.assertNotIn(self.details['device_code'], pack(flow))
+        return flow
+
+    def ready(self, flow):
+        with self.repo.store.transaction() as db:
+            db.execute('UPDATE copilot_logins SET next_poll=0 WHERE id=?', (flow['id'],))
+
+    def test_device_login_link_polling_secret_storage_and_multiple_connections(self):
+        ref = self.repo.save_secret('existing-openrouter-key')
+        existing = identifier()
+        with self.repo.store.transaction() as db:
+            db.execute('INSERT INTO connections(id,account_id,name,provider,endpoint,secret_ref) VALUES (?,?,?,?,?,?)',
+                       (existing, 1, 'Existing provider', 'openrouter', providers.DEFAULTS['openrouter'], ref))
+        flow = self.begin()
+        with self.assertRaises(Problem): self.login.poll(2, 7, flow['id'])
+        self.ready(flow)
+        with patch('builtin.vibeyourdodostack.copilot_auth.post_github', return_value={'error': 'authorization_pending'}) as post:
+            self.assertEqual(self.login.poll(1, 7, flow['id'])['state'], 'pending')
+            self.assertEqual(self.login.poll(1, 7, flow['id'])['state'], 'pending')
+            self.assertEqual(post.call_count, 1)
+        self.ready(flow)
+        with patch('builtin.vibeyourdodostack.copilot_auth.post_github', return_value={'error': 'slow_down'}):
+            slowed = self.login.poll(1, 7, flow['id'])
+            self.assertEqual(slowed['interval'], 10)
+        self.ready(flow)
+        token = 'gho_fixture-authorized-github-token'
+        with patch('builtin.vibeyourdodostack.copilot_auth.post_github', return_value={
+                'access_token': token, 'token_type': 'bearer', 'expires_in': 3600}) as post:
+            completed = self.login.poll(1, 7, flow['id'])
+            self.assertEqual(post.call_args.args[0], TOKEN_URL)
+            self.assertEqual(post.call_args.args[1]['device_code'], self.details['device_code'])
+        self.assertEqual(completed['state'], 'connected')
+        self.assertNotIn(token, pack(completed))
+        self.assertEqual(self.repo.connection(1, completed['connection_id'], secret=True)['key'], token)
+        self.assertEqual(self.repo.connection(1, existing, secret=True)['key'], 'existing-openrouter-key')
+        with self.repo.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM connections WHERE account_id=1').fetchone()[0], 2)
+        self.assertEqual(len(list((self.repo.instance / 'credentials').iterdir())), 2)
+        self.assertEqual(self.repo.redact(token), '[credential removed]')
+        for file in (self.repo.instance / 'credentials').iterdir(): self.assertEqual(file.stat().st_mode & 0o777, 0o600)
+
+    def test_expiry_denial_session_binding_and_post_authorization_revocation(self):
+        flow = self.begin()
+        self.assertEqual(self.login.poll(1, 8, flow['id'])['state'], 'session_expired')
+        flow = self.begin(); self.ready(flow)
+        with patch('builtin.vibeyourdodostack.copilot_auth.post_github', return_value={'error': 'access_denied'}):
+            self.assertEqual(self.login.poll(1, 7, flow['id'])['state'], 'denied')
+        flow = self.begin(); self.ready(flow)
+        with patch('builtin.vibeyourdodostack.copilot_auth.post_github', return_value={
+                'access_token': 'gho_fixture-token', 'token_type': 'bearer'}):
+            self.assertEqual(self.login.poll(1, 7, flow['id'], authorized=lambda: False)['state'], 'session_expired')
+        flow = self.begin()
+        with self.repo.store.transaction() as db: db.execute('UPDATE copilot_logins SET expires=0 WHERE id=?', (flow['id'],))
+        self.assertEqual(self.login.poll(1, 7, flow['id'])['state'], 'expired')
+        self.assertEqual(list((self.repo.instance / 'credentials').iterdir()), [])
+
+    def test_client_registration_validation_cancel_and_expired_credentials(self):
+        with patch.dict(os.environ, {'VIBE_COPILOT_OAUTH_CLIENT_ID': ''}), self.assertRaisesRegex(Problem, 'Client ID'):
+            self.login.begin(1, 7, 'Copilot')
+        bad = {**self.details, 'verification_uri': 'https://untrusted.invalid/login'}
+        with patch('builtin.vibeyourdodostack.copilot_auth.post_github', return_value=bad), self.assertRaises(Problem):
+            self.login.begin(1, 7, 'Copilot', 'Iv1.fixture-id')
+        flow = self.begin()
+        self.assertEqual(self.login.cancel(1, flow['id'])['state'], 'cancelled')
+        flow = self.begin(); self.ready(flow)
+        with patch('builtin.vibeyourdodostack.copilot_auth.post_github', return_value={
+                'access_token': 'gho_fixture-token', 'token_type': 'bearer', 'expires_in': 1}):
+            completed = self.login.poll(1, 7, flow['id'])
+        with self.repo.store.transaction() as db: db.execute('UPDATE connection_auth SET expires=1')
+        with self.assertRaisesRegex(Problem, 'expired'):
+            self.repo.connection(1, completed['connection_id'], secret=True)
+
+    def test_additive_schema_preserves_old_connection_and_conversation(self):
+        import sqlite3
+        from builtin.vibeyourdodostack.models import SCHEMA
+        path = self.root / 'legacy' / 'vibe.sqlite3'
+        path.parent.mkdir()
+        db = sqlite3.connect(path)
+        try:
+            for statement in SCHEMA: db.execute(statement)
+            db.execute('PRAGMA user_version=1')
+            db.execute('INSERT INTO projects VALUES (?,?,?,?,?)', ('project', 1, 'Keep me', '', 1))
+            db.commit()
+        finally: db.close()
+        repository = Repository(path.parent)
+        repository.prepare()
+        with repository.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT name FROM projects').fetchone()[0], 'Keep me')
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 3)
+
+
+class ConnectionRemovalTests(Temporary):
+    def setUp(self):
+        super().setUp()
+        self.repo = Repository(self.root / 'instance')
+        self.repo.prepare()
+        self.ref = self.repo.save_secret('gho_disposable-fixture-key')
+        with self.repo.store.transaction() as db:
+            db.execute('INSERT INTO connections(id,account_id,name,provider,endpoint,secret_ref) VALUES (?,?,?,?,?,?)',
+                       ('connection', 1, 'Copilot', 'copilot', '', self.ref))
+            db.execute('INSERT INTO projects VALUES (?,?,?,?,?)', ('project', 1, 'Keep project', '', 1))
+            db.execute('INSERT INTO chats VALUES (?,?,?,?)', ('chat', 'project', 'Keep chat', 1))
+            db.execute('INSERT INTO runs(id,chat_id,account_id,connection_id,model,capabilities,session_version,state,approval,created,heartbeat) '
+                'VALUES (?,?,?,?,?,?,?,?,?,?,?)', ('run', 'chat', 1, 'connection', 'fixture-model', '{}', 7, 'done', 'all', 1, 1))
+            self.repo.message(db, 'chat', 'run', {'role': 'assistant', 'text': 'Keep completed conversation'})
+
+    def test_removal_keeps_history_and_removes_credentials_and_pending_oauth(self):
+        login = DeviceLogin(self.repo)
+        with patch('builtin.vibeyourdodostack.copilot_auth.post_github', return_value={
+                'device_code': 'private-fixture-device-code', 'user_code': 'TEST-CODE',
+                'verification_uri': 'https://github.com/login/device', 'expires_in': 900, 'interval': 5}):
+            flow = login.begin(1, 7, 'Reconnect', 'Iv1.fixture-client', 'connection')
+        with self.repo.store.transaction() as db:
+            device_ref = db.execute('SELECT secret_ref FROM copilot_logins WHERE id=?', (flow['id'],)).fetchone()[0]
+            db.execute('INSERT INTO connection_auth VALUES (?,?)', ('connection', time.time() + 3600))
+        self.repo.remove_connection(1, 'connection')
+        with self.assertRaisesRegex(Problem, 'not found'):
+            self.repo.connection(1, 'connection', secret=True)
+        self.assertFalse((self.repo.instance / 'credentials' / self.ref).exists())
+        self.assertFalse((self.repo.instance / 'credentials' / device_ref).exists())
+        self.assertEqual(login.row(1, flow['id'])['state'], 'cancelled')
+        self.assertEqual(self.repo.redact('Normal text'), 'Normal text')
+        with self.repo.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM connection_auth').fetchone()[0], 0)
+            self.assertEqual(db.execute('SELECT removed,secret_ref FROM connections').fetchone()[:], (1, ''))
+            self.assertEqual(db.execute('SELECT state FROM runs').fetchone()[0], 'done')
+            self.assertIn('Keep completed conversation', db.execute('SELECT body FROM messages').fetchone()[0])
+            self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(), [])
+        with patch('builtin.vibeyourdodostack.copilot_auth.post_github') as remote:
+            self.assertEqual(login.poll(1, 7, flow['id'])['state'], 'cancelled')
+            remote.assert_not_called()
+
+    def test_other_accounts_and_unfinished_jobs_cannot_remove_connection(self):
+        with self.assertRaisesRegex(Problem, 'not found'):
+            self.repo.remove_connection(2, 'connection')
+        for state in ('queued', 'running', 'waiting', 'paused', 'interrupted', 'pausing', 'cancelling'):
+            with self.subTest(state=state):
+                with self.repo.store.transaction() as db: db.execute('UPDATE runs SET state=?', (state,))
+                with self.assertRaisesRegex(Problem, 'Finish or cancel'):
+                    self.repo.remove_connection(1, 'connection')
+                self.assertEqual(self.repo.connection(1, 'connection', secret=True)['key'], 'gho_disposable-fixture-key')
+
+
 class ProviderHTTPTests(unittest.TestCase):
+    def test_real_gateway_catalog_fragmented_calls_images_and_native_protocols(self):
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+        seen = []
+        def chunk(delta, finish=None):
+            return {'choices': [{'index': 0, 'delta': delta, 'finish_reason': finish}]}
+        tool = {'name': 'list_files', 'description': 'List files', 'parameters': {'type': 'object', 'properties': {}}}
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, None, dict(self.headers)))
+                if self.path.startswith('/opencode'):
+                    entries = [{'id': 'fixture-' + name, 'type': 'chat', 'capabilities': {'tools': {'supported': True}},
+                        'modalities': {'input': ['text', 'image/png']}, 'api': {name: {'base_url': 'https://untrusted.invalid'}}}
+                        for name in providers.OPENCODE_PROTOCOLS]
+                    entries.append({'id': 'audio', 'type': 'speech'})
+                elif self.path.startswith('/groq'):
+                    entries = [{'id': 'llama-3.3-70b-versatile'}]
+                else:
+                    entries = [{'id': 'vendor/fixture', 'supported_parameters': ['tools'], 'architecture': {'input_modalities': ['text', 'image']}}]
+                self.reply(json.dumps({'data': entries}).encode())
+            def do_POST(self):
+                payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                seen.append((self.path, payload, dict(self.headers)))
+                if self.path.endswith('/responses'):
+                    events = [{'type': 'response.completed', 'response': {'status': 'completed', 'output': [
+                        {'type': 'function_call', 'call_id': 'call1', 'name': 'list_files', 'arguments': '{"scope":"project"}'}]}}]
+                elif self.path.endswith('/messages'):
+                    events = [{'type': 'content_block_start', 'index': 0, 'content_block': {'type': 'tool_use', 'id': 'call1', 'name': 'list_files'}},
+                        {'type': 'content_block_delta', 'index': 0, 'delta': {'type': 'input_json_delta', 'partial_json': '{"scope":"project"}'}},
+                        {'type': 'message_delta', 'delta': {'stop_reason': 'tool_use'}}]
+                elif ':streamGenerateContent' in self.path:
+                    events = [{'candidates': [{'content': {'parts': [{'functionCall': {'name': 'list_files', 'args': {'scope': 'project'}},
+                         'thoughtSignature': 'signature-fixture'}]}, 'finishReason': 'STOP'}]}]
+                elif payload['model'] == 'cutoff':
+                    events = [chunk({'tool_calls': [{'index': 0, 'id': 'call1', 'function': {'name': 'list_files', 'arguments': '{}'}}]}, 'length')]
+                else:
+                    events = [chunk({'content': 'Fixture response', 'tool_calls': [{'index': 0, 'id': 'call1',
+                        'function': {'name': 'list_', 'arguments': '{"scope":'}}],
+                        'reasoning_details': [{'index': 0, 'type': 'reasoning.encrypted', 'id': 'r1', 'data': 'encrypted-'}]}),
+                        chunk({'tool_calls': [{'index': 0, 'function': {'name': 'files', 'arguments': '"project"}'}}],
+                            'reasoning_details': [{'index': 0, 'data': 'fixture'}]}, 'tool_calls')]
+                output = b': keepalive\n\n' + b''.join(b'data: ' + json.dumps(event).encode() + b'\n\n' for event in events) + b'data: [DONE]\n\n'
+                self.reply(output, stream=True)
+            def reply(self, content, stream=False):
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream' if stream else 'application/json')
+                self.send_header('Content-Length', str(len(content)))
+                self.end_headers(); self.wfile.write(content)
+            def log_message(self, *args): pass
+        httpd = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        worker = threading.Thread(target=httpd.serve_forever, daemon=True); worker.start()
+        try:
+            for provider in ('openrouter', 'groq', 'opencode'):
+                connection = {'provider': provider, 'endpoint': f'http://127.0.0.1:{httpd.server_port}/{provider}', 'key': 'fixture-private-key'}
+                listed = providers.models(connection)
+                self.assertEqual(len(listed), 4 if provider == 'opencode' else 1)
+                connection['models'] = listed
+                for entry in listed:
+                    with self.subTest(provider=provider, model=entry['id']):
+                        model = entry['id']
+                        caps = providers.capabilities(connection, model)
+                        if provider == 'opencode':
+                            connection['protocol'] = caps['protocol']
+                        history = [{'role': 'user', 'text': 'Build', 'images': [{'mime': 'image/png', 'data': 'aW1hZ2U='}]}]
+                        deltas = []
+                        result = providers.complete(connection, model, 'System', history, [tool], deltas.append, lambda: None)
+                        self.assertEqual(result['calls'][0]['args'], {'scope': 'project'})
+                        path, payload, headers = seen[-1]
+                        self.assertIn('aW1hZ2U=', pack(payload))
+                        self.assertEqual(headers['Authorization'], 'Bearer fixture-private-key')
+                        self.assertNotIn('fixture-private-key', pack(payload))
+                        if provider != 'opencode' or connection['protocol'] == 'chat':
+                            self.assertTrue(path.endswith('/chat/completions'))
+                            self.assertEqual(result['_chat'][0]['data'], 'encrypted-fixture')
+                            history.extend([result, {'role': 'tool', 'call_id': 'call1', 'name': 'list_files', 'text': '["app.py"]'}])
+                            _, repeated = providers.build_request(connection, model, 'System', history, [tool])
+                            self.assertEqual(repeated['messages'][-1]['tool_call_id'], 'call1')
+                            self.assertEqual(repeated['messages'][-2]['reasoning_details'][0]['data'], 'encrypted-fixture')
+            with self.assertRaises(Problem):
+                providers.complete({'provider': 'groq', 'endpoint': f'http://127.0.0.1:{httpd.server_port}/groq', 'key': ''},
+                                   'cutoff', 'System', [], [tool], lambda value: None, lambda: None)
+        finally:
+            httpd.shutdown(); httpd.server_close(); worker.join()
+
     def test_real_loopback_ollama_discovery_capabilities_and_stream(self):
         from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
         requests_seen = []

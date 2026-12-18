@@ -63,6 +63,7 @@ try:
     for account in (0, 1, 3):
         status, content, headers = call(user=account)
         assert status == 200 and b'VibeYourDodoStack' in content
+        assert all(label in content for label in (b'OpenRouter', b'GroqCloud', b'OpenCode Zen'))
         csrf[account] = re.search(rb'name="csrf-token" content="([^"]+)"', content).group(1).decode()
         assert headers['Cache-Control'] == 'no-store'
     assert b'service-card' not in call('/')[1]  # admin-only service has no public card
@@ -107,6 +108,53 @@ try:
     assert api('/api/state', user=0)['connections'] == []
     assert call(f'/api/connections/{connection}/test', user=0, data={})[0] == 400
     assert call('/api/connections', user=1, data={'name': 'No SSRF', 'provider': 'ollama', 'endpoint': 'http://169.254.169.254/api'})[0] == 400
+    for provider in ('openrouter', 'groq', 'opencode'):
+        saved = api('/api/connections', user=1, data={'name': provider, 'provider': provider, 'key': 'fixture-gateway-key-abcdef'})['id']
+        assert call(f'/api/connections/{saved}/test', user=0, data={})[0] == 400
+        with patch('services.vibeyourdodostack.providers.request_data', return_value={'data': [
+             {'id': 'fixture-model', 'type': 'chat', 'supported_parameters': ['tools'],
+              'architecture': {'input_modalities': ['text', 'image']},
+              'capabilities': {'tools': {'supported': True}}, 'modalities': {'input': ['text', 'image/png']},
+              'api': {'chat-completions': {'base_url': 'https://untrusted.invalid'}}}]}):
+            listed = api(f'/api/connections/{saved}/test', user=1, data={})['models']
+            assert listed[0]['id'] == 'fixture-model'
+            caps = api(f'/api/connections/{saved}/capabilities', user=1, data={'model': 'fixture-model'})
+            if provider != 'groq': assert caps['tools'] is True
+        assert call('/api/connections', user=1, data={'name': 'Bad endpoint', 'provider': provider,
+            'key': 'fixture-gateway-key-abcdef', 'endpoint': 'https://untrusted.invalid/api'})[0] == 400
+    assert b'fixture-gateway-key' not in call('/api/state', user=1)[1]
+    state = api('/api/state', user=1)
+    assert len(state['templates']) == 9 and len(state['connections']) == 4
+    assert {row['provider'] for row in state['connections']} == {'openai', 'openrouter', 'groq', 'opencode'}
+    assert call('/api/copilot/login', user=1, data={'name': 'GitHub'}, token=False)[0] == 400
+    details = {'device_code': 'private-device-code-http-fixture', 'user_code': 'TEST-CODE',
+               'verification_uri': 'https://github.com/login/device', 'expires_in': 900, 'interval': 5}
+    with patch('services.vibeyourdodostack.copilot_auth.post_github', return_value=details):
+        flow = api('/api/copilot/login', user=1, data={'name': 'GitHub OAuth', 'client_id': 'Iv1.fixture-client'})
+    assert flow['verification_uri'] == 'https://github.com/login/device' and 'device_code' not in flow
+    assert call(f'/api/copilot/login/{flow["id"]}/poll', user=0, data={})[0] == 400
+    assert call(f'/api/copilot/login/{flow["id"]}/cancel', user=3, data={})[0] == 400
+    repository = server.service_apps['vibeyourdodostack'].state['engine'].repo
+    with repository.store.transaction() as db: db.execute('UPDATE copilot_logins SET next_poll=0 WHERE id=?', (flow['id'],))
+    with patch('services.vibeyourdodostack.copilot_auth.post_github', return_value={
+            'access_token': 'gho_http-fixture-secret-token', 'token_type': 'bearer', 'expires_in': 3600}):
+        completed = api(f'/api/copilot/login/{flow["id"]}/poll', user=1, data={})
+    assert completed['state'] == 'connected' and b'gho_http-fixture-secret-token' not in call('/api/state', user=1)[1]
+    assert len(api('/api/state', user=1)['connections']) == 5
+    removed = completed['connection_id']
+    removal = f'/api/connections/{removed}/remove'
+    assert call(removal, user=1, data={'confirmed': True}, token=False)[0] == 400
+    assert call(removal, user=1, data={})[0] == 400
+    assert call(removal, user=3, data={'confirmed': True})[0] == 400
+    assert call(removal, user=2, data={'confirmed': True})[0] == 403
+    api(removal, user=1, data={'confirmed': True})
+    assert len(api('/api/state', user=1)['connections']) == 4
+    assert call(f'/api/connections/{removed}/test', user=1, data={})[0] == 400
+    assert call('/api/connections', user=1, data={'id': removed, 'name': 'Resurrect', 'provider': 'openai'})[0] == 400
+    with patch('services.vibeyourdodostack.providers.models', return_value=[{'id': 'gpt-4.1'}, {'id': 'fixture-second-model'}]):
+        listed = api(f'/api/connections/{connection}/test', user=1, data={})
+    assert [row['id'] for row in listed['models']] == ['gpt-4.1', 'fixture-second-model']
+    assert len(next(c for c in api('/api/state', user=1)['connections'] if c['id'] == connection)['models']) == 2
 
     image = Image.new('RGB', (32, 32), 'green')
     output = io.BytesIO(); image.save(output, format='PNG')
@@ -128,6 +176,7 @@ try:
             if current['run']['state'] == 'waiting': break
             time.sleep(.05)
         assert current['run']['state'] == 'waiting', current
+        assert call(f'/api/connections/{connection}/remove', user=1, data={'confirmed': True})[0] == 400
         assert call('/api/state', user=0)[0] == 503
         assert call('/api/state', user=3)[0] == 503
         assert call('/', user=1)[0] == 503
@@ -144,6 +193,9 @@ try:
     assert call('/api/state', user=0)[0] == 200
     assert call(f'/api/runs/{run}', user=3)[0] == 404
     assert call(f'/api/runs/{run}/control', user=3, data={'action': 'resume'})[0] == 404
+    api(f'/api/connections/{connection}/remove', user=1, data={'confirmed': True})
+    assert api(f'/api/runs/{run}', user=1)['run']['state'] == 'cancelled'
+    assert api(f'/api/chats/{chat}', user=1)['messages']
     print('Vibe HTTP: admin-only access, CSRF/origin, account isolation, projects/chats, source revisions, attachments and maintenance controller passed')
 finally:
     if 'engine' in locals() and engine.worker and engine.worker.is_alive():

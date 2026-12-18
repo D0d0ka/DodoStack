@@ -22,11 +22,13 @@ from . import providers
 from .engine import Engine, ACTIVE, RESUMABLE
 from .filesystem import MAX_FILE, MAX_SOURCE, SourceTree, parts
 from .models import Repository, Problem, identifier, pack, text
+from .copilot_auth import DeviceLogin
 
 app = WebApplication(__name__)
 app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024
 app.admin_tab('VibeYourDodoStack', '/studio', prefixes=('admin_',), assets=('static',))
 repo = Repository(app.instance_path)
+device_login = DeviceLogin(repo)
 
 
 def bind_host(*, install_source=None, **host):
@@ -125,7 +127,10 @@ def admin_state():
     account = current_user.id
     with repo.store.transaction() as db:
         projects = [dict(row) for row in db.execute('SELECT * FROM projects WHERE account_id=? ORDER BY created DESC LIMIT 200', (account,))]
-        connections = [dict(row) for row in db.execute('SELECT id,name,provider,endpoint,models FROM connections WHERE account_id=? ORDER BY name LIMIT 100', (account,))]
+        connections = [dict(row) for row in db.execute('SELECT connections.id,name,provider,endpoint,models,connection_auth.expires AS auth_expires,'
+            "(SELECT client_id FROM copilot_logins WHERE copilot_logins.connection_id=connections.id AND state='connected' ORDER BY created DESC LIMIT 1) AS auth_client_id "
+            'FROM connections LEFT JOIN connection_auth ON connection_auth.connection_id=connections.id '
+            'WHERE account_id=? AND removed=0 ORDER BY name LIMIT 100', (account,))]
         active_run = db.execute("SELECT runs.id,runs.state,runs.chat_id,chats.project_id FROM runs JOIN chats ON "
             "chats.id=runs.chat_id WHERE runs.account_id=? AND runs.state IN ('queued','running','waiting','pausing','cancelling') "
             "ORDER BY runs.created DESC LIMIT 1", (account,)).fetchone()
@@ -135,6 +140,8 @@ def admin_state():
                  if service.id != request.service]
     return {'projects': projects, 'connections': connections, 'installed': installed,
             'providers': providers.LABELS, 'defaults': providers.DEFAULTS, 'active_run': dict(active_run) if active_run else None,
+            'templates': providers.templates(), 'copilot_login': device_login.pending(account),
+            'copilot_client_id': device_login.configured_client(),
             'can_install': bool(request.shared_user.get('is_owner')),
             'sandbox': engine().sandbox.status()}
 
@@ -158,7 +165,9 @@ def admin_connection_save():
             raise Problem('Finish or cancel jobs using this connection before changing it.')
     old_ref = None
     with repo.store.transaction() as db:
-        old = db.execute('SELECT secret_ref,provider FROM connections WHERE id=? AND account_id=?', (connection_id, current_user.id)).fetchone()
+        old = db.execute('SELECT secret_ref,provider FROM connections WHERE id=? AND account_id=? AND removed=0', (connection_id, current_user.id)).fetchone()
+    if data.get('id') and not old:
+        raise Problem('Connection not found.')
     if old and not key and old['provider'] != provider:
         raise Problem('Supply a new credential when changing the provider.')
     if provider != 'ollama' and not key and not old:
@@ -167,12 +176,16 @@ def admin_connection_save():
     try:
         with repo.store.transaction() as db:
             if old:
-                db.execute("UPDATE connections SET name=?,provider=?,endpoint=?,secret_ref=?,models='[]' WHERE id=? AND account_id=?",
-                    (name, provider, address, ref, connection_id, current_user.id))
+                changed = db.execute("UPDATE connections SET name=?,provider=?,endpoint=?,secret_ref=?,models='[]' WHERE id=? AND account_id=? AND removed=0",
+                    (name, provider, address, ref, connection_id, current_user.id)).rowcount
+                if not changed:
+                    raise Problem('Connection not found.')
                 if ref != old['secret_ref']:
                     old_ref = old['secret_ref']
+                if key:
+                    db.execute('DELETE FROM connection_auth WHERE connection_id=?', (connection_id,))
             else:
-                if db.execute('SELECT count(*) FROM connections WHERE account_id=?', (current_user.id,)).fetchone()[0] >= 100:
+                if db.execute('SELECT count(*) FROM connections WHERE account_id=? AND removed=0', (current_user.id,)).fetchone()[0] >= 100:
                     raise Problem('Connection limit reached.')
                 db.execute('INSERT INTO connections(id,account_id,name,provider,endpoint,secret_ref) VALUES (?,?,?,?,?,?)',
                            (connection_id, current_user.id, name, provider, address, ref))
@@ -185,13 +198,51 @@ def admin_connection_save():
     return {'id': connection_id}
 
 
+@app.post('/api/connections/<connection_id>/remove')
+@endpoint
+def admin_connection_remove(connection_id):
+    if body().get('confirmed') is not True:
+        raise Problem('Confirm removal of this saved connection.')
+    with device_login.lock, engine().lock:
+        repo.remove_connection(current_user.id, connection_id)
+    return {'message': 'Connection and its saved credential removed. Projects and conversations are preserved.'}
+
+
+@app.post('/api/copilot/login')
+@endpoint
+def admin_copilot_login():
+    data = body()
+    target_id = data.get('connection_id', '')
+    if not isinstance(target_id, str) or (target_id and not re.fullmatch('[a-f0-9]{32}', target_id)):
+        raise Problem('Invalid connection reference.')
+    return device_login.begin(current_user.id, request.identity.accounts.session_version(current_user.id),
+                              data.get('name'), data.get('client_id', ''), target_id)
+
+
+@app.post('/api/copilot/login/<flow_id>/poll')
+@endpoint
+def admin_copilot_poll(flow_id):
+    account = current_user.id
+    version = request.identity.accounts.session_version(account)
+    return device_login.poll(account, version, flow_id,
+        authorized=lambda: engine().authorized(account, version))
+
+
+@app.post('/api/copilot/login/<flow_id>/cancel')
+@endpoint
+def admin_copilot_cancel(flow_id):
+    return device_login.cancel(current_user.id, flow_id)
+
+
 @app.post('/api/connections/<connection_id>/test')
 @endpoint
 def admin_connection_test(connection_id):
     connection = repo.connection(current_user.id, connection_id, secret=True)
     result = [item for item in providers.models(connection) if repo.redact(item['id']) == item['id']]
     with repo.store.transaction() as db:
-        db.execute('UPDATE connections SET models=? WHERE id=? AND account_id=?', (pack(result), connection_id, current_user.id))
+        changed = db.execute('UPDATE connections SET models=? WHERE id=? AND account_id=? AND removed=0', (pack(result), connection_id, current_user.id)).rowcount
+        if not changed:
+            raise Problem('Connection not found.')
     return {'models': result, 'message': 'Model listing succeeded. No inference request was made.'}
 
 
@@ -297,7 +348,7 @@ def admin_chat(chat_id):
     chat = owned_chat(chat_id)
     with repo.store.transaction() as db:
         rows = db.execute('SELECT id,body FROM messages WHERE chat_id=? ORDER BY id LIMIT 500', (chat_id,)).fetchall()
-        runs = [dict(row) for row in db.execute('SELECT id,state,model,created,code,approval FROM runs WHERE chat_id=? ORDER BY created DESC LIMIT 40', (chat_id,))]
+        runs = [dict(row) for row in db.execute('SELECT id,state,model,connection_id,created,code,approval FROM runs WHERE chat_id=? ORDER BY created DESC LIMIT 40', (chat_id,))]
         attachments = [dict(row) for row in db.execute('SELECT id,name,mime,size FROM attachments WHERE chat_id=? ORDER BY created', (chat_id,))]
     messages = []
     for row in rows:
@@ -305,6 +356,7 @@ def admin_chat(chat_id):
         value.pop('images', None)
         value.pop('_gemini', None)
         value.pop('_openai', None)
+        value.pop('_chat', None)
         messages.append({'id': row['id'], **value})
     return {'chat': chat, 'messages': messages, 'runs': runs, 'attachments': attachments}
 

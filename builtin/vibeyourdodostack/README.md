@@ -4,6 +4,10 @@ An administrator-only DodoStack workshop for creating service projects with a
 supervised AI agent. Each private project has a shared source tree, project
 instructions, multiple conversations, attachments and durable job history.
 
+Providers: OpenAI, Anthropic, Google Gemini, OpenRouter, GroqCloud, OpenCode Zen
+(Console), local/cloud Ollama and optional GitHub Copilot. Configure and test each
+connection in **AI connections**; see [provider setup](docs/providers.md).
+
 ## Install
 
 This directory is bundled service source, available in **Admin → Service Store**.
@@ -35,15 +39,36 @@ to the initiating shared account, including between owners.
 
 ## Use
 
-1. Open **AI connections**, save a provider credential and **Test & list models**.
+The studio uses an OpenCode-inspired dark workspace: collapsible projects and
+conversations on the left, a scrolling conversation in the center, a docked
+composer with model controls, and a source editor on the right. On mobile the
+sidebar and source editor open as panels. The top **Workspace** menu keeps
+DodoStack administration links accessible. **Model capabilities** expands the
+selected model’s details; required capability confirmations stay visible.
+
+1. Open **AI connections**, choose a provider template, save a credential and
+   use its **Edit → Test & list models** action. Templates fill the name, official
+   endpoint and authentication guidance; private keys remain yours to supply.
+   Every save from a template creates another connection. Existing providers stay
+   in **Saved connections** and in the conversation picker. Use **Edit** to change
+   a saved connection, or **New connection** to add another account/provider.
    This checks model discovery without an inference request. See the provider
    guide for Copilot's runtime model-listing authentication.
+   Copilot also offers **Connect with GitHub**: open the verification link, enter
+   the displayed one-time code and authorize your OAuth app. See the provider
+   guide for the one-time Client ID setup; no API token is copied into the browser.
+   To remove a saved connection, choose **Remove** on its card and confirm. Its
+   saved credential and pending GitHub reconnections are removed; projects,
+   conversations and completed job history remain. Finish or cancel unfinished
+   jobs using the connection first. Removal does not revoke a key at its provider.
 2. Create a project from the DodoStack template (a bundled starter is used if the
    optional template submodule is absent), or copy an installed service's
    source. Live databases, configuration and media are excluded. Copying is not
    editing the running installation.
-3. Add project instructions and a conversation. Choose a connection/model and
-   approval policy. Unknown model capabilities require explicit verification;
+3. Add project instructions and a conversation. Choose a connection, press
+   **Load models**, then select a model from its dropdown and an approval policy.
+   **Refresh** updates the model list without an inference request; cached lists
+   and the last model selected for each connection remain available. Unknown model capabilities require explicit verification;
    unsupported image inputs are rejected rather than silently discarded.
 4. Describe the change and optionally attach files. Supported images are decoded,
    resized and normalized to PNG, removing source metadata; code, Markdown, JSON,
