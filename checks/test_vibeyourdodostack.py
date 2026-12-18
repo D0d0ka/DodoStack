@@ -179,6 +179,64 @@ class EngineTests(Temporary):
         self.updates.operation.release()
         return self.repo.run(1, run_id)
 
+    def test_copilot_completes_reads_edits_answers_denials_and_checks_in_one_request(self):
+        from builtin.vibeyourdodostack import copilot_runtime
+        results = []
+        with self.repo.store.transaction() as db:
+            db.execute("UPDATE connections SET provider='copilot',endpoint='' WHERE id=?", (self.connection_id,))
+        def managed(**data):
+            self.assertNotIn(self.key, data['history'])
+            action = data['on_tool']
+            def call(name, args):
+                result = action({'id':'native-' + str(len(results)), 'name':name, 'args':args})
+                self.assertNotIn(self.key, result)
+                results.append(result)
+                return result
+            self.assertIn('README.md', call('list_files', {'scope':'project'}))
+            source = json.loads(call('read_file', {'scope':'project', 'path':'README.md'}))
+            call('write_file', {'path':'README.md', 'content':'Completed ' + self.key, 'expected':source['revision']})
+            self.assertEqual(call('ask_user', {'question':'Choose a color'}), 'Blue')
+            call('write_file', {'path':'denied.py', 'content':'VALUE=1', 'expected':'new'})
+            self.assertIn('User denied', call('write_file', {'path':'DENIED.py', 'content':'VALUE=2', 'expected':'new'}))
+            call('run_checks', {'command':'python -m unittest'})
+            return {'content':'Completed and checked ' + self.key}
+        with patch.object(copilot_runtime, 'request', side_effect=managed) as remote, \
+             patch.object(self.engine.sandbox, 'run', return_value={'exit_code':0,'output':'Fixture passed'}) as check:
+            run_id = self.engine.start(1, self.chat_id, self.connection_id, 'fixture-model', 'Finish the app', 'mutations')
+            write = self.pending(run_id, 'write_file')
+            self.assertEqual(self.tree.read('README.md'), b'Initial\n')
+            self.engine.decision(1, run_id, write['id'], 'approve')
+            question = self.pending(run_id, 'ask_user')
+            self.engine.decision(1, run_id, question['id'], 'answer', 'Blue')
+            denied = self.pending(run_id, 'write_file')
+            self.engine.decision(1, run_id, denied['id'], 'deny')
+            checks = self.pending(run_id, 'run_checks')
+            self.engine.decision(1, run_id, checks['id'], 'approve')
+            self.assertEqual(self.done(run_id)['state'], 'done')
+            remote.assert_called_once()
+            check.assert_called_once()
+        self.assertEqual(len(results), 7)
+        self.assertEqual(self.tree.read('README.md'), b'Completed [credential removed]')
+        self.assertNotIn('denied.py', self.tree.files())
+        self.assertNotIn('DENIED.py', self.tree.files())
+
+    def test_copilot_duplicate_tool_id_fails_without_replaying_or_reprompting(self):
+        from builtin.vibeyourdodostack import copilot_runtime
+        with self.repo.store.transaction() as db:
+            db.execute("UPDATE connections SET provider='copilot',endpoint='' WHERE id=?", (self.connection_id,))
+        def managed(**data):
+            call = {'id':'duplicate', 'name':'write_file', 'args':{'path':'once.py','content':'VALUE=1','expected':'new'}}
+            data['on_tool'](call)
+            data['on_tool'](call)
+            self.fail('Duplicate action should terminate the request')
+        with patch.object(copilot_runtime, 'request', side_effect=managed) as remote:
+            run_id = self.engine.start(1, self.chat_id, self.connection_id, 'fixture-model', 'Finish', 'auto')
+            self.assertEqual(self.done(run_id)['state'], 'failed')
+            remote.assert_called_once()
+        self.assertEqual(self.tree.read('once.py'), b'VALUE=1')
+        with self.repo.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM calls WHERE run_id=?', (run_id,)).fetchone()[0], 1)
+
     def test_real_loop_approvals_questions_revisions_and_secret_redaction(self):
         responses = iter([
             {'role': 'assistant', 'text': 'Creating a view', 'calls': [{'id': 'w1', 'name': 'write_file', 'args': {'path': 'view.py', 'content': 'VALUE = 1\n', 'expected': 'new'}}]},
@@ -292,6 +350,52 @@ class EngineTests(Temporary):
             check = db.execute("SELECT result FROM calls WHERE run_id=? AND name='run_checks'", (run_id,)).fetchone()[0]
         self.assertEqual(search, '[]')
         self.assertIn('indirectly read', check)
+
+    def test_batch_and_slice_reads_share_denials_with_single_reads(self):
+        responses = iter([
+            {'role':'assistant','text':'','calls':[{'id':'batch','name':'read_files','args':{'scope':'project','paths':['README.md']}}]},
+            {'role':'assistant','text':'','calls':[
+                {'id':'slice','name':'read_file_slice','args':{'scope':'project','path':'README.md','offset':0,'limit':100}},
+                {'id':'single','name':'read_file','args':{'scope':'project','path':'README.md'}},
+                {'id':'batch2','name':'read_files','args':{'scope':'project','paths':['README.md','other.py']}}]},
+            {'role':'assistant','text':'Done','calls':[]}])
+        run_id = self.start(lambda *args:next(responses))
+        self.engine.decision(1,run_id,self.pending(run_id,'read_files')['id'],'deny')
+        self.assertEqual(self.done(run_id)['state'],'done')
+        with self.repo.store.transaction() as db:
+            results = [row[0] for row in db.execute('SELECT result FROM calls WHERE run_id=?',(run_id,))]
+        self.assertEqual(len(results),4)
+        self.assertTrue(all(result.startswith('User denied') for result in results))
+
+    def test_new_check_recipes_cannot_bypass_a_denied_check(self):
+        responses = iter([
+            {'role':'assistant','text':'','calls':[{'id':'tests','name':'run_tests','args':{'directory':'.','pattern':'test_*.py'}}]},
+            {'role':'assistant','text':'','calls':[
+                {'id':'js','name':'check_javascript','args':{}},
+                {'id':'smoke','name':'smoke_test','args':{'cases':[{'method':'GET','path':'/','actor':'member','status':200}]}},
+                {'id':'shell','name':'run_checks','args':{'command':'echo changed'}}]},
+            {'role':'assistant','text':'Done','calls':[]}])
+        with patch.object(self.engine.sandbox,'probe',side_effect=AssertionError('Denied checks must not execute')), \
+             patch.object(self.engine.sandbox,'run',side_effect=AssertionError('Denied checks must not execute')):
+            run_id = self.start(lambda *args:next(responses))
+            self.engine.decision(1,run_id,self.pending(run_id,'run_tests')['id'],'deny')
+            self.assertEqual(self.done(run_id)['state'],'done')
+        with self.repo.store.transaction() as db:
+            self.assertEqual(db.execute("SELECT count(*) FROM calls WHERE run_id=? AND result LIKE 'User denied%'",(run_id,)).fetchone()[0],4)
+
+    def test_large_tool_results_keep_valid_json_and_explicit_truncation(self):
+        replies = []
+        def responder(connection,model,system,history,tools,delta,checkpoint):
+            if not replies:
+                replies.append(True)
+                return {'role':'assistant','text':'','calls':[{'id':'output','name':'run_checks','args':{'command':'fixture'}}]}
+            result = json.loads(history[-1]['text'])
+            self.assertTrue(result['truncated'])
+            self.assertLessEqual(len(history[-1]['text']),180000)
+            return {'role':'assistant','text':'Output limit reported','calls':[]}
+        with patch.object(self.engine.sandbox,'run',return_value={'output':'\\'*160000,'exit_code':0}):
+            run_id = self.start(responder,approval='auto')
+            self.assertEqual(self.done(run_id)['state'],'done')
 
     def test_pause_resume_requires_fresh_approval_and_never_replays_on_restart(self):
         responses = iter([
@@ -422,14 +526,14 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(providers.model_capabilities('openrouter', 'no-tools', {
             'supported_parameters': [], 'architecture': {'input_modalities': ['text']}})['tools'])
 
-    def test_copilot_managed_bridge_keeps_proposals_in_local_approval_engine(self):
+    def test_copilot_managed_bridge_keeps_tools_in_local_approval_engine(self):
         from builtin.vibeyourdodostack import copilot_runtime
-        content = pack({'text': 'A proposal', 'calls': [{'name': 'write_file',
-            'args': {'path': 'app.py', 'content': 'VALUE=1\n', 'expected': 'new'}}]})
-        with patch.object(copilot_runtime, 'request', return_value={'content': content}) as managed:
+        action = lambda call: 'Local result'
+        with patch.object(copilot_runtime, 'request', return_value={'content': 'Completed'}) as managed:
             result = providers.complete({'provider': 'copilot', 'key': 'fixture-copilot-token'}, 'fixture', 'System',
-                [{'role': 'user', 'text': 'Build'}], [], lambda value: None, lambda: None)
-        self.assertEqual(result['calls'][0]['name'], 'write_file')
+                [{'role': 'user', 'text': 'Build'}], [], lambda value: None, lambda: None, on_tool=action)
+        self.assertEqual(result, {'role':'assistant', 'text':'Completed', 'calls':[]})
+        self.assertIs(managed.call_args.kwargs['on_tool'], action)
         self.assertEqual(managed.call_args.kwargs['key'], 'fixture-copilot-token')
         self.assertNotIn('fixture-copilot-token', managed.call_args.kwargs['history'])
         self.assertNotIn('fixture-copilot-token', managed.call_args.kwargs['instructions'])
@@ -452,27 +556,27 @@ class ProviderTests(unittest.TestCase):
         self.assertFalse(providers.model_capabilities('copilot', 'any')['images'])
         self.assertTrue(providers.model_capabilities('ollama', 'fixture', {'capabilities': ['tools', 'vision']})['images'])
 
-    def test_copilot_structured_actions_and_rejection_of_ambiguous_output(self):
+    def test_copilot_never_extracts_actions_from_final_text_or_uses_legacy_fallback(self):
         from builtin.vibeyourdodostack import copilot_runtime
         from builtin.vibeyourdodostack.tools import DEFINITIONS
         envelope = pack({'text': 'Read source', 'calls': [{'name': 'list_files', 'args': {'scope': 'project'}}]})
-        for content in (envelope, '\n```json\n' + envelope + '\n```\n', pack({'text': 'Done', 'calls': []})):
+        for content in ('Completed', envelope, '\n```json\n' + envelope + '\n```\n'):
             with self.subTest(content=content), patch.object(copilot_runtime, 'request', return_value={'content': content}) as managed:
-                result = providers.complete({'provider': 'copilot'}, 'fixture', 'System', [], DEFINITIONS, lambda x: None, lambda: None)
-                self.assertIn(result['text'], ('Read source', 'Done'))
-                schema = managed.call_args.kwargs['response_schema']
-                self.assertFalse(schema['additionalProperties'])
-                self.assertEqual(schema['properties']['calls']['maxItems'], 1)
-                variants = schema['properties']['calls']['items']['anyOf']
-                self.assertEqual([v['properties']['args'] for v in variants], [t['parameters'] for t in DEFINITIONS])
-                self.assertIn('overrides native-tool instructions', managed.call_args.kwargs['instructions'])
-        for content in ('Hello', 'Here is JSON: ' + envelope, envelope + envelope, 'null', '[]',
-                        pack({'text': 'Partial', 'calls': [{'name': 'read_file'}]}),
-                        pack({'text': 'Too many', 'calls': [{'name': 'list_files', 'args': {}}] * 2}),
-                        pack({'text': 'Invalid', 'calls': [{'name': '', 'args': {}}]})):
+                result = providers.complete({'provider': 'copilot'}, 'fixture', 'System', [], DEFINITIONS,
+                    lambda x: None, lambda: None, on_tool=lambda call: 'Approved result')
+                self.assertEqual(result['text'], content)
+                self.assertEqual(result['calls'], [])
+                self.assertNotIn('response_schema', managed.call_args.kwargs)
+                self.assertEqual(managed.call_args.kwargs['tools'], DEFINITIONS)
+        for content in ('', None, []):
             with self.subTest(content=content), patch.object(copilot_runtime, 'request', return_value={'content': content}):
-                with self.assertRaisesRegex(Problem, 'invalid action envelope'):
-                    providers.complete({'provider': 'copilot'}, 'fixture', '', [], DEFINITIONS, lambda x: None, lambda: None)
+                with self.assertRaisesRegex(Problem, 'without a final'):
+                    providers.complete({'provider': 'copilot'}, 'fixture', '', [], DEFINITIONS,
+                        lambda x: None, lambda: None, on_tool=lambda call: '')
+        with patch.object(copilot_runtime, 'request') as managed:
+            with self.assertRaisesRegex(Problem, 'requires the supervised'):
+                providers.complete({'provider':'copilot'}, 'fixture', '', [], DEFINITIONS, lambda x:None, lambda:None)
+            managed.assert_not_called()
 
     def test_http_endpoint_secrets_and_missing_copilot_are_not_fake_success(self):
         for provider in ('openai', 'anthropic', 'gemini', 'ollama_cloud', 'openrouter', 'groq', 'opencode'):
@@ -903,6 +1007,29 @@ class LocalPublicationTests(Temporary):
             project_definition(self.directory)
         page.write_text('{% for file in files %}{{ file }}{% endfor %}')
         self.assertEqual(project_definition(self.directory).id, 'generated')
+
+    def test_agent_static_validation_reports_fixable_errors_without_execution_or_container(self):
+        from types import SimpleNamespace
+        from builtin.vibeyourdodostack.tools import Tools
+        tools = Tools(SimpleNamespace(project_dir=lambda _:self.directory), 'project', 'chat',
+                      WorkspaceSource(self.root), SimpleNamespace())
+        result = tools.execute('validate_project', {}, lambda:None)
+        self.assertTrue(result['valid'])  # app.py would raise if imported
+        self.assertFalse(result['runtime_tested'])
+        (self.directory / 'app.py').write_text('invalid python !')
+        result = tools.execute('validate_project', {}, lambda:None)
+        self.assertFalse(result['valid'])
+        self.assertIn('Invalid Python', result['error'])
+        (self.directory / 'app.py').write_text('raise RuntimeError("never import")\n')
+        templates = self.directory / 'templates'
+        templates.mkdir()
+        (templates / 'index.html').write_text('{% if %}')
+        result = tools.execute('validate_project', {}, lambda:None)
+        self.assertFalse(result['valid'])
+        self.assertIn('Invalid template', result['error'])
+        tools.blocked_reads.add(('project', 'app.py'))
+        with self.assertRaisesRegex(Problem, 'after a read was denied'):
+            tools.execute('validate_project', {}, lambda:None)
 
     def publish(self, installed=''):
         self.store.start_local_source(self.directory, source_revision(self.source()), installed)

@@ -17,13 +17,31 @@ service store and marks unfinished work interrupted.
   pre-enqueue connection check prevent removal/start/reconnect races.
 - `filesystem.py`: bounded descriptor-relative source access, source inventory.
 - `providers.py`: canonical history conversion, official HTTP streaming APIs and
-  managed tool-free SDK bridge. No provider owns tools or a filesystem.
+  managed SDK local-tool bridge. No provider owns a host filesystem.
   OpenRouter/GroqCloud use Chat Completions, including fragmented tool calls and
   server-side reasoning continuity. OpenCode Zen selects a fixed official native
   API path from catalog protocol metadata; that protocol is pinned in the run's
   capabilities and retained through explicit capability verification/resume.
 - `tools.py`: declared schemas, validation, read/write/asset/check actions.
+  `validate_project` reuses publication's manifest/Python/Jinja static checks
+  without importing generated code or needing a container. Denied source reads
+  block this whole-project scan too. Runtime verification still uses the sandbox.
+  Recursive bounded schemas support batch reads, source slices, exact replacements
+  and HTTP case arrays. Read aliases share canonical target guards; every
+  execution recipe shares the existing whole-check denial guard. Large source
+  results use explicit offsets; any other oversized result becomes a valid JSON
+  truncation envelope, never a sliced/incomplete JSON document.
+- `quality.py`: AST/Jinja source audit for conventional package layouts, missing
+  dependencies/references and completion warnings. It never imports project code.
 - `sandbox.py`: unprivileged disposable copies in a networkless container.
+  Fixed recipes copy trusted `check_runner.py` and bounded JSON configuration
+  beside the source snapshot. Model values remain data files, outside shell
+  command interpolation. Runtime recipes keep the ordinary approval/cancellation
+  path and 90-second limit. Reports cannot pass when their process fails or the
+  final report is missing. `check_runner.py` runs unittest/Node/handler probes;
+  it never starts a host listener. Handler smoke checks seed temporary accounts,
+  use real shared identities with separate fixture clients, StrictUndefined and
+  explicit response assertions. Fresh checks never reuse mutable runtime data.
 - `engine.py`: durable agent loop, approvals, answers, pause/resume and revocation.
 - `static/studio.js`: escaped DOM rendering, event cursors, decisions, heartbeat
   and selection references. No credentials in persistent browser storage.
@@ -49,7 +67,8 @@ streams never create calls. Questions use the same persistent pending records.
 Limits: 200 projects/account, 200 chats/project, 100 connections/account,
 100 attachments/chat, 8 selected attachments/turn, 512 KiB/source file, 3,000 source
 files/tree, 40 MiB/source snapshot/export, 500 messages/conversation, 6 MiB/context,
-8 native calls/model turn, 60 model turns/execution, 45 minutes/job and a
+8 native calls/HTTP model turn, 60 model turns/execution (Copilot: one SDK user
+send, up to 240 local actions), 45 minutes/job and a
 five-minute browser heartbeat timeout. Limits stop work with actionable errors;
 history is never silently truncated across a function-call boundary.
 
@@ -103,6 +122,11 @@ composer dock, outside its form, so they remain visible while the thread scrolls
   bounds IPC, scrubs environment and terminates on cancellation. It never gives
   the runtime host-process privileges. `copilot_worker.py` runs SDK empty mode
   with explicit per-account authentication and rejecting native permissions.
+  Only declared custom tools are enabled: their handlers forward requests over
+  a bounded JSON-lines pipe, never execute them. The parent records each request
+  and processes it through the same approvals/questions/denials as HTTP tools.
+  Results continue the live SDK turn without a new user send. Explicit resume
+  starts a fresh SDK turn; failed inference is never automatically retried.
 - `copilot_isolation.py` applies Seatbelt/Landlock; `copilot_proxy.py` is the
   authenticated, public-DNS-checked Copilot-only network broker. The helper has
   read-only runtime/dependency access and a disposable writable directory. No

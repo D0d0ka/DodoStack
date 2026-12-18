@@ -39,8 +39,13 @@ Landlock ABI 4+), not an unrestricted SDK inside the host. It cannot read host
 source/runtime data or inherit host credentials. Only its explicit account token
 crosses stdin. A per-helper authenticated broker allows only documented Copilot
 API/auth hosts, checks public DNS addresses and never logs tunnel contents.
-Native SDK tools, hooks, skills, discovery, MCP and ambient login are disabled.
-JSON actions remain proposals to the same local authorization/approval engine.
+Built-in SDK tools, repository/host hooks, skills, discovery, MCP and ambient
+login are disabled. The exact custom-tool allowlist forwards complete requests
+over bounded JSON-lines IPC to the same local authorization/approval engine.
+The helper receives only the result of an authorized local action. SDK permission
+skipping for these forwarding tools never bypasses the host's approval policy.
+The parent serializes actions, rejects duplicate IDs and terminates the helper on
+cancellation or malformed protocol data. No model text is interpreted as actions.
 There is no unrestricted fallback when isolation is unavailable. See provider
 docs for platform limits; this is not protection against kernel/runtime exploits.
 
@@ -55,6 +60,14 @@ tools for the rest of the job; denied checks block all check commands in that jo
 Case/Unicode aliases and path traversal cannot rename a denied target. Denied
 source reads are also excluded from searches; checks are unavailable for the
 remainder of that job because they could indirectly read the denied source.
+Batch reads and slices retain the same canonical per-file guards. A denied batch
+blocks its targets through single-file aliases too. Exact replacements share the
+write/delete guard and reject stale/ambiguous matches before writing. Audits and
+all check recipes refuse to run after any source-read denial; changing recipe
+names or commands cannot bypass a denied check. Static scans never import apps.
+Runtime recipes run only inside the existing source-copy container. Their JSON
+configuration is a bounded read-only input file, never interpolated into shell
+commands; no new network, dependency-install or host-execution capability exists.
 A new job is a new explicit
 user authorization, not an automatic retry.
 

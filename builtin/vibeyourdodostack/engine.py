@@ -15,11 +15,12 @@ from .filesystem import WorkspaceSource
 from .models import Problem, identifier, pack, text
 from .sandbox import Sandbox
 from .publication import PROJECT_LAYOUT
-from .tools import Tools, DEFINITIONS, MUTATIONS, validate, canonical
+from .tools import Tools, DEFINITIONS, MUTATIONS, validate, guard_keys, read_targets
 
 ACTIVE = {'queued', 'running', 'waiting', 'pausing', 'cancelling'}
 RESUMABLE = {'paused', 'interrupted'}
 MAX_STEPS = 60
+MAX_COPILOT_CALLS = 240
 MAX_JOB_SECONDS = 45 * 60
 IDLE_SECONDS = 5 * 60
 
@@ -283,7 +284,10 @@ class Engine:
                             if cut:
                                 self.repo.event(run_id, 'delta', {'text': buffer[:cut]})
                                 buffer = buffer[cut:]
-                    result = providers.complete(connection, run['model'], system, history, DEFINITIONS, delta, checkpoint)
+                    options = {}
+                    if connection['provider'] == 'copilot':
+                        options['on_tool'] = lambda call: self.copilot_tool(run, tools, call, checkpoint)
+                    result = providers.complete(connection, run['model'], system, history, DEFINITIONS, delta, checkpoint, **options)
                     checkpoint()
                     result = json.loads(self.repo.redact(pack(result)))
                     if buffer:
@@ -310,6 +314,33 @@ class Engine:
         with self.repo.store.transaction() as db:
             db.execute('UPDATE runs SET state=? WHERE id=?', (state, run_id))
 
+    def copilot_tool(self, run, tools, call, checkpoint):
+        """A live SDK turn uses exactly the same durable approval path."""
+        checkpoint()
+        if (not isinstance(call, dict) or set(call) != {'id', 'name', 'args'}
+                or not isinstance(call['id'], str) or not 1 <= len(call['id']) <= 200
+                or not isinstance(call['name'], str)):
+            raise Problem('Copilot returned an invalid local tool request.')
+        call = json.loads(self.repo.redact(pack(call)))
+        validate(call['name'], call['args'])
+        with self.repo.store.transaction() as db:
+            count = db.execute('SELECT count(*) FROM calls WHERE run_id=?', (run['id'],)).fetchone()[0]
+            duplicate = db.execute('SELECT 1 FROM calls WHERE run_id=? AND provider_id=?', (run['id'], call['id'])).fetchone()
+            messages = db.execute('SELECT count(*) FROM messages WHERE chat_id=?', (run['chat_id'],)).fetchone()[0]
+        if duplicate:
+            raise Problem('Copilot repeated a tool reference. No action was replayed.')
+        if count >= MAX_COPILOT_CALLS or messages >= 497:
+            raise Problem('This job reached its local action/history limit. Review progress before continuing.')
+        self.record_response(run, {'role': 'assistant', 'text': '', 'calls': [call]}, tools)
+        self.process_calls(run, tools, checkpoint)
+        checkpoint()
+        with self.repo.store.transaction() as db:
+            row = db.execute("SELECT result FROM calls WHERE run_id=? AND provider_id=? AND state='complete'",
+                (run['id'], call['id'])).fetchone()
+        if row is None:
+            raise Problem('The local tool did not finish. No action was replayed.')
+        return self.repo.redact(row['result'])
+
     def record_response(self, run, result, tools):
         calls = []
         seen = set()
@@ -329,17 +360,18 @@ class Engine:
     def process_calls(self, run, tools, checkpoint):
         with self.repo.store.transaction() as db:
             calls = [dict(row) for row in db.execute("SELECT * FROM calls WHERE run_id=? AND state!='complete' ORDER BY created,id", (run['id'],))]
-            denied = {row[0] for row in db.execute("SELECT guard FROM calls WHERE run_id=? AND state IN ('denied','complete') AND result LIKE 'User denied%'", (run['id'],))}
-            denied_reads = db.execute("SELECT args FROM calls WHERE run_id=? AND name='read_file' AND "
+            denied = {key for row in db.execute("SELECT guard FROM calls WHERE run_id=? AND state IN ('denied','complete') AND result LIKE 'User denied%'", (run['id'],)) for key in guard_keys(row[0])}
+            denied_reads = db.execute("SELECT name,args FROM calls WHERE run_id=? AND name IN ('read_file','read_files','read_file_slice') AND "
                 "state IN ('denied','complete') AND result LIKE 'User denied%'", (run['id'],)).fetchall()
-        tools.blocked_reads.update((json.loads(row[0])['scope'], canonical(json.loads(row[0])['path'])) for row in denied_reads)
+        tools.blocked_reads.update(target for row in denied_reads for target in read_targets(row['name'], json.loads(row['args'])))
         for call in calls:
             checkpoint()
             args = json.loads(call['args'])
             name = call['name']
             if call['state'] == 'uncertain':
                 raise Problem('An interrupted action has an unknown outcome. Review and cancel this job before continuing.')
-            if call['guard'] in denied:
+            if guard_keys(call['guard']) & denied:
+                tools.blocked_reads.update(read_targets(name, args))
                 self.complete_call(run, call, 'User denied this target for the remainder of this job. Do not retry it.')
                 continue
             auto = name != 'ask_user' and (run['approval'] == 'auto' or
@@ -357,9 +389,8 @@ class Engine:
                     time.sleep(0.2)
                 self.set_state(run['id'], 'running')
             if call['state'] == 'denied':
-                denied.add(call['guard'])
-                if name == 'read_file':
-                    tools.blocked_reads.add((args['scope'], canonical(args['path'])))
+                denied.update(guard_keys(call['guard']))
+                tools.blocked_reads.update(read_targets(name, args))
                 self.complete_call(run, call, call['result'])
                 continue
             if call['state'] == 'answered':
@@ -378,7 +409,14 @@ class Engine:
                 raise Problem('The agent needs a host change. Review its explanation and use a separate trusted developer task.')
 
     def complete_call(self, run, call, result):
-        result = self.repo.redact(result)[:180_000]
+        result = self.repo.redact(result)
+        if len(result) > 180_000:
+            excerpt = result[:80000]
+            result = pack({'truncated': True, 'excerpt': excerpt,
+                'message': 'Tool output exceeded the result limit. Read source slices or narrow check output before continuing.'})
+            while len(result) > 180_000:
+                excerpt = excerpt[:len(excerpt) // 2]
+                result = pack({'truncated': True, 'excerpt': excerpt, 'message': 'Tool output exceeded the result limit.'})
         with self.repo.store.transaction() as db:
             db.execute("UPDATE calls SET state='complete',result=? WHERE id=?", (result, call['id']))
             self.repo.message(db, run['chat_id'], run['id'], {'role': 'tool', 'call_id': call['provider_id'],

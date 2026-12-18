@@ -1,6 +1,7 @@
 """Typed, bounded agent actions. There is deliberately no host shell tool."""
 import hashlib
 import json
+import re
 import unicodedata
 
 from .filesystem import MAX_FILE, SourceTree, parts
@@ -13,19 +14,53 @@ def definition(name, description, properties, required):
 
 
 STRING = {'type': 'string'}
+SCOPE = {'type': 'string', 'enum': ['project', 'workspace']}
+PATHS = {'type': 'array', 'items': STRING, 'minItems': 1, 'maxItems': 8}
+CASE = {'type': 'object', 'properties': {
+    'method': {'type': 'string', 'enum': ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']},
+    'path': STRING, 'actor': {'type': 'string', 'enum': ['guest', 'member', 'other', 'owner']},
+    'status': {'type': 'integer', 'minimum': 100, 'maximum': 599},
+    'data': {'type': 'object', 'maxProperties': 40, 'additionalProperties': {'type': 'string', 'maxLength': 4000}},
+    'csrf': {'type': 'string', 'enum': ['valid', 'missing', 'invalid']},
+    'headers': {'type': 'object', 'maxProperties': 10, 'additionalProperties': {'type': 'string', 'maxLength': 1000}},
+    'contains': {'type': 'array', 'items': {'type': 'string', 'maxLength': 2000}, 'maxItems': 8},
+    'excludes': {'type': 'array', 'items': {'type': 'string', 'maxLength': 2000}, 'maxItems': 8}},
+    'required': ['method', 'path', 'actor', 'status'], 'additionalProperties': False}
 DEFINITIONS = [
     definition('list_files', 'List project source, or the sanitized DodoStack source inventory.',
                {'scope': {'type': 'string', 'enum': ['project', 'workspace']}}, ['scope']),
     definition('read_file', 'Read bounded UTF-8 source. Returns the SHA-256 revision required for writes/deletes.',
                {'scope': {'type': 'string', 'enum': ['project', 'workspace']}, 'path': STRING}, ['scope', 'path']),
+    definition('read_files', 'Read up to eight source files together, including revisions. Large files return excerpts; '
+               'continue with read_file_slice using next_offset.', {'scope': SCOPE, 'paths': PATHS}, ['scope', 'paths']),
+    definition('read_file_slice', 'Read a UTF-8 source slice by character offset, retaining the whole-file revision. '
+               'Follow next_offset until truncated=false.', {'scope': SCOPE, 'path': STRING,
+               'offset': {'type': 'integer', 'minimum': 0, 'maximum': MAX_FILE},
+               'limit': {'type': 'integer', 'minimum': 1, 'maximum': 32000}}, ['scope', 'path', 'offset', 'limit']),
     definition('search_files', 'Find literal text in sanitized UTF-8 source. Up to 50 matches.',
                {'scope': {'type': 'string', 'enum': ['project', 'workspace']}, 'query': STRING}, ['scope', 'query']),
     definition('write_file', 'Create or replace a project source file. Read first; use expected="new" only for new files.',
                {'path': STRING, 'content': STRING, 'expected': STRING}, ['path', 'content', 'expected']),
+    definition('replace_text', 'Replace exactly one literal occurrence in a project file using its current revision. '
+               'Preserves unrelated source; ambiguous, missing or stale matches do not write.',
+               {'path': STRING, 'expected': STRING, 'old': STRING, 'new': STRING}, ['path', 'expected', 'old', 'new']),
     definition('delete_file', 'Delete one reviewed project source file using its current SHA-256 revision.',
                {'path': STRING, 'expected': STRING}, ['path', 'expected']),
     definition('copy_attachment', 'Copy a conversation attachment into this project as an application asset.',
                {'attachment_id': STRING, 'path': STRING, 'expected': STRING}, ['attachment_id', 'path', 'expected']),
+    definition('validate_project', 'Statically validate the root manifest, Python and Jinja source without executing it. '
+               'Use before finishing; this works even when the check container is unavailable. Not a runtime test.', {}, []),
+    definition('audit_project', 'Find missing templates/assets/local imports, unknown Dodo API imports, starter leftovers '
+               'and template-context/endpoint warnings without executing generated code. Reports errors and warnings separately.', {}, []),
+    definition('check_environment', 'Report availability of the isolated check image and supported checks. No generated code runs.', {}, []),
+    definition('run_tests', 'Discover and run project unittest tests in the disposable networkless container. Zero tests is a failure.',
+               {'directory': STRING, 'pattern': STRING}, ['directory', 'pattern']),
+    definition('check_javascript', 'Check syntax of all project .js/.mjs/.cjs files with Node inside the isolated container. '
+               'Reports unavailable when Node is missing; does not execute scripts.', {}, []),
+    definition('smoke_test', 'Run ordered service-handler HTTP cases in an isolated container using fresh guest/member/other/owner '
+               'fixtures. Checks status/text, CSRF, StrictUndefined templates and referenced local assets. No live server/network. '
+               'Supports dodo.web.WebApplication; host sign-in ticket exchange is outside this check.',
+               {'cases': {'type': 'array', 'items': CASE, 'minItems': 1, 'maxItems': 12}}, ['cases']),
     definition('run_checks', 'Run a shell command in a disposable, networkless container containing source copies only. '
                'Changes made by checks are discarded. No host shell or dependency downloads.', {'command': STRING}, ['command']),
     definition('ask_user', 'Ask the initiating user a question and wait for their answer.', {'question': STRING}, ['question']),
@@ -33,7 +68,47 @@ DEFINITIONS = [
                {'reason': STRING}, ['reason']),
 ]
 BY_NAME = {tool['name']: tool for tool in DEFINITIONS}
-MUTATIONS = {'write_file', 'delete_file', 'copy_attachment', 'run_checks'}
+MUTATIONS = {'write_file', 'replace_text', 'delete_file', 'copy_attachment', 'run_checks',
+             'run_tests', 'check_javascript', 'smoke_test'}
+CHECKS = {'run_checks', 'run_tests', 'check_javascript', 'smoke_test'}
+
+
+def schema_value(value, schema):
+    """Validate the small JSON-schema subset used by local tools, recursively."""
+    kind = schema['type']
+    if kind == 'object':
+        if not isinstance(value, dict) or set(schema.get('required', ())) - value.keys() or len(value) > schema.get('maxProperties', 100):
+            raise Problem('Tool arguments do not match the declared schema.')
+        for key, item in value.items():
+            child = schema.get('properties', {}).get(key, schema.get('additionalProperties', False))
+            if not isinstance(key, str) or not isinstance(child, dict):
+                raise Problem('Tool arguments do not match the declared schema.')
+            schema_value(item, child)
+    elif kind == 'array':
+        if not isinstance(value, list) or not schema.get('minItems', 0) <= len(value) <= schema.get('maxItems', 100):
+            raise Problem('Tool arguments do not match the declared schema.')
+        for item in value:
+            schema_value(item, schema['items'])
+    elif kind == 'integer':
+        if type(value) is not int or not schema.get('minimum', 0) <= value <= schema.get('maximum', MAX_FILE):
+            raise Problem('Tool arguments do not match the declared schema.')
+    elif kind == 'string':
+        if not isinstance(value, str) or len(value) > schema.get('maxLength', MAX_FILE):
+            raise Problem('Tool arguments do not match the declared schema.')
+    else:
+        raise Problem('Unsupported tool argument schema.')
+    if 'enum' in schema and value not in schema['enum']:
+        raise Problem('Tool arguments do not match the declared schema.')
+
+
+def read_targets(name, args):
+    if name in {'read_file', 'read_file_slice', 'read_files'}:
+        return [(args['scope'], canonical(path)) for path in (args['paths'] if name == 'read_files' else [args['path']])]
+    return []
+
+
+def guard_keys(guard):
+    return set(json.loads(guard)) if guard.startswith('[') else {guard}
 
 
 def canonical(path):
@@ -42,19 +117,23 @@ def canonical(path):
 
 
 def validate(name, args):
-    definition = BY_NAME.get(name)
+    definition = BY_NAME.get(name) if isinstance(name, str) else None
     if not definition or not isinstance(args, dict):
         raise Problem('Unknown tool or invalid tool arguments.')
     schema = definition['parameters']
-    if set(args) != set(schema['required']) or any(not isinstance(value, str) for value in args.values()):
-        raise Problem('Tool arguments do not match the declared schema.')
+    schema_value(args, schema)
     if len(pack(args)) > MAX_FILE + 8000:
         raise Problem('Tool arguments exceed the size limit.')
     if 'scope' in args and args['scope'] not in {'project', 'workspace'}:
         raise Problem('Invalid source scope.')
     if 'path' in args:
         parts(args['path'])
-    if name in {'write_file', 'copy_attachment'} and args.get('path', '').endswith('/service.json'):
+    if name == 'read_files':
+        for path in args['paths']:
+            parts(path)
+        if len(set(map(canonical, args['paths']))) != len(args['paths']):
+            raise Problem('Choose distinct source paths.')
+    if name in {'write_file', 'replace_text', 'copy_attachment'} and args.get('path', '').endswith('/service.json'):
         raise Problem('Write service.json at the project root. This project already IS the service package; '
                       'do not create services/<name>/ or another nested service. Update root app.py/templates/static instead.')
     if 'expected' in args and args['expected'] != 'new':
@@ -64,14 +143,35 @@ def validate(name, args):
         raise Problem('Source file is too large.')
     if name == 'run_checks':
         text(args['command'], 4000)
+    if name == 'replace_text' and (not args['old'] or args['expected'] == 'new'):
+        raise Problem('Replacement needs a nonempty exact match and an existing source revision.')
+    if name == 'run_tests':
+        directory = args['directory']
+        if (directory != '.' and (not re.fullmatch(r'[A-Za-z0-9_/-]{1,200}', directory)
+                or any(item in {'', '.', '..'} or item in {'instance', 'uploads', 'data'} for item in directory.split('/')))):
+            raise Problem('Choose a relative source test directory.')
+        if not re.fullmatch(r'[A-Za-z0-9_*?-]{1,100}\.py', args['pattern']):
+            raise Problem('Choose a Python unittest filename pattern.')
+    if name == 'smoke_test':
+        for case in args['cases']:
+            path = case['path']
+            if (not path.startswith('/') or path.startswith('//') or len(path) > 2000
+                    or any(char in path for char in ('\\', '\x00', '\r', '\n', '#'))):
+                raise Problem('Smoke tests need local service paths.')
     if name in {'ask_user', 'request_host_change'}:
         text(next(iter(args.values())), 4000)
     if name == 'search_files':
         text(args['query'], 200)
     # Denial applies to the target, not just the spelling/content of one call.
-    if name in {'write_file', 'delete_file', 'copy_attachment'}:
+    if name in {'write_file', 'replace_text', 'delete_file', 'copy_attachment'}:
         return 'path:' + canonical(args['path'])
-    return name + ':' + (args.get('scope', '') + ':' + canonical(args.get('path', '')) if name != 'run_checks' else 'all')
+    targets = read_targets(name, args)
+    if targets:
+        guards = ['read_file:' + scope + ':' + path for scope, path in targets]
+        return pack(guards) if name == 'read_files' else guards[0]
+    if name in CHECKS:
+        return 'run_checks:all'
+    return name + ':' + args.get('scope', '') + ':' + canonical(args.get('path', ''))
 
 
 class Tools:
@@ -82,6 +182,44 @@ class Tools:
         self.workspace = workspace
         self.sandbox = sandbox
         self.blocked_reads = set()
+
+    def source(self, scope, path, *, offset=0, limit=MAX_FILE, budget=120000):
+        if (scope, canonical(path)) in self.blocked_reads:
+            raise Problem('The user denied reading this source target for this job.')
+        content = (self.tree if scope == 'project' else self.workspace).read(path)
+        revision = hashlib.sha256(content).hexdigest()
+        try:
+            body = content.decode('utf-8')
+        except UnicodeDecodeError:
+            return {'kind': 'binary', 'bytes': len(content), 'revision': revision,
+                    'message': 'Use copy_attachment with this revision to replace an image asset.'}
+        if offset > len(body):
+            raise Problem('Source offset is past the end of the file.')
+        excerpt = body[offset:offset + limit]
+        result = {'content': excerpt, 'revision': revision}
+        while len(pack(result)) > budget:
+            excerpt = excerpt[:len(excerpt) // 2]
+            result['content'] = excerpt
+        result.update(offset=offset, next_offset=offset + len(excerpt), total_characters=len(body),
+                      truncated=offset + len(excerpt) < len(body))
+        return result
+
+    def replacement(self, args):
+        if ('project', canonical(args['path'])) in self.blocked_reads:
+            raise Problem('The user denied reading this source target for this job.')
+        content = self.tree.read(args['path'])
+        if hashlib.sha256(content).hexdigest() != args['expected']:
+            raise Problem('Source changed after review. Read and review it again.')
+        try:
+            body = content.decode('utf-8')
+        except UnicodeDecodeError:
+            raise Problem('Text replacement requires UTF-8 source.') from None
+        if body.count(args['old']) != 1:
+            raise Problem('Replacement must match exactly once. Read the file and choose a unique literal block.')
+        result = body.replace(args['old'], args['new'], 1).encode('utf-8')
+        if len(result) > MAX_FILE:
+            raise Problem('Source file is too large.')
+        return result
 
     def attachment(self, attachment_id):
         with self.repo.store.transaction() as db:
@@ -106,6 +244,11 @@ class Tools:
         validate(name, args)
         if name == 'write_file':
             return self.tree.diff(args['path'], args['content'].encode('utf-8'))
+        if name == 'replace_text':
+            try:
+                return self.tree.diff(args['path'], self.replacement(args))
+            except Problem as error:
+                return {'error': str(error), 'message': 'No replacement can be applied until this is corrected.'}
         if name == 'delete_file':
             return self.tree.diff(args['path'], b'')
         if name == 'copy_attachment':
@@ -118,17 +261,17 @@ class Tools:
         checkpoint()
         if name == 'list_files':
             return self.tree.files() if args['scope'] == 'project' else self.workspace.inventory()
-        if name == 'read_file':
-            if (args['scope'], canonical(args['path'])) in self.blocked_reads:
-                raise Problem('The user denied reading this source target for this job.')
-            content = (self.tree if args['scope'] == 'project' else self.workspace).read(args['path'])
-            revision = hashlib.sha256(content).hexdigest()
-            try:
-                body = content.decode('utf-8')
-            except UnicodeDecodeError:
-                return {'kind': 'binary', 'bytes': len(content), 'revision': revision,
-                        'message': 'Use copy_attachment with this revision to replace an image asset.'}
-            return {'content': body, 'revision': revision}
+        if name in {'read_file', 'read_file_slice'}:
+            return self.source(args['scope'], args['path'], offset=args.get('offset', 0), limit=args.get('limit', MAX_FILE))
+        if name == 'read_files':
+            result = {}
+            for path in args['paths']:
+                checkpoint()
+                try:
+                    result[path] = self.source(args['scope'], path, limit=16000, budget=18000)
+                except Problem as error:
+                    result[path] = {'error': str(error)}
+            return result
         if name == 'search_files':
             tree = self.tree if args['scope'] == 'project' else self.workspace
             files = tree.files() if args['scope'] == 'project' else tree.inventory()
@@ -150,6 +293,10 @@ class Tools:
         if name == 'write_file':
             self.tree.write(args['path'], args['content'].encode('utf-8'), args['expected'])
             return {'saved': args['path']}
+        if name == 'replace_text':
+            content = self.replacement(args)
+            self.tree.write(args['path'], content, args['expected'])
+            return {'saved': args['path'], 'revision': hashlib.sha256(content).hexdigest()}
         if name == 'delete_file':
             self.tree.delete(args['path'], args['expected'])
             return {'deleted': args['path']}
@@ -159,10 +306,32 @@ class Tools:
                 raise Problem('Normalized image attachments must be copied to a .png asset path.')
             self.tree.write(args['path'], data, args['expected'])
             return {'copied': args['path']}
-        if name == 'run_checks':
+        if name in CHECKS:
             if self.blocked_reads:
                 raise Problem('Checks cannot run after a source read was denied in this job; they could indirectly read the denied file.')
-            return self.sandbox.run(self.tree, self.workspace, args['command'], checkpoint)
+            if name == 'run_checks':
+                return self.sandbox.run(self.tree, self.workspace, args['command'], checkpoint)
+            return self.sandbox.probe(self.tree, self.workspace, name, args, checkpoint)
+        if name == 'check_environment':
+            return {'sandbox': self.sandbox.status(), 'static_checks': ['validate_project', 'audit_project'],
+                    'isolated_checks': ['run_tests', 'check_javascript', 'smoke_test', 'run_checks'],
+                    'message': 'A provisioned image needs the service dependencies; JavaScript syntax checks also need Node. No packages are installed by these tools.'}
+        if name == 'audit_project':
+            if self.blocked_reads:
+                raise Problem('Project audit cannot read source after a read was denied in this job.')
+            from .quality import audit
+            return audit(self.tree, self.workspace, checkpoint)
+        if name == 'validate_project':
+            if self.blocked_reads:
+                raise Problem('Project validation cannot read source after a read was denied in this job.')
+            from dodo.services import ServiceConfigError
+            from .publication import project_definition
+            try:
+                service = project_definition(self.tree.root)
+            except (Problem, ServiceConfigError) as error:
+                return {'valid': False, 'error': str(error), 'runtime_tested': False}
+            return {'valid': True, 'service_id': service.id, 'runtime_tested': False,
+                    'message': 'Root manifest, Python and Jinja syntax are valid. Check requested behavior and runtime separately.'}
         if name == 'request_host_change':
             return {'blocked': True, 'message': 'Host changes require a separate trusted developer task. No host access was granted.'}
         raise Problem('This tool requires a user answer.')

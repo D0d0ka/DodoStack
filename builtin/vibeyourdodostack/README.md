@@ -80,6 +80,11 @@ selected model’s details; required capability confirmations stay visible.
    active. Only your account can access this service's control routes through the
    maintenance exception. Even you cannot use unrelated workspace/service routes
    during this lease. The agent waits for approvals and answers in this page.
+   Copilot uses one SDK user send for the entire job: tool calls and your
+   approval/answer responses continue that turn. It no longer sends a new
+   Copilot prompt for each file read or edit. Actual billing depends on GitHub's
+   plan/model policy; this does not guarantee one billable unit. The agent is
+   instructed to finish routes, templates, assets and verification in that run.
 6. **Changes & checks** is the default: filtered source reads run automatically,
    while writes/deletes, asset copies and checks wait for approval. **Every action**
    also asks before reads. **Approve all actions** automatically permits tools
@@ -119,6 +124,30 @@ a new job. No network request is made just by importing this app.
 
 ## Isolated checks
 
+The agent can use these tools within the same job:
+
+| Tool | Purpose |
+| --- | --- |
+| `read_files`, `read_file_slice` | Read related files together and continue bounded excerpts with whole-file revisions. |
+| `replace_text` | Apply one unambiguous literal replacement with a reviewed revision and diff. |
+| `validate_project`, `audit_project` | Check manifests/syntax, missing local imports/templates/assets, Dodo API names, template context and starter leftovers without executing the app. |
+| `check_environment` | Check whether the configured container engine/image is available. |
+| `run_tests` | Discover/run unittest tests; zero tests and all-skipped runs fail. |
+| `check_javascript` | Run Node syntax checks on project JavaScript without executing scripts. |
+| `smoke_test` | Exercise ordered service-handler requests with guest/two member/owner fixtures, CSRF, status/header/text assertions, strict template context and local asset checks. |
+| `run_checks` | Run custom test commands in the same disposable container. |
+
+For `smoke_test`, provide up to twelve cases. Each requires `method`, `path`,
+`actor` (`guest`, `member`, `other`, `owner`) and expected `status`. Optional
+`data`, `csrf` (`valid`, `missing`, `invalid`), `contains`, `excludes` and exact
+`headers` assertions cover a complete create/read/account-isolation flow. State
+and each actor's separate cookie jar last for that single tool call. Templates
+use StrictUndefined to expose missing context. This recipe supports
+`dodo.web.WebApplication` service handlers; it does not exercise host sign-in
+tickets, host binding hooks, external downloads or browser rendering. Test those
+separately where applicable. Static audit warnings can reflect dynamic code and
+must be investigated rather than treated as runtime proof.
+
 Generated code never executes on the host. `run_checks` needs a running Docker or
 Podman engine and a pre-provisioned local image. There is no host fallback and
 the application never pulls images or downloads dependencies automatically.
@@ -128,7 +157,9 @@ Provision images yourself, for example:
 docker pull python:3.13-slim
 ```
 
-An image with DodoStack dependencies installed is needed for integration tests.
+An image with DodoStack and service dependencies installed is needed for
+integration tests and `smoke_test`. JavaScript checking also needs Node in that
+image; FFmpeg-dependent tests need FFmpeg there.
 Build one yourself using the host requirements, then select it with
 `VIBE_CHECK_IMAGE`. Prefer a pinned image digest for reproducibility. The default
 image only includes Python and its standard library.
@@ -169,7 +200,7 @@ this portable source directory contains no personal data.
 From the DodoStack root:
 
 ```sh
-.venv/bin/python -m unittest checks.test_vibeyourdodostack -v
+.venv/bin/python -m unittest checks.test_vibeyourdodostack checks.test_copilot_managed checks.test_vibe_tools -v
 node --check builtin/vibeyourdodostack/static/studio.js
 .venv/bin/python -m unittest checks.test_service_discovery checks.test_updates checks.test_service_updates -v
 ```

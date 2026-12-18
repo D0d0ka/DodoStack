@@ -4,6 +4,7 @@ No live host source, service data, environment, Docker socket or provider key
 is mounted. Missing isolation is an error, never a reason to run on the host.
 """
 import os
+import json
 from pathlib import Path
 import re
 import shutil
@@ -50,12 +51,27 @@ class Sandbox:
             '--tmpfs', '/tmp:rw,nosuid,nodev,size=128m,mode=1777',
             '--tmpfs', '/work:rw,nosuid,nodev,size=64m,mode=1777',
             '--mount', f'type=bind,src={snapshot},dst=/source,readonly',
-            '--env', 'PYTHONPATH=/source/workspace:/work/project',
+            '--env', 'PYTHONPATH=/source/workspace:/work:/work/project',
             '--env', 'PYTHONDONTWRITEBYTECODE=1', '--env', 'HOME=/tmp',
             '--env', 'PYTHONUNBUFFERED=1', '--workdir', '/work', '--entrypoint', '/bin/sh', self.image,
             '-c', 'cp -R /source/project /work/project && cd /work/project && exec /bin/sh -s']
 
-    def run(self, tree, workspace, command, checkpoint):
+    def probe(self, tree, workspace, kind, arguments, checkpoint):
+        if kind not in {'run_tests', 'check_javascript', 'smoke_test'}:
+            raise Problem('Unknown isolated check.')
+        payload = json.dumps({'kind': kind, **arguments}, ensure_ascii=False).encode('utf-8')
+        result = self.run(tree, workspace, 'VIBE_CHECK_CONTAINER=source-copy python /source/vibe_check_runner.py /source/vibe_check_config.json',
+                          checkpoint, support=payload)
+        try:
+            report = json.loads(result['output'].rsplit('VIBE_CHECK_RESULT=', 1)[1].strip())
+            if not isinstance(report, dict):
+                raise ValueError()
+            report['passed'] = report.get('passed') is True and result['exit_code'] == 0
+        except (ValueError, KeyError, IndexError):
+            report = {'passed': False, 'error': 'The isolated check did not produce a complete report. Inspect its output.'}
+        return {**result, 'report': report}
+
+    def run(self, tree, workspace, command, checkpoint, *, support=False):
         if not isinstance(command, str) or not command.strip() or len(command) > 4000 or '\x00' in command:
             raise Problem('Invalid check command.')
         if not self.status()['available']:
@@ -63,6 +79,9 @@ class Sandbox:
         with tempfile.TemporaryDirectory(prefix='vibe-check-') as folder:
             snapshot = Path(folder).resolve()
             workspace.copy_to(snapshot / 'workspace')
+            if support:
+                (snapshot / 'vibe_check_runner.py').write_bytes(Path(__file__).with_name('check_runner.py').read_bytes())
+                (snapshot / 'vibe_check_config.json').write_bytes(support)
             project = SourceTree(snapshot / 'project')
             for path in tree.files():
                 project.write(path, tree.read(path))

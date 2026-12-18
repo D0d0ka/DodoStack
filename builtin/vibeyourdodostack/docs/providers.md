@@ -16,7 +16,7 @@ inference requests and can incur your provider's charges.
 | OpenCode Zen / Console | `https://opencode.ai/inference`, Bearer OpenCode Console API key | `/v1/models` discovery; selects native Responses, Messages, Gemini or Chat Completions from model metadata |
 | Ollama local | `http://127.0.0.1:11434/api`, usually no key | `/tags`, `/show`, `/chat`; model capability metadata and native tools/images |
 | Ollama Cloud | `https://ollama.com/api`, Bearer Ollama API key | Same chat/tool protocol; available models and capabilities depend on the cloud account |
-| GitHub Copilot | Automatically managed official Python SDK/runtime with OS isolation | Tool-free SDK session returning validated JSON actions to the local approval engine |
+| GitHub Copilot | Automatically managed official Python SDK/runtime with OS isolation | One SDK user turn with pipe-backed local tools, approvals and results |
 
 Cloud API endpoints are fixed. Ollama endpoints other than the two default
 loopback spellings must be allowed exactly in `VIBE_OLLAMA_ENDPOINTS` by the host
@@ -154,19 +154,32 @@ model prompts or diagnostics; temporary files are removed after the process ends
 The connection test discovers models without an inference request. GitHub's
 subscription, organization policies and token support still determine access.
 
-Sessions use SDK `mode='empty'`, an empty native tool allowlist, disabled skills,
-custom-instruction discovery and MCP, and a rejecting native permission handler.
-Each inference request supplies the SDK's `response_schema`: a closed
-`{text,calls}` object with action-specific name/argument variants and at most one
-action per turn. The final message is validated again locally; a single complete
-JSON Markdown fence is accepted, but prose, partial JSON and multiple envelopes
-are rejected without executing actions. The protocol instructions explicitly
-override native-tool wording in the generic development guide. Models must
-support structured output; unsupported schemas/models fail without an inference
-retry or native-tool fallback. Calls become ordinary local pending actions. No SDK shell/edit tool is
-enabled, and the isolated runtime cannot access host files. The bridge currently
-supports text and supervised actions, **not image input**, even if a Copilot model
-supports vision elsewhere. This limitation appears in the model capability UI.
+Sessions use SDK `mode='empty'` with an exact allowlist of custom, pipe-backed
+DodoStack tools. Built-in shell/edit tools, skills, custom-instruction discovery
+and MCP remain disabled, with rejecting native permissions. Custom tools skip
+the SDK permission dialog because their parent-side execution still requires the
+ordinary DodoStack validation, authorization, denial guards and local approvals.
+Name collisions explicitly override built-ins with these forwarding handlers.
+The helper never executes project actions or receives a project filesystem mount.
+
+A job calls `send_and_wait` **once**. The SDK keeps the agent loop alive through
+source reads, edits, questions, approvals and check results, up to 60 model turns
+and 240 local actions. A bounded JSON-lines pipe forwards each complete tool
+request to the host and its durable result back to that same SDK turn. There is
+no new user prompt/session after each action and no one-action JSON response
+schema. The final assistant text is a report, never a source of executable calls.
+Malformed/duplicate calls fail before execution; cancellation kills the helper.
+Already completed actions remain recorded if a later request/final response
+fails. There is no automatic inference retry. Explicit resume starts a new SDK
+turn with the saved history, pending approvals and normal uncertain-action guards.
+
+This removes DodoStack's former prompt-per-file overhead. It is not a promise of
+one billable unit or any fixed percentage: GitHub's current plan, model multiplier
+and billing policy determine actual charges, and one SDK turn can contain several
+model API calls. See [SDK usage and billing](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/usage-and-billing)
+and the account's usage dashboard. No paid inference is made by the regressions.
+The bridge supports text and supervised tools, **not image input**, even if a
+Copilot model supports vision elsewhere. This appears in the capability UI.
 SDK/runtime incompatibility, unavailable OS isolation or access failure is a real
 error; there is no pretend Copilot response or silent provider fallback.
 

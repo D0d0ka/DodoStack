@@ -11,6 +11,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from queue import Empty, Queue
 from threading import BoundedSemaphore, Event, Thread
 import time
 
@@ -20,6 +21,7 @@ from .models import Problem
 
 SDK_VERSION = '2.0.15'
 MAX_OUTPUT = 2 * 1024 * 1024
+MAX_TRANSCRIPT = 32 * 1024 * 1024
 HELPERS = BoundedSemaphore(2)
 
 
@@ -35,18 +37,34 @@ def environment(home, cache):
         'VIBE_COPILOT_CACHE': str(cache)}
 
 
-def run_process(command, *, cwd, env, payload=b'', timeout=150, checkpoint=lambda: None):
+def run_process(command, *, cwd, env, payload=b'', timeout=150, checkpoint=lambda: None, on_tool=None):
     output = bytearray()
     exceeded = Event()
+    frames = Queue()
+    replies = Queue()
     process = subprocess.Popen(command, cwd=cwd, env=env, stdin=subprocess.PIPE,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     def write():
         try:
-            process.stdin.write(payload); process.stdin.close()
+            process.stdin.write(payload + (b'\n' if on_tool else b''))
+            process.stdin.flush()
+            if on_tool:
+                while (reply := replies.get()) is not None:
+                    process.stdin.write(reply)
+                    process.stdin.flush()
+            process.stdin.close()
         except (BrokenPipeError, OSError):
             pass
     def read():
         try:
+            if on_tool:
+                total = 0
+                while line := process.stdout.readline(MAX_OUTPUT + 1):
+                    total += len(line)
+                    if len(line) > MAX_OUTPUT or total > MAX_TRANSCRIPT:
+                        exceeded.set(); break
+                    frames.put(line)
+                return
             while chunk := process.stdout.read1(65536):
                 output.extend(chunk[:max(0, MAX_OUTPUT - len(output))])
                 if len(output) >= MAX_OUTPUT:
@@ -57,19 +75,48 @@ def run_process(command, *, cwd, env, payload=b'', timeout=150, checkpoint=lambd
     writer.start(); reader.start()
     try:
         deadline = time.monotonic() + timeout
-        while process.poll() is None:
+        final = None
+        while process.poll() is None or (on_tool and (reader.is_alive() or not frames.empty())):
             checkpoint()
             if exceeded.is_set() or time.monotonic() > deadline:
                 raise Problem('Copilot preparation or response reached its limit. Retry the connection.')
+            if on_tool:
+                try:
+                    frame = json.loads(frames.get(timeout=.1))
+                except Empty:
+                    continue
+                except (ValueError, UnicodeError):
+                    raise Problem('Copilot returned invalid tool bridge data.') from None
+                if not isinstance(frame, dict) or final is not None:
+                    raise Problem('Copilot returned invalid tool bridge data.')
+                if frame.get('type') == 'tool':
+                    if set(frame) != {'type', 'call'}:
+                        raise Problem('Copilot returned invalid tool bridge data.')
+                    result = on_tool(frame['call'])
+                    checkpoint()
+                    reply = json.dumps({'type': 'tool_result', 'id': frame['call']['id'], 'text': result}, ensure_ascii=False).encode() + b'\n'
+                    if len(reply) > MAX_OUTPUT:
+                        raise Problem('Copilot tool result exceeds the bridge limit.')
+                    replies.put(reply)
+                else:
+                    final = frame
+                continue
             time.sleep(.1)
+        replies.put(None)
         reader.join(2); writer.join(2)
         if process.returncode or exceeded.is_set():
             raise Problem('Copilot could not start securely. Retry or check the server platform support.')
+        if on_tool:
+            if final is None:
+                raise Problem('Copilot ended without a final response. Review completed actions before continuing.')
+            return json.dumps(final).encode()
         return bytes(output)
     finally:
+        replies.put(None)
         if process.poll() is None:
             os.killpg(process.pid, signal.SIGKILL)
         process.wait()
+        writer.join(2); reader.join(2)
         for stream in (process.stdin, process.stdout):
             try: stream.close()
             except OSError: pass
@@ -112,7 +159,7 @@ def prepare(checkpoint=lambda: None):
     return cache
 
 
-def launch_worker(data, cache, checkpoint=lambda: None):
+def launch_worker(data, cache, checkpoint=lambda: None, on_tool=None):
     with tempfile.TemporaryDirectory(prefix='vibe-copilot-session-') as directory, broker() as proxy:
         work = Path(directory).resolve()
         for name in ('copilot_worker.py', 'copilot_isolation.py'):
@@ -134,7 +181,8 @@ def launch_worker(data, cache, checkpoint=lambda: None):
         payload = json.dumps(data, ensure_ascii=False).encode('utf-8')
         if len(payload) > 8 * 1024 * 1024:
             raise Problem('The Copilot context exceeds the input limit.')
-        raw = run_process(command, cwd=work, env=env, payload=payload, checkpoint=checkpoint)
+        options = {'on_tool': on_tool, 'timeout': 45 * 60} if on_tool else {}
+        raw = run_process(command, cwd=work, env=env, payload=payload, checkpoint=checkpoint, **options)
         try:
             result = json.loads(raw)
             if not isinstance(result, dict):
@@ -177,14 +225,16 @@ def launch_worker(data, cache, checkpoint=lambda: None):
 
 def request(**data):
     checkpoint = data.pop('checkpoint', lambda: None)
+    on_tool = data.pop('on_tool', None)
+    options = {'on_tool': on_tool} if on_tool else {}
     if not HELPERS.acquire(blocking=False):
         raise Problem('Copilot is busy with other requests. Retry shortly.')
     try:
         cache = prepare(checkpoint)
         try:
-            return launch_worker(data, cache, checkpoint)
+            return launch_worker(data, cache, checkpoint, **options)
         except OAuthAuthenticationRejected:
             checkpoint()
-            return launch_worker({**data, 'oauth_environment': True}, cache, checkpoint)
+            return launch_worker({**data, 'oauth_environment': True}, cache, checkpoint, **options)
     finally:
         HELPERS.release()

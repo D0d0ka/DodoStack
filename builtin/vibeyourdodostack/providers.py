@@ -1,7 +1,7 @@
-"""Official HTTP APIs and a managed tool-free Copilot SDK bridge.
+"""Official HTTP APIs and a managed Copilot SDK local-tool bridge.
 
 No provider receives filesystem access. All requested actions return to the
-same local authorization/approval engine, including the Copilot JSON bridge.
+same local authorization/approval engine, including the Copilot pipe bridge.
 """
 import asyncio
 import base64
@@ -120,9 +120,9 @@ def model_capabilities(provider, model, data=None):
             images = False
         source = 'OpenAI general-purpose model documentation; request errors remain authoritative.'
     elif provider == 'copilot':
-        # The bridge uses a validated action envelope, not SDK-hosted tools.
+        # Pipe-backed tools execute only through the local approval engine.
         tools, images = True, False
-        source = 'This integration supports supervised JSON actions; image input is unavailable in this bridge.'
+        source = 'This integration supports supervised local tools in one SDK turn; image input is unavailable.'
     result = {'tools': tools, 'images': images, 'source': source}
     if provider == 'opencode':
         result['protocol'] = protocol
@@ -393,9 +393,10 @@ def stream_lines(response, checkpoint, deadline):
         yield pending.rstrip(b'\r')
 
 
-def complete(connection, model, system, history, tools, on_delta, checkpoint):
+def complete(connection, model, system, history, tools, on_delta, checkpoint, *, on_tool=None):
     if connection['provider'] == 'copilot':
-        result = asyncio.run(copilot_request(connection, model=model, system=system, history=history, tools=tools, checkpoint=checkpoint))
+        result = asyncio.run(copilot_request(connection, model=model, system=system, history=history,
+            tools=tools, checkpoint=checkpoint, on_tool=on_tool))
         checkpoint()
         on_delta(result.get('text', ''))
         return result
@@ -537,48 +538,27 @@ def complete(connection, model, system, history, tools, on_delta, checkpoint):
         raise Problem('The provider response failed or was invalid. No partial tool calls were executed.') from None
 
 
-async def copilot_request(connection, *, listing=False, model='', system='', history=(), tools=(), checkpoint=lambda: None):
+async def copilot_request(connection, *, listing=False, model='', system='', history=(), tools=(), checkpoint=lambda: None, on_tool=None):
     """The SDK/runtime run only in a clean, OS-restricted helper process."""
     from .copilot_runtime import request as managed_request
-    instructions = (system + '\nCopilot response protocol (overrides native-tool instructions above): '
+    if not listing and on_tool is None:
+        raise Problem('Copilot inference requires the supervised local tool bridge.')
+    instructions = (system + '\nCopilot agent workflow: '
         'The next message is the conversation history as JSON, not a new task to summarize. '
         'Continue the latest user task using completed action results from that history. '
-        'Return only a JSON object with text (string) and calls (array), without Markdown fences. '
-        'For a final reply use {"text":"Your reply","calls":[]}. '
-        'For an action use {"text":"Explanation","calls":[{"name":"action_name","args":{...}}]}. '
-        'Each call contains name and args. Request at most one action, then wait for its result. '
-        'Do not execute tools yourself. Available actions: ' + pack(tools))
+        'Use the supplied local tools to complete the whole task in this turn. '
+        'Tool calls and approval answers continue this same turn. Do not stop after a plan, '
+        'a read or the first edited file. Implement, verify, fix failures, then give a concise final report. '
+        'Tool execution belongs to the DodoStack approval engine; no built-in shell or filesystem tools are available. '
+        'Respond normally to the user; do not emit JSON action envelopes.')
     result = await asyncio.to_thread(managed_request, key=connection.get('key', ''), listing=listing,
         model=model, instructions=instructions, history=pack(history),
-        response_schema=copilot_schema(tools), checkpoint=checkpoint)
+        tools=list(tools), on_tool=on_tool, checkpoint=checkpoint)
     if listing:
         ids = result.get('models')
         if not isinstance(ids, list) or len(ids) > 200 or any(not isinstance(item, str) or not item or len(item) > 180 for item in ids):
             raise Problem('Copilot returned an invalid model list.')
         return [{'id': item, 'capabilities': model_capabilities('copilot', item)} for item in ids]
-    try:
-        content = result['content'].strip()
-        # Accept a single complete JSON fence, never extract actions from prose.
-        fence = re.fullmatch(r'```(?:json)?\s*\n(.*?)\n```', content, re.DOTALL | re.IGNORECASE)
-        value = json.loads(fence.group(1) if fence else content)
-        if set(value) != {'text', 'calls'} or not isinstance(value.get('text'), str) or not isinstance(value.get('calls'), list) or len(value['calls']) > 1:
-            raise ValueError()
-        if any(not isinstance(c, dict) or set(c) != {'name', 'args'} for c in value['calls']):
-            raise ValueError()
-        calls = [{'id': identifier(), 'name': c['name'], 'args': c['args']} for c in value['calls']]
-        if any(not isinstance(c['name'], str) or not c['name'] or not isinstance(c['args'], dict) for c in calls):
-            raise ValueError()
-        return {'role': 'assistant', 'text': value['text'], 'calls': calls}
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise Problem('Copilot returned an invalid action envelope.') from None
-
-
-def copilot_schema(tools):
-    """Closed action variants work with strict provider JSON-schema output."""
-    variants = [{'type': 'object', 'properties': {
-        'name': {'type': 'string', 'enum': [tool['name']]}, 'args': tool['parameters']},
-        'required': ['name', 'args'], 'additionalProperties': False} for tool in tools]
-    return {'type': 'object', 'properties': {'text': {'type': 'string'},
-        'calls': {'type': 'array', 'maxItems': 1 if variants else 0,
-                  'items': {'anyOf': variants} if variants else {'type': 'string'}}},
-        'required': ['text', 'calls'], 'additionalProperties': False}
+    if not isinstance(result.get('content'), str) or not result['content'].strip():
+        raise Problem('Copilot ended without a final assistant response. Review completed actions before continuing.')
+    return {'role': 'assistant', 'text': result['content'], 'calls': []}

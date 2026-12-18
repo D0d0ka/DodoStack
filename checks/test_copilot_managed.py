@@ -1,6 +1,7 @@
 """Managed Copilot: isolated fixtures, no accounts, tokens or paid AI calls."""
 import asyncio
 import importlib.metadata
+import io
 import json
 import os
 from pathlib import Path
@@ -81,15 +82,22 @@ class ManagedTests(unittest.TestCase):
             self.assertFalse(result['other_network'])
             self.assertEqual(secret.read_text(),'fixture-secret')
 
-    def test_tool_free_native_sdk_contract_uses_only_explicit_account_token(self):
+    def test_single_sdk_send_uses_only_local_tools_and_explicit_account_token(self):
         calls={}
         class Session:
             async def __aenter__(self):return self
             async def __aexit__(self,*args):pass
             async def send_and_wait(self,prompt,**kwargs):
+                calls['sends'] = calls.get('sends', 0) + 1
                 calls['prompt']=prompt
                 calls['send']=kwargs
-                return types.SimpleNamespace(data=types.SimpleNamespace(content='{"text":"Proposal","calls":[]}'))
+                tool = calls['session']['tools']['definitions'][0]
+                calls['tool_results'] = []
+                for number in range(2):
+                    result = await tool.handler(types.SimpleNamespace(tool_call_id='call' + str(number),
+                        tool_name='list_files', arguments={'scope': 'project'}))
+                    calls['tool_results'].append(result.text_result_for_llm)
+                return types.SimpleNamespace(data=types.SimpleNamespace(content='Finished'))
         class Client:
             def __init__(self,**kwargs):calls['client']=kwargs
             async def __aenter__(self):return self
@@ -104,23 +112,36 @@ class ManagedTests(unittest.TestCase):
         sdk=types.ModuleType('copilot');sdk.CopilotClient=Client;sdk.RuntimeConnection=Connection
         rpc=types.ModuleType('copilot.rpc');rpc.PermissionDecisionReject=type('Reject',(),{})
         rpc.NetworkAuthenticateBasicResult=lambda **kwargs:kwargs
-        with patch.dict(sys.modules,{'copilot':sdk,'copilot.rpc':rpc}), patch.dict(os.environ,{
+        sdk_tools=types.ModuleType('copilot.tools')
+        sdk_tools.Tool=lambda **kwargs:types.SimpleNamespace(**kwargs)
+        sdk_tools.ToolResult=lambda **kwargs:types.SimpleNamespace(**kwargs)
+        replies = b''.join(json.dumps({'type': 'tool_result', 'id': 'call' + str(i), 'text': '["app.py"]'}).encode() + b'\n' for i in range(2))
+        output = io.StringIO()
+        with patch.dict(sys.modules,{'copilot':sdk,'copilot.rpc':rpc,'copilot.tools':sdk_tools}), patch.dict(os.environ,{
                 'VIBE_COPILOT_PROXY_PORT':'43210','VIBE_COPILOT_PROXY_PASSWORD':'fixture-proxy'}):
-            result=asyncio.run(worker.request({'key':'fixture-account-token','listing':False,'model':'fixture',
-                'instructions':'System','history':'[{"role":"user","text":"Build"}]',
-                'response_schema': {'type': 'object'}}))
+            with patch.object(sys, 'stdin', types.SimpleNamespace(buffer=io.BytesIO(replies))), patch.object(sys, 'stdout', output):
+                result=asyncio.run(worker.request({'key':'fixture-account-token','listing':False,'model':'fixture',
+                    'instructions':'System','history':'[{"role":"user","text":"Build"}]',
+                    'tools':[{'name':'list_files','description':'List','parameters':{'type':'object'}}]}))
         self.assertIn('content',result)
-        self.assertEqual(calls['send']['response_schema'], {'type': 'object'})
-        self.assertEqual(calls['send']['max_tool_turns'], 1)
+        self.assertEqual(calls['sends'], 1)
+        self.assertNotIn('response_schema', calls['send'])
+        self.assertEqual(calls['send']['max_tool_turns'], 60)
+        self.assertEqual(calls['tool_results'], ['["app.py"]'] * 2)
+        self.assertEqual(len(output.getvalue().splitlines()), 2)
         self.assertEqual(calls['client']['mode'],'empty')
         self.assertFalse(calls['client']['github']['use_logged_in_user'])
         self.assertEqual(calls['client']['github']['token'],'fixture-account-token')
         self.assertEqual(calls['client']['network']['resolve_proxy'](None),'PROXY 127.0.0.1:43210')
-        self.assertEqual(calls['session']['tools']['available_tools'],[])
+        self.assertEqual(calls['session']['tools']['available_tools'],['list_files'])
+        self.assertTrue(calls['session']['tools']['definitions'][0].skip_permission)
+        self.assertTrue(calls['session']['tools']['definitions'][0].overrides_built_in_tool)
         self.assertFalse(calls['session']['enable_config_discovery'])
         self.assertFalse(calls['session']['skills']['enabled'])
         self.assertFalse(calls['session']['git']['enable_host_git_operations'])
-        self.assertEqual(calls['session']['hooks']['handlers']['on_pre_tool_use']()['permissionDecision'],'deny')
+        hook = calls['session']['hooks']['handlers']['on_pre_tool_use']
+        self.assertEqual(hook({'toolName':'shell'})['permissionDecision'],'deny')
+        self.assertEqual(hook({'toolName':'list_files'})['permissionDecision'],'allow')
         self.assertNotIn('fixture-account-token',calls['prompt'])
         with patch.dict(sys.modules,{'copilot':sdk,'copilot.rpc':rpc}), patch.dict(os.environ,{
                 'VIBE_COPILOT_PROXY_PORT':'43210','VIBE_COPILOT_PROXY_PASSWORD':'fixture-proxy'}):
@@ -141,6 +162,36 @@ class ManagedTests(unittest.TestCase):
                 runtime.run_process([sys.executable,'-I','-c','import sys;sys.stderr.write("fixture-private-token");sys.exit(1)'],
                     cwd=folder,env=runtime.environment(folder,folder))
             self.assertNotIn('fixture-private-token',str(failure.exception))
+
+    def test_live_pipe_multiple_tools_share_one_process_and_results(self):
+        script = '''import sys,json
+initial=json.loads(sys.stdin.readline())
+for i in range(2):
+    print(json.dumps({'type':'tool','call':{'id':str(i),'name':'read_file','args':{'path':'app.py'}}}),flush=True)
+    result=json.loads(sys.stdin.readline())
+    assert result == {'type':'tool_result','id':str(i),'text':'fixture result'}
+print(json.dumps({'content':'Complete'}),flush=True)
+'''
+        calls = []
+        def action(call):
+            calls.append(call)
+            return 'fixture result'
+        with tempfile.TemporaryDirectory() as folder:
+            result = runtime.run_process([sys.executable, '-I', '-c', script], cwd=folder,
+                env=runtime.environment(folder, folder), payload=b'{"history":"Build"}', on_tool=action)
+        self.assertEqual(json.loads(result), {'content':'Complete'})
+        self.assertEqual([call['id'] for call in calls], ['0', '1'])
+
+    def test_pipe_rejects_malformed_and_post_completion_requests(self):
+        for output in ('[]', '{"type":"tool","call":{},"extra":true}',
+                       '{"content":"Done"}\\n{"type":"tool","call":{}}'):
+            script = 'import sys;sys.stdin.readline();print(' + repr(output.replace('\\n', '\n')) + ',flush=True)'
+            with self.subTest(output=output), tempfile.TemporaryDirectory() as folder:
+                calls = []
+                with self.assertRaisesRegex(Problem, 'invalid tool bridge'):
+                    runtime.run_process([sys.executable, '-I', '-c', script], cwd=folder,
+                        env=runtime.environment(folder, folder), payload=b'{}', on_tool=calls.append)
+                self.assertEqual(calls, [])
 
 
 class BrokerTests(unittest.TestCase):
