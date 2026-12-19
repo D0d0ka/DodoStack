@@ -596,7 +596,7 @@
   });
   function resizePrompt() {
     $('prompt').style.height = 'auto';
-    $('prompt').style.height = `${Math.min(160, Math.max(64, $('prompt').scrollHeight))}px`;
+    $('prompt').style.height = `${Math.min(112, Math.max(38, $('prompt').scrollHeight))}px`;
     $('prompt-count').textContent = `${$('prompt').value.length.toLocaleString()} / 32,000`;
     updateControls();
   }

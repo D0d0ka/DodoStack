@@ -39,7 +39,8 @@
       <form id="composer" class="composer">
         <div class="prompt-heading"><label for="prompt">Message to your agent</label><span id="prompt-count" aria-live="off">0 / 32,000</span></div>
         <div id="attachment-list" class="attachments"></div>
-        <textarea id="prompt" placeholder="Ask for a feature, describe a fix, or share an idea…" rows="2" required maxlength="32000" disabled></textarea>
+        <textarea id="prompt" placeholder="Ask for a feature, describe a fix, or share an idea…" rows="1" required maxlength="32000" disabled></textarea>
+        <details class="composer-settings"><summary>Connection, model &amp; approvals</summary>
         <div class="model-row"><label>Connection<select id="connection" required><option value="">Connect an AI provider</option></select></label><div class="model-field"><label for="model">Model</label><div class="model-picker"><select id="model" required disabled aria-describedby="model-status"><option value="">Choose a connection first</option></select><button type="button" id="models-refresh" disabled>Load models</button></div></div><label>Approvals<select id="approval"><option value="mutations" selected>Changes &amp; checks</option><option value="all">Every action</option><option value="auto">Approve all actions</option></select></label></div>
         <p id="approval-policy" class="approval-policy">Reads run automatically. Changes and checks need approval.</p>
         <p id="model-status" class="capabilities" role="status" aria-live="polite">Choose a connection to load its models.</p>
@@ -47,9 +48,10 @@
         <p id="capabilities" class="capabilities">Select a model to see supported inputs and actions.</p>
         </details>
         <div id="verify-capabilities" hidden><label class="check"><input type="checkbox" id="verified-tools"> I checked this model’s documentation: it supports tools.</label><label class="check"><input type="checkbox" id="verified-images"> It also supports image input.</label></div>
+        </details>
         <div class="composer-bottom"><div><label class="button attach" for="attachment-file">＋ Add files</label><input id="attachment-file" type="file" multiple accept="image/*,.txt,.md,.py,.json,.html,.css,.js,.csv,.svg" hidden><span id="sandbox-note" class="muted"></span></div><button id="send" class="primary" disabled>Start building <span aria-hidden="true">↗</span></button></div>
         <p class="prompt-hint">Ctrl / ⌘ + Enter to send · Enter for a new line</p>
-        <small>Starting sends this conversation and selected files to your chosen provider. The agent may read filtered DodoStack source.</small>
+        <small>Messages go to your chosen provider. The agent reads selected context files on demand.</small>
       </form>
       </div>
     </section>
