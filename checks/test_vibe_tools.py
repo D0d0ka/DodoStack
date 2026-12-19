@@ -174,6 +174,19 @@ A private note for you. Your note
         self.assertGreater(result['errors'], 0)
         self.assertGreater(result['warnings'], 0)
 
+    def test_audit_warns_about_network_driven_canvas_without_executing_javascript(self):
+        self.tree.write('static/game.js', b'''const ctx = canvas.getContext("2d");
+window.addEventListener("keydown", sendAction);
+async function sendAction() { await fetch('/api/action'); draw(); }
+''')
+        result = self.execute('audit_project')
+        self.assertIn('game_render_loop', {issue['code'] for issue in result['issues']})
+        self.assertFalse(result['runtime_tested'])
+        # A renderer in a separate module also satisfies the static heuristic.
+        self.tree.write('static/renderer.mjs', b'requestAnimationFrame(draw);')
+        result = self.execute('audit_project')
+        self.assertNotIn('game_render_loop', {issue['code'] for issue in result['issues']})
+
     def test_check_tools_use_fixed_recipes_and_handle_unavailable_containers(self):
         self.sandbox.status.return_value = {'available':False}
         self.assertFalse(self.execute('check_environment')['sandbox']['available'])

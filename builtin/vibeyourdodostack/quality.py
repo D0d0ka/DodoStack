@@ -37,6 +37,7 @@ def exported(source):
 def audit(tree, workspace, checkpoint):
     files = set(tree.files())
     issues, syntax, contexts, endpoints, host_symbols = [], {}, {}, set(), {}
+    javascript = {}
     total = 0
     counts = {'error': 0, 'warning': 0}
     dynamic_context = False
@@ -51,7 +52,7 @@ def audit(tree, workspace, checkpoint):
         report('error', 'project_validation', 'service.json', str(error).replace(str(tree.root), '.'))
     for path in sorted(files):
         checkpoint()
-        if not path.endswith(('.py', '.html', '.htm', '.jinja', '.jinja2', '.j2', '.json', '.css')):
+        if not path.endswith(('.py', '.html', '.htm', '.jinja', '.jinja2', '.j2', '.json', '.css', '.js', '.mjs', '.cjs')):
             continue
         data = tree.read(path)
         total += len(data)
@@ -62,7 +63,9 @@ def audit(tree, workspace, checkpoint):
         except UnicodeDecodeError:
             report('error', 'source_encoding', path, 'Expected UTF-8 source.')
             continue
-        if path.endswith('.py'):
+        if path.endswith(('.js', '.mjs', '.cjs')):
+            javascript[path] = source
+        elif path.endswith('.py'):
             try:
                 syntax[path] = ast.parse(source, filename=path)
             except SyntaxError as error:
@@ -192,6 +195,18 @@ def audit(tree, workspace, checkpoint):
                     report('error', 'missing_asset', path, 'Missing ' + target)
             else:
                 asset(target.removeprefix('static/'), path)
+    # A heuristic warning, not a syntax error or proof of browser performance.
+    # Consider all scripts so split input/render modules do not trigger it.
+    scripts = '\n'.join(javascript.values())
+    keyboard = re.search(r'''addEventListener\s*\(\s*["']key(?:down|up)["']''', scripts)
+    animated = 'requestAnimationFrame' in scripts
+    if keyboard and not animated:
+        for path, source in javascript.items():
+            if re.search(r'''\.getContext\s*\(\s*["'](?:2d|webgl2?)["']''', source):
+                report('warning', 'game_render_loop', path,
+                       'Keyboard-controlled canvas has no requestAnimationFrame in project scripts. '
+                       'Check that drawing/local movement run independently of fetch responses; '
+                       'review dodo/realtime.md. This heuristic does not measure FPS.')
     for required in ('README.md', 'cleanup.py'):
         if required not in files:
             report('warning', 'missing_delivery_file', required, 'Add setup/verification documentation or standalone cleanup as applicable.')

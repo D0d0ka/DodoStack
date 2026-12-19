@@ -150,4 +150,33 @@ images/fonts, CSS or file/network references are allowed. Output is bounded to
 2048px per side and the existing project file limit. Prefer clear geometry,
 consistent strokes, aligned shapes and readable contrast.
 
+For multiplayer/3D games, read workspace dodo/realtime.md and dodo/realtime.py
+before choosing the architecture. DodoStack provides identity/storage/HTTP, not
+a 3D engine or a WebSocket upgrade API. SimulationRoom provides bounded in-memory,
+request-driven fixed steps for small single-process shared-room prototypes; it
+does not provide authorization, game rules, durable state or a background tick.
+Check room membership and CSRF on every input, and derive account IDs from the
+shared identity. Keep held controls separate from replay-protected one-off actions.
+
+A requested real 3D game needs WebGL, a perspective camera, continuous movement
+and mouse look. Do not silently substitute a flat grid with Canvas2D raycasting
+or 90-degree turns. Render with requestAnimationFrame independently of network
+responses; read held keys, predict local movement, reconcile accepted simulation
+state and interpolate other players. Never wait for each server action to draw
+the next frame. Bound frame delta, pixel ratio, geometry and view distance. Use
+chunk meshes/instancing, not one draw call per voxel. Load static terrain/assets
+separately instead of retransmitting them with each movement. Avoid SQLite writes
+per movement/frame and repeated world/DOM/minimap rebuilds. Clear held input on
+blur, hidden tabs and pointer-lock loss. Handle disconnects and WebGL failure.
+
+Keep network exchanges bounded and non-overlapping, with timeouts/backoff and
+sequence acknowledgements. A small prototype can start at 10–15 exchanges/second;
+this is not a measured capacity guarantee. For always-running worlds, larger
+rooms or competitive low-latency play, request_host_change for a dedicated game
+transport/server rather than inventing unsupported socket APIs. Use only supplied
+local engine assets or a bounded local renderer; tools cannot download packages
+or assets. Validate game rules with fake-clock tests, access/CSRF through routes,
+and browser FPS/frame time, RTT, payload size and concurrent users separately.
+If browser/load checks are unavailable, explicitly report them as unverified.
+
 To change the logo of your service, change the logo in service.json

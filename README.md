@@ -47,6 +47,22 @@ See [setup and usage](builtin/vibeyourdodostack/README.md) for credentials, opti
 container/runtime setup, limitations, and isolated verification. No paid inference
 or local personal stores are used by its tests.
 
+## Multiplayer and 3D games
+
+DodoStack can host a small browser game's accounts, local WebGL assets and saved
+data. It is not a 3D engine or a dedicated game server. The bundled HTTP runtime
+does not expose WebSocket upgrades. For small single-process prototypes,
+[`SimulationRoom`](dodo/realtime.py) provides bounded, thread-safe, request-driven
+fixed simulation steps in memory, sequenced controls and snapshot acknowledgements,
+without writing every movement to SQLite. Room state is ephemeral; services still
+enforce membership, shared login, CSRF and authoritative game rules.
+
+Read the [game integration guide](dodo/realtime.md) for a route example, client
+prediction/interpolation, rendering independently of network requests, limits and
+verification. A 3D client needs its own local WebGL renderer; faster HTTP polling
+alone does not turn a grid/raycasting prototype into a smooth 3D game. Continuous
+worlds or larger competitive games require a separately designed server integration.
+
 ## Sign-in and server settings
 
 All services require a DodoStack account. Sign in with your username, email address, or DodoMail address. The root `.env` configures DodoStack. Copy `.env.example` if needed, and restart after changing settings.
