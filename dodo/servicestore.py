@@ -900,8 +900,8 @@ class ServiceStore:
             self.mark_updated(previous.id, self.installations()[previous.id], source_revision(installed))
             checks_changed = True
             if not batch:
-                self.updates.stopped.set()
-                self.updates.restart()
+                # Restart ends the daemon worker along with the HTTP process.
+                # Request it only after the staging cleanup in finally.
                 restarting = True
             result['success'] = True
             log.info('Updated service=%s version=%s', previous.id, expected)
@@ -945,7 +945,18 @@ class ServiceStore:
                 pass
         finally:
             if temporary is not None and not retain_recovery:
-                shutil.rmtree(temporary, ignore_errors=True)
+                try:
+                    shutil.rmtree(temporary)
+                except OSError:
+                    log.warning('Could not remove service update staging directory=%s', temporary.name)
+            if result['success'] and not batch:
+                try:
+                    self.updates.stopped.set()
+                    self.updates.restart()
+                except Exception:
+                    result.update(success=False, fatal=True, message='Service source was updated, but restart failed. Restart DodoStack; maintenance remains active.')
+                    self.set_state(message=result['message'])
+                    log.error('Service restart failed after committed update service=%s', previous.id)
             if not restarting and not batch:
                 with self.updates.requests:
                     self.updates.maintenance = False

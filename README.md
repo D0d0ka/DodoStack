@@ -522,6 +522,10 @@ permanently delete data immediately; there is no undo or interactive confirmatio
 # Also delete the entire DodoStack installation directory, including .venv and Git.
 .venv/bin/python data.py wipe --dodostack
 
+# Reset only one installed service, preserving its source and all shared data.
+.venv/bin/python data.py wipe --service dodotv
+.venv/bin/python data.py wipe --service dodotv --dry-run
+
 # Preview either deletion plan without changing files.
 .venv/bin/python data.py wipe --dry-run
 .venv/bin/python data.py wipe --dodostack --dry-run
@@ -536,6 +540,15 @@ undeclared files outside those paths must be removed separately. With
 symlinks are rejected before deletion; links inside deleted directories are
 removed without following them. A failure or interruption may leave a partial
 wipe. Restarting a retained installation creates fresh stores and signing keys.
+
+`--service ID` selects only the named installed service's manifest backup paths,
+including its local `.env`, keys, media and configured external data paths. Disabled
+services are supported. The service remains installed with its activation state
+unchanged. Shared accounts, shared DodoMail messages, workspace configuration/TLS,
+other services and `backup.bak` remain. Thus wiping DodoMail's declared local data
+does not erase messages stored in the shared account database. Overlapping shared
+or other-service destinations are rejected before deletion. `--service` cannot be
+combined with `--dodostack`.
 
 ## DodoMail and calendar invitations
 

@@ -206,6 +206,50 @@ class ServiceUpdateTests(unittest.TestCase):
         self.assertTrue(self.updates.operation.acquire(False))
         self.store.apply_update(service, source, check['latest'], check['installed_fingerprint'])
 
+    def test_update_staging_is_removed_before_process_restart(self):
+        source = self.service()
+        self.install_builtin()
+        (source / 'app.py').write_text('UPDATED = True\n')
+        self.store.check()
+        def restart():
+            self.assertEqual(list(self.root.glob('.service-install-update-*')), [])
+            self.assertEqual((self.root / 'services/example/app.py').read_text(), 'UPDATED = True\n')
+            raise SystemExit(75)  # Simulate the worker exiting at restart.
+        self.updates.restart = restart
+        with self.assertRaises(SystemExit):
+            self.apply_service_update()
+        self.assertEqual(list(self.root.glob('.service-install-update-*')), [])
+
+    def test_restart_failure_keeps_committed_source_without_lost_rollback(self):
+        source = self.service()
+        self.install_builtin()
+        (source / 'app.py').write_text('UPDATED = True\n')
+        self.store.check()
+        with patch.object(self.updates, 'restart', side_effect=RuntimeError('private failure')):
+            self.apply_service_update()
+        self.assertEqual((self.root / 'services/example/app.py').read_text(), 'UPDATED = True\n')
+        self.assertEqual(list(self.root.glob('.service-install-update-*')), [])
+        self.assertTrue(self.updates.maintenance)
+        self.assertNotIn('private failure', self.store.snapshot()['message'])
+
+    def test_incomplete_rollback_retains_recovery_source(self):
+        source = self.service()
+        self.install_builtin()
+        (source / 'app.py').write_text('UPDATED = True\n')
+        self.store.check()
+        replace = os.replace
+        def fail_restore(origin, target):
+            if '/rollback/' in str(origin):
+                raise OSError('fixture restore failure')
+            return replace(origin, target)
+        with patch.object(self.store, 'mark_updated', side_effect=OSError('fixture commit failure')), \
+                patch('dodo.servicestore.os.replace', side_effect=fail_restore):
+            self.apply_service_update()
+        recovery = list(self.root.glob('.service-install-update-*'))
+        self.assertEqual(len(recovery), 1)
+        self.assertTrue((recovery[0] / 'rollback/app.py').is_file())
+        self.assertTrue(self.updates.maintenance)
+
     def test_builtin_update_preserves_data_disabled_state_and_removes_managed_obsolete_files(self):
         source = self.service()
         (source / 'obsolete.py').write_text('OLD = True\n')

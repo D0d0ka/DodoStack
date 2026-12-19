@@ -27,7 +27,7 @@ def main(argv=None):
   cleanup             Preview cleanup; --apply removes disposable data.
   create_backup       Back up data and configuration (alias: backup).
   restore_backup      Restore a backup (alias: restore).
-  wipe                Permanently delete data; --dodostack also deletes the installation.
+  wipe                Delete data; --service ID selects one service, --dodostack deletes the installation too.
   update              Update DodoStack from SOURCE; --check only checks.
   services            List, install, update, enable, disable or remove services.
 

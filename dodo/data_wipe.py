@@ -5,19 +5,28 @@ import shutil
 import sys
 
 from dodo.data_backup import (
-    ROOT, absolute_path, configuration, specifications, resolved_paths, reject_symlinks,
+    ROOT, absolute_path, configuration, specifications, resolved_paths, reject_symlinks, destination,
 )
 from dodo.cleanup import Progress
+from dodo.services import discover_services, ServiceConfigError
 
 
-def wipe_paths(root, dodostack=False):
+def wipe_paths(root, dodostack=False, *, service=None):
     """Resolve and validate the complete deletion plan before deleting anything."""
     root = absolute_path(root)
     reject_symlinks(root)
+    if service is not None and dodostack:
+        raise ValueError('--service cannot be combined with --dodostack')
+    installed = discover_services(root / 'services')
+    if service is not None and service not in installed:
+        raise ValueError('Choose an installed service ID (including disabled services).')
     specs = specifications(root)
-    targets = resolved_paths(root, specs, configuration(root))
+    config = configuration(root)
+    targets = resolved_paths(root, specs, config)
     paths = []
     for name, spec in specs.items():
+        if service is not None and spec.get('service') != service:
+            continue
         path = targets[name]
         if path is None:
             continue
@@ -28,7 +37,28 @@ def wipe_paths(root, dodostack=False):
             paths.extend(path.with_name(path.name + suffix)
                          for suffix in ('-wal', '-shm', '-journal'))
     # The default archive also contains personal data and secrets.
-    paths.append(root / 'backup.bak')
+    if service is None:
+        paths.append(root / 'backup.bak')
+    else:
+        # Include raw TLS destinations too: backup resolution deduplicates TLS
+        # files covered by data directories, but a service wipe must preserve them.
+        preserved = [absolute_path(path) for spec in specs.values()
+                     if spec.get('service') != service
+                     and (path := destination(root, spec, config)) is not None]
+        for name, spec in specs.items():
+            if spec.get('service') != service and spec['kind'] == 'sqlite' and targets[name] is not None:
+                path = targets[name]
+                preserved.extend(path.with_name(path.name + suffix)
+                                 for suffix in ('-wal', '-shm', '-journal'))
+        preserved.append(root / 'backup.bak')
+        for path in paths:
+            if any(path == other or path.is_relative_to(other) or other.is_relative_to(path)
+                   for other in preserved):
+                raise ValueError('Service data overlaps shared or another service data path; refusing to wipe.')
+            if any(path == item.directory or item.directory.is_relative_to(path)
+                   or (item.id != service and path.is_relative_to(item.directory))
+                   for item in installed.values()):
+                raise ValueError('Service data overlaps an installation directory; refusing to wipe.')
     protected = (absolute_path(Path.home()), absolute_path(sys.prefix))
     for path in paths:
         reject_symlinks(path)
@@ -47,8 +77,8 @@ def wipe_paths(root, dodostack=False):
             if not any(path != other and path.is_relative_to(other) for other in unique)]
 
 
-def wipe(root, *, dodostack=False, dry_run=False):
-    paths = wipe_paths(root, dodostack)
+def wipe(root, *, dodostack=False, dry_run=False, service=None):
+    paths = wipe_paths(root, dodostack, service=service)
     with Progress('Wiping data' if not dry_run else 'Previewing wipe', len(paths),
                   heartbeat=False) as progress:
         for path in paths:
@@ -71,18 +101,21 @@ def main(argv=None):
         'and default backup.bak, including disabled services and configured external '
         'data paths. STOP the workspace and every standalone service first. '
         'Deletion starts immediately and cannot be rolled back.'))
-    parser.add_argument('--dodostack', action='store_true',
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--dodostack', action='store_true',
                         help='Also delete the entire DodoStack installation directory.')
+    scope.add_argument('--service', metavar='ID',
+                       help='Delete only this installed service’s declared data, configuration and keys; keep its source and shared data.')
     parser.add_argument('--dry-run', action='store_true',
                         help='Show the deletion plan without deleting anything.')
     args = parser.parse_args(argv)
     print('Offline wipe: the workspace and all services must be stopped.', flush=True)
     try:
-        wipe(ROOT, dodostack=args.dodostack, dry_run=args.dry_run)
+        wipe(ROOT, dodostack=args.dodostack, dry_run=args.dry_run, service=args.service)
     except KeyboardInterrupt:
         print('\nWipe interrupted; completed deletions cannot be undone.', file=sys.stderr)
         return 130
-    except (OSError, ValueError) as exc:
+    except (OSError, ValueError, ServiceConfigError) as exc:
         print(f'Wipe failed: {exc}; completed deletions cannot be undone.', file=sys.stderr)
         return 1
     print('Wipe preview complete.' if args.dry_run else 'Wipe complete.')
