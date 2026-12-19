@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin">
+  <title>Example Notes</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="/static/account-menu.css">
+</head>
+<body>
+  <header><a href="{{ workspace_url }}/">← DodoStack</a>{{ account_menu() }}</header>
+  <main>
+    <h1>Bad Password Generator</h1>
+    <p>Generate weak passwords easily.</p>
+    <p>It uses a AI trained on 36246516 passwords.</p>
+    <form method="post" action="{{ url_for('generate') }}">
+      <label for="length">Password Length</label>
+      <input type="number" id="length" name="length" value="{{ length or 8 }}" min="1">
+      <button type="submit">Generate Password</button>
+    </form>
+    {% if password %}
+      <p><strong>Generated Password:</strong> {{ password }}</p>
+    {% endif %}
+  </main>
+</body>
+</html>

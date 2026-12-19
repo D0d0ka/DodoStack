@@ -1,0 +1,16 @@
+{
+  "id": "passwordgenerator",
+  "name": "Bad Password Generator",
+  "description": "A service to generate weak passwords.",
+  "entrypoint": "app:app",
+  "logo": "static/dodokey.png",
+  "search_aliases": ["password", "generator", "weak"],
+  "order": 100,
+  "backup": {
+    "description": "Private notes and local configuration.",
+    "paths": [
+      {"path": "/instance", "kind": "directory"},
+      {"path": "/.env", "kind": "file"}
+    ]
+  }
+}

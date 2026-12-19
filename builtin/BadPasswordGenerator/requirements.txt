@@ -1,0 +1,1 @@
+# Add service-specific pip requirements here. DodoStack provides dodo.web.
