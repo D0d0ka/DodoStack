@@ -544,6 +544,36 @@ def admin_file(project_id):
     return {'path': path, 'content': repo.redact(value), 'revision': hashlib.sha256(content).hexdigest()}
 
 
+@app.get('/api/projects/<project_id>/preview')
+@endpoint
+def admin_image_preview(project_id):
+    owned_project(project_id)
+    path = request.args.get('path', '')
+    if Path(path).suffix.lower() not in {'.svg', '.png'}:
+        raise Problem('Only SVG and PNG previews are supported.')
+    content = SourceTree(repo.project_dir(project_id)).read(path)
+    import hashlib
+    revision = request.args.get('revision')
+    if revision and revision != hashlib.sha256(content).hexdigest():
+        abort(409)
+    if path.lower().endswith('.svg'):
+        from .svg_tools import render_png
+        content = render_png(content, 640, 640)
+    else:
+        try:
+            with Image.open(io.BytesIO(content)) as image:
+                if image.format != 'PNG' or image.width * image.height > 4_194_304:
+                    raise Problem('PNG preview must be at most 2048 × 2048 pixels in area.')
+                image.verify()
+        except (UnidentifiedImageError, Image.DecompressionBombError, SyntaxError):
+            raise Problem('Invalid PNG preview.') from None
+    response = Response(content, mimetype='image/png')
+    response.headers['Cache-Control'] = 'no-store'
+    response.headers['X-Content-Type-Options'] = 'nosniff'
+    response.headers['Content-Security-Policy'] = "default-src 'none'; sandbox"
+    return response
+
+
 @app.post('/api/projects/<project_id>/file')
 @endpoint
 def admin_file_save(project_id):

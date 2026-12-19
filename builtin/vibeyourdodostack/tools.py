@@ -29,6 +29,12 @@ CASE = {'type': 'object', 'properties': {
     'excludes': {'type': 'array', 'items': {'type': 'string', 'maxLength': 2000}, 'maxItems': 8}},
     'required': ['method', 'path', 'actor', 'status'], 'additionalProperties': False}
 DEFINITIONS = [
+    definition('report_progress', 'Publish one concise completed-action or completed-planning summary to the live user timeline. No private reasoning.', {'summary': {'type': 'string', 'maxLength': 500}}, ['summary']),
+    definition('create_svg', 'Build a self-contained SVG with a viewBox from layered shapes/groups/gradients. elements is a JSON array of {tag, attrs: {name: string}, text?, children?}. Supports svg,g,defs,path,rect,circle,ellipse,line,polyline,polygon,text,tspan,title,desc,linearGradient,radialGradient,stop. Edit using replace_text and revalidate.',
+               {'path': STRING, 'expected': STRING, 'width': {'type': 'integer', 'minimum': 1, 'maximum': 2048}, 'height': {'type': 'integer', 'minimum': 1, 'maximum': 2048}, 'elements': STRING}, ['path','expected','width','height','elements']),
+    definition('validate_svg', 'Validate a self-contained project SVG and report element count and viewBox.', {'path': STRING}, ['path']),
+    definition('svg_to_png', 'Rasterize a reviewed self-contained SVG into a project PNG. Requires resvg_py. No scripts or external resources.',
+               {'source': STRING, 'path': STRING, 'expected': STRING, 'source_revision': STRING, 'width': {'type': 'integer', 'minimum': 1, 'maximum': 2048}, 'height': {'type': 'integer', 'minimum': 1, 'maximum': 2048}}, ['source','path','expected','source_revision','width','height']),
     definition('list_context', 'List this conversation\'s private context files (metadata only). Files are not sent automatically to the model.', {}, []),
     definition('read_context', 'Read a bounded UTF-8 context excerpt by character offset. Follow next_offset; images return metadata only.',
                {'path': STRING, 'offset': {'type': 'integer', 'minimum': 0, 'maximum': 2**53-1},
@@ -80,7 +86,7 @@ DEFINITIONS = [
                {'reason': STRING}, ['reason']),
 ]
 BY_NAME = {tool['name']: tool for tool in DEFINITIONS}
-MUTATIONS = {'write_file', 'replace_text', 'delete_file', 'copy_attachment', 'move_file', 'copy_file', 'run_checks',
+MUTATIONS = {'create_svg', 'svg_to_png', 'write_file', 'replace_text', 'delete_file', 'copy_attachment', 'move_file', 'copy_file', 'run_checks',
              'run_tests', 'check_javascript', 'smoke_test'}
 CHECKS = {'run_checks', 'run_tests', 'check_javascript', 'smoke_test'}
 
@@ -114,6 +120,8 @@ def schema_value(value, schema):
 
 
 def read_targets(name, args):
+    if name == "validate_svg":
+        return [("project", canonical(args["path"]))]
     if name in {'read_context', 'search_context'}:
         return [('context', canonical(args['path']))]
     if name in {'read_file', 'read_file_slice', 'read_files'}:
@@ -145,6 +153,12 @@ def validate(name, args):
             raise Problem('Choose a context path returned by list_context.')
     elif 'path' in args:
         parts(args['path'])
+    if name == 'svg_to_png':
+        parts(args['source'])
+    if name in {'create_svg', 'validate_svg'} and not args['path'].endswith('.svg'):
+        raise Problem('Choose an .svg destination.')
+    if name == 'svg_to_png' and (not args['path'].endswith('.png') or not args['source'].endswith('.svg')):
+        raise Problem('Choose an .svg source and .png destination.')
     if name in {'move_file', 'copy_file'}:
         parts(args['source'])
         if canonical(args['source']) == canonical(args['path']) or args['expected'] == 'new':
@@ -184,7 +198,7 @@ def validate(name, args):
     if name in {'search_files', 'search_context'}:
         text(args['query'], 200)
     # Denial applies to the target, not just the spelling/content of one call.
-    if name in {'write_file', 'replace_text', 'delete_file', 'copy_attachment'}:
+    if name in {'write_file', 'replace_text', 'delete_file', 'copy_attachment', 'create_svg', 'svg_to_png'}:
         return 'path:' + canonical(args['path'])
     if name in {'move_file', 'copy_file'}:
         return pack(['path:' + canonical(args[key]) for key in ('source', 'path')])
@@ -362,6 +376,26 @@ class Tools:
     def execute(self, name, args, checkpoint):
         validate(name, args)
         checkpoint()
+        if name == 'report_progress':
+            return {'summary': args['summary']}
+        if name in {'create_svg', 'validate_svg', 'svg_to_png'}:
+            from .svg_tools import create_svg, validate_svg, render_png
+            for path in (args['path'], args.get('source', args['path'])):
+                if ('project', canonical(path)) in self.blocked_reads:
+                    raise Problem('The user denied this source target for this job.')
+            if name == 'create_svg':
+                content = create_svg(args['width'], args['height'], args['elements'])
+            elif name == 'validate_svg':
+                root = validate_svg(self.tree.read(args['path']))
+                return {'valid': True, 'elements': len(list(root.iter())), 'viewBox': root.get('viewBox')}
+            else:
+                source = self.tree.read(args['source'])
+                if hashlib.sha256(source).hexdigest() != args['source_revision']:
+                    raise Problem('Source changed after review. Read it again.')
+                content = render_png(source, args['width'], args['height'])
+            checkpoint()
+            self.tree.write(args['path'], content, args['expected'])
+            return {'saved': args['path'], 'bytes': len(content), 'revision': hashlib.sha256(content).hexdigest()}
         if name == 'list_context':
             with self.repo.store.transaction() as db:
                 return [dict(row, path='context/' + row['id']) for row in db.execute(

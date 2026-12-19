@@ -366,7 +366,7 @@ class Engine:
         with self.repo.store.transaction() as db:
             calls = [dict(row) for row in db.execute("SELECT * FROM calls WHERE run_id=? AND state!='complete' ORDER BY created,id", (run['id'],))]
             denied = {key for row in db.execute("SELECT guard FROM calls WHERE run_id=? AND state IN ('denied','complete') AND result LIKE 'User denied%'", (run['id'],)) for key in guard_keys(row[0])}
-            denied_reads = db.execute("SELECT name,args FROM calls WHERE run_id=? AND name IN ('read_file','read_files','read_file_slice','read_context','search_context') AND "
+            denied_reads = db.execute("SELECT name,args FROM calls WHERE run_id=? AND name IN ('read_file','read_files','read_file_slice','read_context','search_context','validate_svg') AND "
                 "state IN ('denied','complete') AND result LIKE 'User denied%'", (run['id'],)).fetchall()
         tools.blocked_reads.update(target for row in denied_reads for target in read_targets(row['name'], json.loads(row['args'])))
         for call in calls:
@@ -410,6 +410,14 @@ class Engine:
                 db.execute("UPDATE calls SET state='executing' WHERE id=?", (call['id'],))
             try:
                 output = tools.execute(name, args, checkpoint)
+                if isinstance(output, dict) and not output.get('error'):
+                    path = output.get('saved') or output.get('copied') or output.get('destination')
+                    if isinstance(path, str) and Path(path).suffix.lower() in {'.svg', '.png'}:
+                        try:
+                            revision = hashlib.sha256(tools.tree.read(path)).hexdigest()
+                            output['preview'] = {'path': path, 'revision': revision}
+                        except (Problem, OSError):
+                            pass
                 result = self.repo.redact(pack(output))
             except Exception as error:
                 result = self.tool_error(error)
@@ -435,4 +443,4 @@ class Engine:
             db.execute("UPDATE calls SET state='complete',result=? WHERE id=?", (result, call['id']))
             self.repo.message(db, run['chat_id'], run['id'], {'role': 'tool', 'call_id': call['provider_id'],
                                'name': call['name'], 'text': result})
-        self.repo.event(run['id'], 'tool_result', {'call_id': call['id'], 'name': call['name'], 'result': result})
+        self.repo.event(run['id'], 'tool_result', {'call_id': call['id'], 'name': call['name'], 'args': json.loads(call.get('args', '{}')), 'result': result})

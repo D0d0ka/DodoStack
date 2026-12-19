@@ -133,7 +133,8 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 400px; overflo
 .approval-card .buttons { display: flex; gap: 8px; margin-top: 10px; }
 .event-list { max-height: 260px; overflow: auto; }
 .event { padding: 8px 0; border-bottom: 1px solid var(--line); }
-.event strong { font-size: .75rem; }
+.event summary { cursor: pointer; font-size: .8rem; overflow-wrap: anywhere; }
+.event[open] { background: #252422; }
 .event pre { margin: 5px 0; max-height: 180px; }
 .attachments { display: flex; flex-wrap: wrap; gap: 7px; }
 .attachment { display: flex; align-items: center; gap: 7px; border: 1px solid var(--line); border-radius: 5px; padding: 5px 8px; font-size: .75rem; font-weight: 400; }
@@ -246,3 +247,9 @@ dialog .primary { margin-top: 8px; }
 .nav-row > button:first-child { flex: 1; min-width: 0; }
 .nav-row .nav-remove { flex: none; padding: 6px 9px; font-size: 1.1rem; }
 #chats-title { overflow-wrap: anywhere; min-width: 0; }
+
+.asset-preview { margin: 10px 0 16px; }
+.asset-preview img { display: block; max-width: 100%; max-height: 300px; object-fit: contain; border-radius: 6px; background: repeating-conic-gradient(#ddd 0% 25%, #fff 0% 50%) 0 / 16px 16px; }
+.asset-preview figcaption { margin-top: 6px; font-size: .75rem; overflow-wrap: anywhere; color: var(--muted); }
+
+.asset-preview img[hidden] { display: none; }

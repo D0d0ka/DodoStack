@@ -441,18 +441,40 @@
   }
 
   function appendEvent(event) {
-    const entry = node('div', undefined, 'event');
-    entry.append(node('strong', event.kind.replaceAll('_', ' ')));
-    if (event.kind === 'delta') {
-      $('stream').textContent += event.body.text;
-      $('stream').scrollTop = $('stream').scrollHeight;
-      return;
-    }
-    if (event.kind === 'assistant') $('stream').textContent = '';
-    entry.append(node('pre', typeof event.body.message === 'string' ? event.body.message : JSON.stringify(event.body, null, 2)));
+    // A row represents a finished step; partial deltas stay out of the timeline.
+    if (['delta', 'activity', 'approval'].includes(event.kind)) return;
+    if (event.kind === 'assistant' && !event.body.text) return;
+    const scroll = $('conversation-scroll'), list = $('events');
+    const follow = scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < 120;
+    const followList = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+    const entry = node('details', undefined, 'event');
+    let preview = null;
+    let title = event.kind.replaceAll('_', ' ');
+    if (event.kind === 'tool_result') {
+      let result;
+      try { result = JSON.parse(event.body.result); } catch { result = {}; }
+      if (!result || typeof result !== 'object') result = {};
+      if (!result.error && result.ok !== false) preview = result.preview;
+      title = result.summary || `${event.body.name.replaceAll('_', ' ')} · ${result.error || result.ok === false || result.exit_code > 0 ? 'Failed' : 'Completed'}`;
+    } else if (event.kind === 'assistant') title = event.body.text.slice(0, 160);
+    else if (event.body.message) title = event.body.message;
+    entry.append(node('summary', title));
+    entry.append(node('pre', JSON.stringify(event.body, null, 2)));
     $('events').append(entry);
+    if (preview && state.project && typeof preview.path === 'string' && /\.(svg|png)$/i.test(preview.path)
+        && /^[a-f0-9]{64}$/.test(preview.revision)) {
+      const figure = node('figure', undefined, 'asset-preview');
+      const image = node('img'); image.alt = preview.path;
+      image.loading = 'lazy'; image.referrerPolicy = 'same-origin';
+      image.src = base + `/api/projects/${encodeURIComponent(state.project.id)}/preview?path=${encodeURIComponent(preview.path)}&revision=${preview.revision}`;
+      const caption = node('figcaption', preview.path);
+      image.onerror = () => { image.hidden = true; caption.textContent = `${preview.path} · Preview unavailable (file changed or unsupported image)`; };
+      image.onload = () => { if (follow) scroll.scrollTop = scroll.scrollHeight; };
+      figure.append(image, caption); entry.after(figure);
+    }
     while ($('events').children.length > 200) $('events').firstChild.remove();
-    $('events').scrollTop = $('events').scrollHeight;
+    if (followList) list.scrollTop = list.scrollHeight;
+    if (follow) scroll.scrollTop = scroll.scrollHeight;
   }
   function renderPending(pending) {
     state.pending = state.run?.state === 'waiting' ? pending : [];
@@ -503,6 +525,7 @@
       const result = await api(`/api/runs/${id}?after=${state.cursor}`);
       if (state.run?.id !== id) return;
       state.run = result.run;
+      state.eventBacklog = result.events.length === 100;
       for (const event of result.events) {
         state.cursor = Math.max(state.cursor, event.id);
         if (event.kind === 'approval') state.events.set(event.body.call_id, event.body);
@@ -715,7 +738,7 @@
     const result = await api(`/api/projects/${state.project.id}/publish`, {...state.review, reviewed: $('publish-reviewed').checked});
     location.assign(result.redirect);
   });
-  setInterval(() => { if (state.run && active.has(state.run.state)) pollRun(); }, 1200);
+  setInterval(() => { if (state.run && (active.has(state.run.state) || state.eventBacklog)) pollRun(); }, 1200);
   action(async () => {
     await loadState();
     let saved;

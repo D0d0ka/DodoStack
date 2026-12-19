@@ -238,3 +238,24 @@ and all conversations; published services remain installed. Only the selected
 project's conversations are shown, including when switching projects quickly.
 
 Studio selection regressions: `node --test checks/test_vibe_studio.cjs`.
+
+## SVG artwork and live progress
+
+The agent can build layered SVG artwork with `create_svg`, edit it with
+`replace_text`, check it with `validate_svg`, and rasterize a reviewed revision
+with `svg_to_png`. The supported subset includes shapes, paths, groups, text and
+gradients. Scripts, external resources and CSS are rejected. Install service
+requirements for the pinned resvg_py renderer; PNG output is bounded to 2048px
+per side and the project file limit. Rendering uses a separate trusted process
+with CPU and wall-clock limits, without passing server credentials.
+
+Completed tool calls and assistant messages appear as expandable timeline rows
+while a job runs. Click a row to inspect arguments/results. `report_progress`
+lets the agent publish a concise completed planning/milestone summary during
+long Copilot turns. These are progress summaries, not private reasoning traces.
+Partial streaming chunks do not create rows.
+
+SVG and PNG files saved, edited, copied or moved by the agent appear as inline
+previews below their completed timeline row. SVG previews are rasterized on the
+server, and all preview requests check project ownership and the saved revision.
+If a file is subsequently changed or removed, its old preview is marked unavailable.

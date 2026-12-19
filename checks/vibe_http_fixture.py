@@ -144,6 +144,25 @@ try:
     assert call(f'/api/copilot/login/{flow["id"]}/poll', user=0, data={})[0] == 400
     assert call(f'/api/copilot/login/{flow["id"]}/cancel', user=3, data={})[0] == 400
     repository = server.service_apps['vibeyourdodostack'].state['engine'].repo
+    from services.vibeyourdodostack.filesystem import SourceTree
+    import hashlib
+    tree = SourceTree(repository.project_dir(project))
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" fill="blue"/></svg>'
+    tree.write('static/preview.svg', svg, 'new')
+    preview_url = f'/api/projects/{project}/preview?path=static/preview.svg&revision=' + hashlib.sha256(svg).hexdigest()
+    status, png, headers = call(preview_url, user=1)
+    assert status == 200 and png.startswith(b'\x89PNG\r\n\x1a\n'), (status,png[:1000])
+    assert headers['Cache-Control'] == 'no-store' and headers['Content-Type'].startswith('image/png')
+    assert call(preview_url, user=0)[0] == 404
+    assert call(preview_url, user=None)[0] != 200
+    assert call(preview_url.replace('revision=', 'revision=wrong'), user=1)[0] == 409
+    tree.write('static/preview.png', png, 'new')
+    assert call(f'/api/projects/{project}/preview?path=static/preview.png', user=1)[0] == 200
+    tree.write('static/unsafe.svg', b'<svg><script>alert(1)</script></svg>', 'new')
+    assert call(f'/api/projects/{project}/preview?path=static/unsafe.svg', user=1)[0] == 400
+    assert call(f'/api/projects/{project}/preview?path=../private.png', user=1)[0] == 400
+    assert call(f'/api/projects/{project}/preview?path=app.py', user=1)[0] == 400
+
     with repository.store.transaction() as db: db.execute('UPDATE copilot_logins SET next_poll=0 WHERE id=?', (flow['id'],))
     with patch('services.vibeyourdodostack.copilot_auth.post_github', return_value={
             'access_token': 'gho_http-fixture-secret-token', 'token_type': 'bearer', 'expires_in': 3600}):
