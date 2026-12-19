@@ -1,7 +1,7 @@
 {
   "id": "passwordgenerator",
   "name": "Bad Password Generator",
-  "description": "A service to generate weak passwords.",
+  "description": "A service to generate weak passwords. It uses an AI trained on 36246516 passwords.",
   "entrypoint": "app:app",
   "logo": "static/dodokey.png",
   "search_aliases": ["password", "generator", "weak"],
