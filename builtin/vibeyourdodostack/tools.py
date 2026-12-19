@@ -3,8 +3,10 @@ import hashlib
 import json
 import re
 import unicodedata
+from contextlib import contextmanager
 
 from .filesystem import MAX_FILE, SourceTree, parts
+from . import limits
 from .models import Problem, text, pack
 
 
@@ -27,6 +29,12 @@ CASE = {'type': 'object', 'properties': {
     'excludes': {'type': 'array', 'items': {'type': 'string', 'maxLength': 2000}, 'maxItems': 8}},
     'required': ['method', 'path', 'actor', 'status'], 'additionalProperties': False}
 DEFINITIONS = [
+    definition('list_context', 'List this conversation\'s private context files (metadata only). Files are not sent automatically to the model.', {}, []),
+    definition('read_context', 'Read a bounded UTF-8 context excerpt by character offset. Follow next_offset; images return metadata only.',
+               {'path': STRING, 'offset': {'type': 'integer', 'minimum': 0, 'maximum': 2**53-1},
+                'limit': {'type': 'integer', 'minimum': 1, 'maximum': 32000}}, ['path', 'offset', 'limit']),
+    definition('search_context', 'Search one UTF-8 context file for literal text, scanning from a character offset. Returns bounded excerpts and next_offset.',
+               {'path': STRING, 'query': STRING, 'offset': {'type': 'integer', 'minimum': 0, 'maximum': 2**53-1}}, ['path', 'query', 'offset']),
     definition('list_files', 'List project source, or the sanitized DodoStack source inventory.',
                {'scope': {'type': 'string', 'enum': ['project', 'workspace']}}, ['scope']),
     definition('read_file', 'Read bounded UTF-8 source. Returns the SHA-256 revision required for writes/deletes.',
@@ -46,6 +54,10 @@ DEFINITIONS = [
                {'path': STRING, 'expected': STRING, 'old': STRING, 'new': STRING}, ['path', 'expected', 'old', 'new']),
     definition('delete_file', 'Delete one reviewed project source file using its current SHA-256 revision.',
                {'path': STRING, 'expected': STRING}, ['path', 'expected']),
+    definition('move_file', 'Move/rename a reviewed project file to a new relative path; never overwrites a destination.',
+               {'source': STRING, 'path': STRING, 'expected': STRING}, ['source', 'path', 'expected']),
+    definition('copy_file', 'Copy a reviewed project file to a new relative path; never overwrites a destination.',
+               {'source': STRING, 'path': STRING, 'expected': STRING}, ['source', 'path', 'expected']),
     definition('copy_attachment', 'Copy a conversation attachment into this project as an application asset.',
                {'attachment_id': STRING, 'path': STRING, 'expected': STRING}, ['attachment_id', 'path', 'expected']),
     definition('validate_project', 'Statically validate the root manifest, Python and Jinja source without executing it. '
@@ -68,7 +80,7 @@ DEFINITIONS = [
                {'reason': STRING}, ['reason']),
 ]
 BY_NAME = {tool['name']: tool for tool in DEFINITIONS}
-MUTATIONS = {'write_file', 'replace_text', 'delete_file', 'copy_attachment', 'run_checks',
+MUTATIONS = {'write_file', 'replace_text', 'delete_file', 'copy_attachment', 'move_file', 'copy_file', 'run_checks',
              'run_tests', 'check_javascript', 'smoke_test'}
 CHECKS = {'run_checks', 'run_tests', 'check_javascript', 'smoke_test'}
 
@@ -102,6 +114,8 @@ def schema_value(value, schema):
 
 
 def read_targets(name, args):
+    if name in {'read_context', 'search_context'}:
+        return [('context', canonical(args['path']))]
     if name in {'read_file', 'read_file_slice', 'read_files'}:
         return [(args['scope'], canonical(path)) for path in (args['paths'] if name == 'read_files' else [args['path']])]
     return []
@@ -126,14 +140,21 @@ def validate(name, args):
         raise Problem('Tool arguments exceed the size limit.')
     if 'scope' in args and args['scope'] not in {'project', 'workspace'}:
         raise Problem('Invalid source scope.')
-    if 'path' in args:
+    if name in {'read_context', 'search_context'}:
+        if not re.fullmatch(r'context/[a-f0-9]{32}', args['path']):
+            raise Problem('Choose a context path returned by list_context.')
+    elif 'path' in args:
         parts(args['path'])
+    if name in {'move_file', 'copy_file'}:
+        parts(args['source'])
+        if canonical(args['source']) == canonical(args['path']) or args['expected'] == 'new':
+            raise Problem('Choose a different destination and an existing source revision.')
     if name == 'read_files':
         for path in args['paths']:
             parts(path)
         if len(set(map(canonical, args['paths']))) != len(args['paths']):
             raise Problem('Choose distinct source paths.')
-    if name in {'write_file', 'replace_text', 'copy_attachment'} and args.get('path', '').endswith('/service.json'):
+    if name in {'write_file', 'replace_text', 'copy_attachment', 'move_file', 'copy_file'} and args.get('path', '').endswith('/service.json'):
         raise Problem('Write service.json at the project root. This project already IS the service package; '
                       'do not create services/<name>/ or another nested service. Update root app.py/templates/static instead.')
     if 'expected' in args and args['expected'] != 'new':
@@ -160,11 +181,13 @@ def validate(name, args):
                 raise Problem('Smoke tests need local service paths.')
     if name in {'ask_user', 'request_host_change'}:
         text(next(iter(args.values())), 4000)
-    if name == 'search_files':
+    if name in {'search_files', 'search_context'}:
         text(args['query'], 200)
     # Denial applies to the target, not just the spelling/content of one call.
     if name in {'write_file', 'replace_text', 'delete_file', 'copy_attachment'}:
         return 'path:' + canonical(args['path'])
+    if name in {'move_file', 'copy_file'}:
+        return pack(['path:' + canonical(args[key]) for key in ('source', 'path')])
     targets = read_targets(name, args)
     if targets:
         guards = ['read_file:' + scope + ':' + path for scope, path in targets]
@@ -221,24 +244,102 @@ class Tools:
             raise Problem('Source file is too large.')
         return result
 
-    def attachment(self, attachment_id):
+    def context_entry(self, path):
+        if not isinstance(path, str) or not re.fullmatch(r'context/[a-f0-9]{32}', path):
+            raise Problem('Choose a context path returned by list_context.')
+        if ('context', canonical(path)) in self.blocked_reads:
+            raise Problem('The user denied reading this context file for this job.')
         with self.repo.store.transaction() as db:
-            row = db.execute('SELECT * FROM attachments WHERE id=? AND chat_id=?', (attachment_id, self.chat_id)).fetchone()
+            row = db.execute('SELECT * FROM attachments WHERE id=? AND chat_id=?', (path.split('/')[1], self.chat_id)).fetchone()
         if not row:
-            raise Problem('Attachment not found in this conversation.')
-        # Storage identifiers never come from the model's filename.
-        import re
-        if not re.fullmatch('[a-f0-9]{32}', row['id']):
-            raise Problem('Invalid attachment reference.')
-        path = self.repo.instance / 'attachments' / row['id']
+            raise Problem('Context file not found in this conversation.')
+        return dict(row)
+
+    @contextmanager
+    def context_stream(self, row):
         import os
         import stat
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        # Open the directory too: never follow replaced context/legacy folders.
+        for folder in ('context', 'attachments'):
+            try:
+                directory = os.open(self.repo.instance / folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+            except FileNotFoundError:
+                continue
+            try:
+                try:
+                    descriptor = os.open(row['id'], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+                except FileNotFoundError:
+                    continue
+            finally:
+                os.close(directory)
+            break
+        else:
+            raise Problem('Context file is unavailable.')
         with os.fdopen(descriptor, 'rb') as stream:
             info = os.fstat(stream.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > MAX_FILE:
-                raise Problem('Attachment is not a bounded regular file.')
-            return dict(row), stream.read(MAX_FILE + 1)
+            maximum = limits.attachment_bytes()
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (maximum and info.st_size > maximum):
+                raise Problem('Context file is not a permitted regular file.')
+            yield stream
+
+    def attachment(self, attachment_id):
+        row = self.context_entry('context/' + attachment_id)
+        with self.context_stream(row) as stream:
+            maximum = limits.attachment_bytes()
+            content = stream.read(maximum + 1 if maximum else -1)
+            if maximum and len(content) > maximum:
+                raise Problem('Attachment exceeds the configured size limit.')
+            return row, content
+
+    def context_excerpt(self, args, checkpoint, *, search=False):
+        import io
+        row = self.context_entry(args['path'])
+        if row['mime'] != 'text/plain':
+            return {'path': args['path'], 'mime': row['mime'], 'bytes': row['size'],
+                    'message': 'Binary context file; use copy_attachment to install it as an asset.'}
+        with self.context_stream(row) as raw:
+            stream = io.TextIOWrapper(raw, encoding='utf-8')
+            remaining = args['offset']
+            while remaining:
+                checkpoint()
+                chunk = stream.read(min(remaining, 32000))
+                if not chunk:
+                    raise Problem('Context offset is past the end of the file.')
+                remaining -= len(chunk)
+            offset = args['offset']
+            if not search:
+                content = stream.read(args['limit'])
+                more = bool(stream.read(1))
+                while len(pack(content)) > 100000:
+                    content = content[:len(content)//2]
+                    more = True
+                return {'content': self.repo.redact(content), 'offset': offset,
+                        'next_offset': offset + len(content), 'truncated': more}
+            matches = []
+            # Bound work/output even for a single enormous HTML line. Overlap
+            # windows so a literal spanning a window boundary can still match.
+            query = args['query']
+            tail = ''
+            for _ in range(32):
+                checkpoint()
+                data = stream.read(32000)
+                if not data:
+                    return {'matches': matches, 'next_offset': offset + len(tail), 'truncated': False}
+                chunk = tail + data
+                start = 0
+                while len(matches) < 20:
+                    index = chunk.find(query, start)
+                    if index < 0:
+                        break
+                    matches.append({'offset': offset + index,
+                                    'excerpt': self.repo.redact(chunk[max(0,index-120):index+len(query)+240])})
+                    start = index + max(1, len(query))
+                if len(matches) >= 20:
+                    return {'matches': matches, 'next_offset': offset + start, 'truncated': True}
+                advance = len(chunk) - min(len(query)-1, len(chunk)-1)
+                offset += advance
+                tail = chunk[advance:]
+            return {'matches': matches, 'next_offset': offset, 'truncated': True}
 
     def preview(self, name, args):
         validate(name, args)
@@ -251,6 +352,8 @@ class Tools:
                 return {'error': str(error), 'message': 'No replacement can be applied until this is corrected.'}
         if name == 'delete_file':
             return self.tree.diff(args['path'], b'')
+        if name in {'move_file', 'copy_file'}:
+            return {'source': args['source'], 'destination': args['path'], 'expected': args['expected']}
         if name == 'copy_attachment':
             attachment, data = self.attachment(args['attachment_id'])
             return {'name': attachment['name'], 'bytes': len(data), 'destination': args['path']}
@@ -259,6 +362,18 @@ class Tools:
     def execute(self, name, args, checkpoint):
         validate(name, args)
         checkpoint()
+        if name == 'list_context':
+            with self.repo.store.transaction() as db:
+                return [dict(row, path='context/' + row['id']) for row in db.execute(
+                    'SELECT id,name,mime,size FROM attachments WHERE chat_id=? ORDER BY created,id', (self.chat_id,))]
+        if name in {'read_context', 'search_context'}:
+            return self.context_excerpt(args, checkpoint, search=name == 'search_context')
+        if name in {'move_file', 'copy_file'}:
+            for path in (args['source'], args['path']):
+                if ('project', canonical(path)) in self.blocked_reads:
+                    raise Problem('The user denied this source target for this job.')
+            self.tree.transfer(args['source'], args['path'], args['expected'], move=name == 'move_file')
+            return {'source': args['source'], 'destination': args['path'], 'moved': name == 'move_file'}
         if name == 'list_files':
             return self.tree.files() if args['scope'] == 'project' else self.workspace.inventory()
         if name in {'read_file', 'read_file_slice'}:

@@ -47,6 +47,32 @@ class ToolTests(unittest.TestCase):
     def execute(self, name, args=None):
         return self.tools.execute(name, args or {}, lambda:None)
 
+    def test_copy_and_move_require_revisions_new_destinations_and_respect_denials(self):
+        revision = hashlib.sha256(self.tree.read('app.py')).hexdigest()
+        args = {'source': 'app.py', 'path': 'nested/copied.py', 'expected': revision}
+        self.execute('copy_file', args)
+        self.assertEqual(self.tree.read('app.py'), self.tree.read('nested/copied.py'))
+        with self.assertRaises(Problem):
+            self.execute('move_file', args)
+        args.update(path='nested/moved.py', expected='0'*64)
+        with self.assertRaises(Problem):
+            self.execute('move_file', args)
+        args['expected'] = revision
+        self.tools.blocked_reads.add(('project', 'app.py'))
+        with self.assertRaises(Problem):
+            self.execute('move_file', args)
+        self.tools.blocked_reads.clear()
+        self.execute('move_file', args)
+        self.assertFalse((self.project / 'app.py').exists())
+        self.assertEqual(self.tree.read('nested/copied.py'), self.tree.read('nested/moved.py'))
+        self.assertEqual((self.project / 'nested/moved.py').stat().st_nlink, 1)
+        for bad in ('../outside.py', 'instance/private.py', 'link.py'):
+            if bad == 'link.py':
+                (self.project / bad).symlink_to(self.project / 'nested/moved.py')
+            with self.subTest(path=bad), self.assertRaises(Problem):
+                self.execute('copy_file', dict(args, source=bad, path='other.py'))
+        self.assertIn('path:app.py', guard_keys(validate('move_file', dict(args, source='APP.py'))))
+
     def test_batch_reads_slices_and_large_results_remain_valid_json(self):
         original = ('Täpselt "quoted"\t\n' * 12000).encode()
         self.tree.write('large.txt', original, 'new')

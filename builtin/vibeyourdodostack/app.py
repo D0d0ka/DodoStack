@@ -24,9 +24,10 @@ from .filesystem import MAX_FILE, MAX_SOURCE, SourceTree, parts
 from .models import Repository, Problem, identifier, pack, text
 from .copilot_auth import DeviceLogin
 from .publication import PROJECT_LAYOUT, project_definition
+from . import limits
 
 app = WebApplication(__name__)
-app.config['MAX_CONTENT_LENGTH'] = 5 * 1024 * 1024
+app.config['MAX_CONTENT_LENGTH'] = limits.request_bytes()
 app.admin_tab('VibeYourDodoStack', '/studio', prefixes=('admin_',), assets=('static',))
 repo = Repository(app.instance_path)
 device_login = DeviceLogin(repo)
@@ -400,9 +401,10 @@ def admin_attachment_upload(chat_id):
         file = request.files.get('file')
         if not file or not file.filename:
             raise Problem('Choose a file.')
-        content = file.stream.read(4 * 1024 * 1024 + 1)
-        if len(content) > 4 * 1024 * 1024:
-            raise Problem('Input attachments must be at most 4 MiB; optimized stored files at most 512 KiB.')
+        maximum = limits.upload_bytes()
+        content = file.stream.read(maximum + 1 if maximum else -1)
+        if maximum and len(content) > maximum:
+            raise Problem(f'Input attachment exceeds the configured limit ({maximum} bytes).')
         name = repo.redact(text(Path(file.filename.replace('\\', '/')).name, 150))
         suffix = Path(name).suffix.lower()
         if suffix in {'.png', '.jpg', '.jpeg', '.webp', '.gif'}:
@@ -426,15 +428,17 @@ def admin_attachment_upload(chat_id):
             mime = 'text/plain'
         else:
             raise Problem('Supported attachments: images, UTF-8 text, Markdown, code, SVG, JSON and CSV.')
-        if len(content) > MAX_FILE:
-            raise Problem('The optimized attachment exceeds 512 KiB. Resize or split it before uploading.')
+        maximum = limits.attachment_bytes()
+        if maximum and len(content) > maximum:
+            raise Problem(f'The optimized attachment exceeds the configured limit ({maximum} bytes).')
         attachment_id = identifier()
-        directory = repo.instance / 'attachments'
+        directory = repo.instance / 'context'
         directory.mkdir(mode=0o700, exist_ok=True)
         if directory.is_symlink():
             raise Problem('Invalid attachment storage directory.')
         with repo.store.transaction() as db:
-            if db.execute('SELECT count(*) FROM attachments WHERE chat_id=?', (chat_id,)).fetchone()[0] >= 100:
+            maximum = limits.attachment_count()
+            if maximum and db.execute('SELECT count(*) FROM attachments WHERE chat_id=?', (chat_id,)).fetchone()[0] >= maximum:
                 raise Problem('Attachment limit reached for this conversation.')
             descriptor = os.open(directory / attachment_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             with os.fdopen(descriptor, 'wb') as stream:

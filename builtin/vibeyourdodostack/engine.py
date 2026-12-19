@@ -1,5 +1,4 @@
 """One exclusive, supervised agent job; durable actions and explicit recovery."""
-import base64
 import hashlib
 import json
 from pathlib import Path
@@ -76,14 +75,10 @@ class Engine:
         images = []
         attached = []
         for attachment_id in attachment_ids:
-            row, content = tools.attachment(attachment_id)
-            if row['mime'].startswith('image/'):
-                if caps['images'] is not True:
-                    raise Problem('This integration/model has no verified image-input support. Choose a vision model or omit the image.')
-                images.append({'mime': row['mime'], 'data': base64.b64encode(content).decode('ascii')})
-            elif row['mime'] == 'text/plain':
-                prompt += '\n\nAttachment ' + row['name'] + ':\n' + content.decode('utf-8')
+            row = tools.context_entry('context/' + attachment_id)
             attached.append({'id': row['id'], 'name': row['name'], 'mime': row['mime']})
+            prompt += '\nContext file (read on demand with read_context/search_context): ' + pack({
+                'path': 'context/' + row['id'], 'name': row['name'], 'mime': row['mime'], 'bytes': row['size']})
         if len(prompt.encode('utf-8')) > 600_000:
             raise Problem('Attached text exceeds the context limit.')
         prompt = self.repo.redact(prompt)
@@ -322,7 +317,6 @@ class Engine:
                 or not isinstance(call['name'], str)):
             raise Problem('Copilot returned an invalid local tool request.')
         call = json.loads(self.repo.redact(pack(call)))
-        validate(call['name'], call['args'])
         with self.repo.store.transaction() as db:
             count = db.execute('SELECT count(*) FROM calls WHERE run_id=?', (run['id'],)).fetchone()[0]
             duplicate = db.execute('SELECT 1 FROM calls WHERE run_id=? AND provider_id=?', (run['id'], call['id'])).fetchone()
@@ -343,25 +337,36 @@ class Engine:
 
     def record_response(self, run, result, tools):
         calls = []
+        invalid = []
         seen = set()
         for call in result.get('calls', []):
             if not isinstance(call.get('id'), str) or not call['id'] or call['id'] in seen:
                 raise Problem('The model returned duplicate or invalid tool references.')
             seen.add(call['id'])
-            guard = validate(call['name'], call['args'])
-            calls.append((identifier(), run['id'], call['id'], call['name'], pack(call['args']),
-                          'pending', guard, time.time()))
+            try:
+                guard = validate(call['name'], call['args'])
+                error = None
+            except Problem as failure:
+                guard, error = 'invalid', str(failure)
+            record = (identifier(), run['id'], call['id'], call['name'], pack(call['args']),
+                      'pending', guard, time.time())
+            calls.append(record)
+            if error:
+                invalid.append(({'id': record[0], 'provider_id': call['id'], 'name': call['name']}, error))
         with self.repo.store.transaction() as db:
             self.repo.message(db, run['chat_id'], run['id'], result)
             for record in calls:
                 db.execute('INSERT INTO calls(id,run_id,provider_id,name,args,state,guard,created) VALUES (?,?,?,?,?,?,?,?)', record)
         self.repo.event(run['id'], 'assistant', {'text': result.get('text', '')})
+        for call, error in invalid:
+            self.complete_call(run, call, pack({'error': error, 'ok': False,
+                'message': 'Correct the tool arguments and retry with a new call ID.'}))
 
     def process_calls(self, run, tools, checkpoint):
         with self.repo.store.transaction() as db:
             calls = [dict(row) for row in db.execute("SELECT * FROM calls WHERE run_id=? AND state!='complete' ORDER BY created,id", (run['id'],))]
             denied = {key for row in db.execute("SELECT guard FROM calls WHERE run_id=? AND state IN ('denied','complete') AND result LIKE 'User denied%'", (run['id'],)) for key in guard_keys(row[0])}
-            denied_reads = db.execute("SELECT name,args FROM calls WHERE run_id=? AND name IN ('read_file','read_files','read_file_slice') AND "
+            denied_reads = db.execute("SELECT name,args FROM calls WHERE run_id=? AND name IN ('read_file','read_files','read_file_slice','read_context','search_context') AND "
                 "state IN ('denied','complete') AND result LIKE 'User denied%'", (run['id'],)).fetchall()
         tools.blocked_reads.update(target for row in denied_reads for target in read_targets(row['name'], json.loads(row['args'])))
         for call in calls:
@@ -377,7 +382,11 @@ class Engine:
             auto = name != 'ask_user' and (run['approval'] == 'auto' or
                 (run['approval'] == 'mutations' and name not in MUTATIONS))
             if call['state'] == 'pending' and not auto:
-                preview = tools.preview(name, args)
+                try:
+                    preview = tools.preview(name, args)
+                except Exception as error:
+                    self.complete_call(run, call, self.tool_error(error))
+                    continue
                 self.repo.event(run['id'], 'approval', {'call_id': call['id'], 'name': name, 'args': args, 'preview': preview})
                 self.set_state(run['id'], 'waiting')
                 while True:
@@ -402,11 +411,16 @@ class Engine:
             try:
                 output = tools.execute(name, args, checkpoint)
                 result = self.repo.redact(pack(output))
-            except Problem as error:
-                result = pack({'error': str(error)})
+            except Exception as error:
+                result = self.tool_error(error)
             self.complete_call(run, call, result)
             if name == 'request_host_change':
                 raise Problem('The agent needs a host change. Review its explanation and use a separate trusted developer task.')
+
+    def tool_error(self, error):
+        message = str(error) if isinstance(error, Problem) else 'Local tool operation failed. Check paths, revisions, file format and available storage.'
+        return pack({'ok': False, 'error': message,
+                     'message': 'Inspect the current state, correct the request and retry with a new call ID. Do not assume changes were rolled back.'})
 
     def complete_call(self, run, call, result):
         result = self.repo.redact(result)

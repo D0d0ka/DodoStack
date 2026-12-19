@@ -74,8 +74,14 @@ selected model’s details; required capability confirmations stay visible.
 4. Describe the change and optionally attach files. Supported images are decoded,
    resized and normalized to PNG, removing source metadata; code, Markdown, JSON,
    CSV, SVG and other supported UTF-8 text can be attached. Upload input is at
-   most 4 MiB; stored source/attachments at most 512 KiB per file. Select the files
-   to send with each message. An agent can copy a supplied attachment into its app.
+   most 4 MiB and stored attachments at most 512 KiB by default (configurable below).
+   Project source files remain limited to 512 KiB. Select the files
+   to make available with each message. Files stay in private `instance/context/`
+   storage; only metadata is added to the prompt, never complete text/image payloads.
+   The agent reads or searches bounded text excerpts on demand, so a large HTML
+   file need not fit into the initial model context. Images expose metadata and
+   can be copied into the app; they are not automatically sent for vision input.
+   Older attachments remain readable from legacy storage.
 5. Start building. Other users see the host's maintenance page while the agent is
    active. Only your account can access this service's control routes through the
    maintenance exception. Even you cannot use unrelated workspace/service routes
@@ -169,9 +175,22 @@ Configure these optional values in the installed service's `.env`, then restart:
 ```dotenv
 VIBE_CONTAINER_ENGINE=docker
 VIBE_CHECK_IMAGE=python:3.13-slim
+VIBE_MAX_UPLOAD_MB=4
+VIBE_MAX_ATTACHMENT_KB=512
+VIBE_MAX_ATTACHMENTS=100
 # Additional exact Ollama API roots, comma-separated; never include credentials.
 VIBE_OLLAMA_ENDPOINTS=http://192.168.1.20:11434/api
 ```
+
+Attachment limits accept non-negative integers; `0` disables the respective
+limit. Upload MB and stored-attachment KB use MiB/KiB (1024-based). For example,
+`VIBE_MAX_UPLOAD_MB=20` and `VIBE_MAX_ATTACHMENT_KB=20480` allow 20 MiB files;
+set all three values to `0` to remove upload size, stored size and conversation
+attachment-count limits. The HTTP request allowance follows the upload limit
+with 1 MiB for multipart overhead. Reverse proxies may impose their own limits.
+Image validation/resizing, project source limits and model/context limits still
+apply; raising attachment limits does not raise those limits. Unlimited uploads
+can consume available memory and disk space.
 
 Checks receive disposable source copies, a read-only container root, a writable
 temporary project, no network, no host environment/credentials, no Docker socket,
@@ -182,7 +201,8 @@ File changes made inside checks are discarded. See [security](docs/security.md).
 
 `instance/vibe.sqlite3` stores project ownership, chats, messages, runs, tool
 decisions and events. `instance/projects/<id>/service/` contains working source;
-`instance/attachments/` contains normalized attachments; `instance/credentials/`
+`instance/context/` contains normalized attachments (`instance/attachments/` is
+supported for older files); `instance/credentials/`
 contains randomly named mode-0600 provider credentials. The instance directory is
 0700 and the primary database is 0600. These files are local secrets, not encrypted
 at rest; restrict the host account and protect backups. No key is returned by

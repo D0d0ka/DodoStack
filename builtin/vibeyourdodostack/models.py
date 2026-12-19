@@ -224,6 +224,7 @@ class Repository:
                             if not re.fullmatch('[a-f0-9]{32}', row[0]):
                                 raise Problem('Invalid attachment reference.')
                             paths.append(self.instance / 'attachments' / row[0])
+                            paths.append(self.instance / 'context' / row[0])
                     for path in paths:
                         if path.parent.is_symlink() or path.is_symlink():
                             raise Problem('Invalid workspace storage path.')

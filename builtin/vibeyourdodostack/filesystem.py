@@ -122,6 +122,30 @@ class SourceTree:
                 raise Problem('Source changed after review. Read and review it again.')
             os.unlink(name, dir_fd=directory)
 
+    def transfer(self, source, destination, expected, *, move=False):
+        # Exclusive destination creation avoids replacing an unreviewed file.
+        with self.parent(source) as (origin, name), self.parent(destination, create=True) as (target, new):
+            content = self.read(source)
+            if hashlib.sha256(content).hexdigest() != expected:
+                raise Problem('Source changed after review. Read and review it again.')
+            if move:
+                os.link(name, new, src_dir_fd=origin, dst_dir_fd=target, follow_symlinks=False)
+                try:
+                    os.unlink(name, dir_fd=origin)
+                except OSError:
+                    os.unlink(new, dir_fd=target)
+                    raise
+            else:
+                descriptor = os.open(new, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=target)
+                try:
+                    with os.fdopen(descriptor, 'wb') as stream:
+                        stream.write(content)
+                        stream.flush()
+                        os.fsync(stream.fileno())
+                except OSError:
+                    os.unlink(new, dir_fd=target)
+                    raise
+
     def files(self):
         result = []
         if not self.root.exists() or self.root.is_symlink():

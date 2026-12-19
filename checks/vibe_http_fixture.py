@@ -3,6 +3,7 @@ import http.client
 from http.cookies import SimpleCookie
 import io
 import json
+import os
 import re
 import threading
 import time
@@ -174,6 +175,50 @@ try:
     assert call(f'/api/chats/{chat}/attachments/{attachment["id"]}', user=1)[0] == 200
 
     app = server.service_apps['vibeyourdodostack']
+    # Exercise configured boundaries through normal authenticated multipart routes.
+    def upload_text(size):
+        payload = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="large.txt"\r\n\r\n'.encode()
+                   + b'x' * size + f'\r\n--{boundary}--\r\n'.encode())
+        return call(f'/api/chats/{chat}/attachments', user=1, raw=payload,
+                    content_type='multipart/form-data; boundary=' + boundary)
+
+    from services.vibeyourdodostack import limits
+    original_request_limit = app.config['MAX_CONTENT_LENGTH']
+    try:
+        with patch.dict(os.environ, {'VIBE_MAX_UPLOAD_MB': '1', 'VIBE_MAX_ATTACHMENT_KB': '1024', 'VIBE_MAX_ATTACHMENTS': '0'}):
+            app.config['MAX_CONTENT_LENGTH'] = limits.request_bytes()
+            status, body, _ = upload_text(1024 * 1024)
+            assert status == 200, (status, body[:1000])
+            large = json.loads(body)
+            status, content, _ = call(f'/api/chats/{chat}/attachments/{large["id"]}', user=1)
+            assert status == 200 and content == b'x' * (1024 * 1024)
+            assert upload_text(1024 * 1024 + 1)[0] == 400
+            # Oversized requests are rejected before reading the body; sending it
+            # anyway races the server closing the connection (BrokenPipe on macOS).
+            client = http.client.HTTPConnection('127.0.0.1', httpd.server_address[1], timeout=10)
+            try:
+                client.request('POST', base + f'/api/chats/{chat}/attachments', headers={
+                    'Host': 'localhost', 'Origin': 'http://localhost',
+                    'Cookie': identity.main_session + '=' + sessions[1] + '; ' + '; '.join(f'{name}={cookie.value}' for name, cookie in jars[1].items()),
+                    'X-CSRFToken': csrf[1], 'Content-Length': str(3 * 1024 * 1024),
+                    'Content-Type': 'multipart/form-data; boundary=' + boundary})
+                response = client.getresponse()
+                assert response.status == 413, (response.status, response.read()[:1000])
+            finally:
+                client.close()
+        with patch.dict(os.environ, {'VIBE_MAX_ATTACHMENT_KB': '1'}):
+            assert upload_text(1025)[0] == 400
+        with patch.dict(os.environ, {'VIBE_MAX_ATTACHMENTS': '1'}):
+            assert upload_text(1)[0] == 400
+        with patch.dict(os.environ, {'VIBE_MAX_UPLOAD_MB': '0', 'VIBE_MAX_ATTACHMENT_KB': '0', 'VIBE_MAX_ATTACHMENTS': '0'}):
+            app.config['MAX_CONTENT_LENGTH'] = limits.request_bytes()
+            status, body, _ = upload_text(6 * 1024 * 1024)
+            assert status == 200, (status, body[:1000])
+            large = json.loads(body)
+            status, content, _ = call(f'/api/chats/{chat}/attachments/{large["id"]}', user=1)
+            assert status == 200 and len(content) == 6 * 1024 * 1024
+    finally:
+        app.config['MAX_CONTENT_LENGTH'] = original_request_limit
     engine = app.state['engine']
     response = {'role': 'assistant', 'text': 'Need confirmation', 'calls': [
         {'id': 'question', 'name': 'ask_user', 'args': {'question': 'Which layout?'}},
@@ -219,7 +264,7 @@ try:
     # Removal stays account scoped, requires CSRF and explicit confirmation,
     # and removes dependent history/files without touching siblings or services.
     project_path = repository.project_dir(project).parent
-    attachment_path = repository.instance / 'attachments' / attachment['id']
+    attachment_path = repository.instance / 'context' / attachment['id']
     assert project_path.is_dir() and attachment_path.is_file()
     for path in (f'/api/chats/{chat}/remove', f'/api/projects/{project}/remove'):
         assert call(path, user=None, data={'confirmed': True})[0] == 303

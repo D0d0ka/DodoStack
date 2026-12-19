@@ -44,6 +44,18 @@ class Temporary(unittest.TestCase):
 
 
 class FileTests(Temporary):
+    def test_attachment_limit_configuration(self):
+        from builtin.vibeyourdodostack import limits
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(limits.upload_bytes(), 4 * 1024 * 1024)
+            self.assertEqual(limits.attachment_bytes(), MAX_FILE)
+            self.assertEqual(limits.attachment_count(), 100)
+            self.assertEqual(limits.request_bytes(), 5 * 1024 * 1024)
+        for value in ('-1', '1.5', '', 'unlimited', 'abc'):
+            with self.subTest(value=value), patch.dict(os.environ, {'VIBE_MAX_UPLOAD_MB': value}):
+                with self.assertRaises(ValueError):
+                    limits.request_bytes()
+
     def test_instance_root_cannot_be_redirected_by_a_symbolic_link(self):
         outside = self.root / 'outside'
         outside.mkdir()
@@ -179,6 +191,76 @@ class EngineTests(Temporary):
         self.updates.operation.release()
         return self.repo.run(1, run_id)
 
+    def test_large_context_is_read_on_demand_and_isolated(self):
+        from builtin.vibeyourdodostack.tools import Tools
+        attachment = identifier()
+        body = ('<html>' + 'õ' * 700000 + 'NEEDLE_AT_END</html>').encode()
+        directory = self.repo.instance / 'context'
+        directory.mkdir()
+        (directory / attachment).write_bytes(body)
+        with self.repo.store.transaction() as db:
+            db.execute('INSERT INTO attachments VALUES (?,?,?,?,?,?)', (attachment, self.chat_id, 'large.html', 'text/plain', len(body), time.time()))
+        tools = Tools(self.repo, self.project_id, self.chat_id, self.engine.workspace, self.engine.sandbox)
+        args = {'path': 'context/' + attachment, 'offset': 699999, 'limit': 100}
+        with patch.dict(os.environ, {'VIBE_MAX_ATTACHMENT_KB': '0'}):
+            excerpt = tools.execute('read_context', args, lambda: None)
+            self.assertIn('NEEDLE_AT_END', excerpt['content'])
+            matches = tools.execute('search_context', {'path': args['path'], 'query': 'NEEDLE_AT_END', 'offset': 0}, lambda: None)
+            self.assertEqual(matches['matches'][0]['offset'], 700006)
+            self.assertLess(len(pack(matches)), 2000)
+            self.assertNotIn('content', tools.execute('list_context', {}, lambda: None)[0])
+            other = Tools(self.repo, self.project_id, 'different-chat', self.engine.workspace, self.engine.sandbox)
+            with self.assertRaises(Problem):
+                other.execute('read_context', args, lambda: None)
+            tools.blocked_reads.add(('context', args['path']))
+            with self.assertRaises(Problem):
+                tools.attachment(attachment)
+            with self.assertRaises(Problem):
+                tools.execute('search_context', {'path': args['path'], 'query': 'NEEDLE', 'offset': 0}, lambda: None)
+            def responder(connection, model, system, messages, definitions, delta, checkpoint, **kwargs):
+                self.assertIn('context/' + attachment, messages[0]['text'])
+                self.assertNotIn('NEEDLE_AT_END', pack(messages))
+                self.assertFalse(messages[0].get('images'))
+                return {'role': 'assistant', 'text': 'Read on demand', 'calls': []}
+            with patch.object(providers, 'complete', side_effect=responder):
+                run = self.engine.start(1, self.chat_id, self.connection_id, 'gpt-4.1', 'Inspect HTML', 'auto', attachment_ids=[attachment])
+                self.assertEqual(self.done(run)['state'], 'done')
+
+    def test_failed_schema_preview_and_execution_return_results_then_retry(self):
+        from builtin.vibeyourdodostack.tools import Tools
+        count = 0
+        original_preview, original_execute = Tools.preview, Tools.execute
+        def preview(tools, name, args):
+            if name == 'copy_attachment':
+                raise OSError('private-preview-secret')
+            return original_preview(tools, name, args)
+        def execute(tools, name, args, checkpoint):
+            if name == 'list_files':
+                raise OSError('private-execution-secret')
+            return original_execute(tools, name, args, checkpoint)
+        def responder(connection, model, system, messages, definitions, delta, checkpoint, **kwargs):
+            nonlocal count
+            count += 1
+            if count == 1:
+                return {'role': 'assistant', 'text': '', 'calls': [
+                    {'id': 'bad-schema', 'name': 'read_file', 'args': {'scope': 'project'}},
+                    {'id': 'bad-preview', 'name': 'copy_attachment', 'args': {'attachment_id': 'missing', 'path': 'asset.png', 'expected': 'new'}},
+                    {'id': 'bad-execution', 'name': 'list_files', 'args': {'scope': 'project'}}]}
+            if count == 2:
+                results = [json.loads(m['text']) for m in messages if m['role'] == 'tool']
+                self.assertEqual(len(results), 3)
+                self.assertTrue(all(result['ok'] is False for result in results))
+                self.assertNotIn('private-preview-secret', pack(results))
+                self.assertNotIn('private-execution-secret', pack(results))
+                return {'role': 'assistant', 'text': '', 'calls': [
+                    {'id': 'corrected', 'name': 'read_file', 'args': {'scope': 'project', 'path': 'README.md'}}]}
+            self.assertIn('Initial', messages[-1]['text'])
+            return {'role': 'assistant', 'text': 'Recovered', 'calls': []}
+        with patch.object(Tools, 'preview', preview), patch.object(Tools, 'execute', execute):
+            run = self.start(responder, approval='mutations')
+            self.assertEqual(self.done(run)['state'], 'done')
+        self.assertEqual(count, 3)
+
     def test_copilot_completes_reads_edits_answers_denials_and_checks_in_one_request(self):
         from builtin.vibeyourdodostack import copilot_runtime
         results = []
@@ -192,6 +274,8 @@ class EngineTests(Temporary):
                 self.assertNotIn(self.key, result)
                 results.append(result)
                 return result
+            self.assertFalse(json.loads(call('read_file', {'scope': 'project'}))['ok'])
+            self.assertFalse(json.loads(call('read_file', {'scope': 'project', 'path': 'missing.py'}))['ok'])
             self.assertIn('README.md', call('list_files', {'scope':'project'}))
             source = json.loads(call('read_file', {'scope':'project', 'path':'README.md'}))
             call('write_file', {'path':'README.md', 'content':'Completed ' + self.key, 'expected':source['revision']})
@@ -215,7 +299,7 @@ class EngineTests(Temporary):
             self.assertEqual(self.done(run_id)['state'], 'done')
             remote.assert_called_once()
             check.assert_called_once()
-        self.assertEqual(len(results), 7)
+        self.assertEqual(len(results), 9)
         self.assertEqual(self.tree.read('README.md'), b'Completed [credential removed]')
         self.assertNotIn('denied.py', self.tree.files())
         self.assertNotIn('DENIED.py', self.tree.files())
