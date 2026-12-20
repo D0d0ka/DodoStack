@@ -51,7 +51,9 @@ or local personal stores are used by its tests.
 
 DodoStack can host a small browser game's accounts, local WebGL assets and saved
 data. It is not a 3D engine or a dedicated game server. The bundled HTTP runtime
-does not expose WebSocket upgrades. For small single-process prototypes,
+supports authenticated [WebSocket routes](dodo/websocket.md) via `@app.websocket()`
+on the existing listener, including WSS, shared identity, initial CSRF, same-origin
+checks, bounded messages/connections and maintenance draining. For small single-process prototypes,
 [`SimulationRoom`](dodo/realtime.py) provides bounded, thread-safe, request-driven
 fixed simulation steps in memory, sequenced controls and snapshot acknowledgements,
 without writing every movement to SQLite. Room state is ephemeral; services still

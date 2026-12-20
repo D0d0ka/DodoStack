@@ -11,11 +11,12 @@ import logging
 import os
 import re
 import secrets
+import socket
 import sqlite3
 import ssl
 import sys
 from threading import BoundedSemaphore
-from time import perf_counter, time
+from time import perf_counter, time, monotonic
 
 # Keep the supervisor independent of service imports and their databases.
 if __name__ == "__main__" and len(sys.argv) == 1 and "_DODO_WORKER_FD" not in os.environ:
@@ -28,13 +29,15 @@ from dodo import pages
 from dodo.services import SERVICES
 from dodo.diagnostics import configure_logging, request_id
 from dodo.framework import Application, Response, cookie_name, redirect, request_from_handler, same_origin
-from dodo.web import WebApplication
+from dodo.web import WebApplication, SharedProfile, Guest
+from dodo.websocket import ConnectionPool, WebSocket, WebSocketClosed, authenticate, prepare_handshake
 from dodo.updates import UpdateManager, UpdateError
 from dodo.servicestore import ServiceStore, StoreError, UntrustedService, UntrustedUpdates, repository_url
 from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content
 from dodo.environment import EnvironmentManager, EnvironmentError
 from dotenv import load_dotenv
-from werkzeug.exceptions import BadRequest, HTTPException
+from werkzeug.exceptions import BadRequest, HTTPException, Forbidden
+from wsproto.events import AcceptConnection
 
 BASE_DIR = Path(__file__).resolve().parent
 LAUNCH_ENVIRONMENT = dict(os.environ)
@@ -632,6 +635,7 @@ class DodoHandler(BaseHTTPRequestHandler):
             raise BadRequest()
         hostname = host.partition(":")[0].rstrip(".")
         self.api = (target.path.startswith("/api/") or target.path == "/api"
+                    or self.headers.get('Upgrade', '').lower() == 'websocket'
                     or "application/json" in self.headers.get("Accept", "").lower()
                     or self.headers.get("X-Requested-With", "").lower() == "xmlhttprequest")
         route = HOST_ROUTES.get(hostname)
@@ -692,7 +696,8 @@ class DodoHandler(BaseHTTPRequestHandler):
             user = identity.session_user(session.value if session else None, "server")
             if not user:
                 log.debug("Admin gate requires a session")
-                response = redirect("/login")
+                response = (Response.text("Sign in with an approved account.", 401)
+                            if self.headers.get('Upgrade', '').lower() == 'websocket' else redirect("/login"))
             elif destination := identity.account_destination(user):
                 log.debug("Admin gate requires account approval")
                 response = redirect(destination)
@@ -753,6 +758,67 @@ class DodoHandler(BaseHTTPRequestHandler):
             "wsgi.input": self.rfile, "wsgi.errors": sys.stderr,
             "wsgi.multithread": True, "wsgi.multiprocess": False, "wsgi.run_once": False,
         }
+        def serve_socket(incoming, view, limits, allowed):
+            host = self.headers['Host'].lower()
+            default_port = '443' if identity.secure else '80'
+            if host.endswith(':' + default_port):
+                host = host.rsplit(':', 1)[0]
+            handshake = prepare_handshake(self, f'{identity.scheme}://{host}')
+            session = incoming.cookies.get(identity.main_session if admin else identity.service_session, '')
+            checked = [0.0]
+            def checkpoint():
+                if updates.maintenance or updates.stopped.is_set():
+                    return 1012
+                now = monotonic()
+                if now - checked[0] >= 1:
+                    refreshed = identity.session_user(session, 'server' if admin else service)
+                    if (not refreshed or refreshed['id'] != user['id'] or identity.account_destination(refreshed)
+                            or (app.is_admin_endpoint(incoming.endpoint) and not can_admin(refreshed, service))):
+                        return 1008
+                    incoming.shared_user = refreshed
+                    incoming.profile = (app.profile_loader(refreshed) or Guest()) if app.profile_loader else SharedProfile(
+                        refreshed['id'], refreshed['username'], can_admin(refreshed, service))
+                    if not incoming.profile.is_authenticated or not incoming.profile.is_active or not allowed():
+                        return 1008
+                    checked[0] = now
+                return None
+            with self.server.websockets.slot(service, user['id']):
+                if checkpoint():
+                    raise Forbidden()
+                # HTTP's buffered reader may already hold a pipelined first
+                # frame. Drain it once without blocking, then use raw socket
+                # reads. select()/bounded recv avoid poisoned timed-out buffers.
+                self.connection.setblocking(False)
+                try:
+                    prefix = self.rfile.read1(16384)
+                except (BlockingIOError, ssl.SSLWantReadError):
+                    prefix = b''
+                finally:
+                    self.connection.settimeout(1)
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                headers = [(b'cache-control', b'no-store'), (b'x-content-type-options', b'nosniff'),
+                           (b'referrer-policy', b'strict-origin'), (b'x-frame-options', b'DENY'),
+                           (b'x-request-id', request_id.get().encode('ascii'))]
+                if identity.secure:
+                    headers.append((b'strict-transport-security', b'max-age=86400'))
+                data = handshake.send(AcceptConnection(extra_headers=headers))
+                self.close_connection = True
+                self.status, self.headers_sent = 101, True
+                self.connection.sendall(data)
+                ws = WebSocket(self.connection, handshake.connection, checkpoint=checkpoint, prefix=prefix, **limits)
+                try:
+                    authenticate(ws, incoming.ui.get('csrf'))
+                    ws.send_json({'type': 'ready'})
+                    view(ws)
+                except WebSocketClosed:
+                    pass
+                except Exception:
+                    app.logger.exception('WebSocket handler failed endpoint=%s', incoming.endpoint)
+                    ws.close(1011)
+                finally:
+                    ws.close()
+                    ws._finish_close()
+        environ['dodo.websocket'] = serve_socket
         for key, value in self.headers.items():
             # WSGI normalizes dashes to underscores. Ignore aliases that could override trusted headers.
             if "_" not in key:
@@ -847,6 +913,7 @@ class DodoServer(ThreadingHTTPServer):
     def __init__(self, address, tls):
         self.tls = tls
         self.slots = BoundedSemaphore(64)
+        self.websockets = ConnectionPool()
         descriptor = os.environ.get("_DODO_WORKER_FD") if __name__ == "__main__" else None
         super().__init__(address, DodoHandler, bind_and_activate=descriptor is None)
         if descriptor is not None:

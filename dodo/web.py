@@ -103,6 +103,7 @@ class WebApplication(Blueprint):
 
         self.url_map = Map(strict_slashes=False)
         self.view_functions = {}
+        self.websocket_routes = {}
         self.before = []
         self.after = []
         self.teardown = []
@@ -127,6 +128,25 @@ class WebApplication(Blueprint):
     def route(self, path, methods=("GET",), endpoint=None):
         def add(view):
             self.add_rule(path, methods, endpoint or view.__name__, view)
+            return view
+        return add
+
+    def websocket(self, path, *, endpoint=None, authorize=None, **limits):
+        """Register a native-host WebSocket view(ws, **path_values).
+
+        Shared login, same-origin upgrade and initial CSRF authentication are
+        automatic. authorize(**path_values) must be a read-only membership
+        predicate for private rooms; it runs before upgrade and during rechecks.
+        Views run on the request thread with the normal request/app context.
+        """
+        from .websocket import route_options
+        options = route_options(**limits)
+        if authorize is not None and not callable(authorize):
+            raise ValueError('WebSocket authorize must be callable')
+        def add(view):
+            name = endpoint or view.__name__
+            self.add_rule(path, ('GET',), name, view)
+            self.websocket_routes[name] = (authorize, options)
             return view
         return add
 
@@ -229,6 +249,21 @@ class WebApplication(Blueprint):
                             self.logger.debug("Request handled by before_request=%s", callback.__name__)
                             break
                     if result is None:
+                        if endpoint in self.websocket_routes:
+                            if not incoming.profile.is_authenticated or not incoming.profile.is_active:
+                                abort(401)
+                            authorize, limits = self.websocket_routes[endpoint]
+                            def allowed():
+                                return authorize is None or bool(authorize(**values))
+                            if not allowed():
+                                abort(403)
+                            transport = environ.get('dodo.websocket')
+                            if not callable(transport):
+                                abort(501)
+                            transport(incoming, lambda ws: self.view_functions[endpoint](ws, **values), limits, allowed)
+                            return []
+                        if incoming.headers.get('Upgrade', '').lower() == 'websocket':
+                            abort(400)
                         result = self.view_functions[endpoint](**values)
                 except HTTPException as error:
                     self.logger.debug("HTTP error status=%s type=%s endpoint=%s", error.code,

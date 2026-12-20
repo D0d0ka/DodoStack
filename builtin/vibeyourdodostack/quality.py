@@ -109,7 +109,7 @@ def audit(tree, workspace, checkpoint):
                     if isinstance(decorator, ast.Attribute) and decorator.attr == 'context_processor':
                         dynamic_context = True
                     if (isinstance(decorator, ast.Call) and isinstance(decorator.func, ast.Attribute)
-                            and decorator.func.attr in {'get', 'post', 'route', 'delete'} and decorator.args):
+                            and decorator.func.attr in {'get', 'post', 'route', 'delete', 'websocket'} and decorator.args):
                         if literal(decorator.args[0]) is not None:
                             endpoint = next((literal(arg.value) for arg in decorator.keywords if arg.arg == 'endpoint'), None)
                             endpoints.add(endpoint or node.name)

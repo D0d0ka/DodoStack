@@ -241,7 +241,9 @@ class MaintenanceTests(unittest.TestCase):
             (remote / asset).write_text("old")
             git(remote, "add", "--all")
             git(remote, "commit", "-m", "initial")
-            git(base, "clone", str(remote), str(local))
+            # A full source commit can auto-pack in the background. Use the
+            # local upload-pack transport instead of racing hardlinked objects.
+            git(base, "clone", "--no-local", str(remote), str(local))
             source_url = "https://updates.example.invalid/repo.git"
             # HTTPS input still goes through production validation; Git rewrites
             # only this fixture URL to a local repository, avoiding all network.

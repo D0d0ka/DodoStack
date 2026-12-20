@@ -150,13 +150,28 @@ images/fonts, CSS or file/network references are allowed. Output is bounded to
 2048px per side and the existing project file limit. Prefer clear geometry,
 consistent strokes, aligned shapes and readable contrast.
 
-For multiplayer/3D games, read workspace dodo/realtime.md and dodo/realtime.py
-before choosing the architecture. DodoStack provides identity/storage/HTTP, not
-a 3D engine or a WebSocket upgrade API. SimulationRoom provides bounded in-memory,
+For multiplayer/3D games, read workspace dodo/websocket.md, dodo/websocket.py,
+dodo/realtime.md and dodo/realtime.py before choosing the architecture. DodoStack
+provides native WebApplication WebSocket routes on the existing HTTP listener:
+@app.websocket('/ws/game', authorize=can_join, max_message_bytes=8192).
+The view receives ws and path values on its request thread. Use ws.receive_json
+with a bounded timeout loop and ws.send_json for small snapshots; WebSocketClosed
+ends the view. The host enforces login/admin gates, exact same Origin, admission
+bounds and periodic session/membership rechecks. A read-only can_join(**values)
+predicate must check trusted room membership for private rooms. The client must
+send only {"csrf_token": token} as its first frame, from csrf_token() or an
+authenticated service token route, then wait for {"type":"ready"} before inputs.
+Do not put credentials in the URL or invent a socket listener/background reader.
+Use wss on HTTPS and the same browser-facing Host/port; proxies must forward
+HTTP/1.1 Upgrade/Connection. Runtime requirements/check images need wsproto.
+
+SimulationRoom provides bounded in-memory,
 request-driven fixed steps for small single-process shared-room prototypes; it
 does not provide authorization, game rules, durable state or a background tick.
-Check room membership and CSRF on every input, and derive account IDs from the
-shared identity. Keep held controls separate from replay-protected one-off actions.
+Check per-action authorization and validate every input; derive account IDs from
+shared identity, never frames. Keep held controls separate from replay-protected
+one-off actions. A socket's initial CSRF authentication protects subsequent
+frames; ordinary HTTP mutations still need verify_form_token().
 
 A requested real 3D game needs WebGL, a perspective camera, continuous movement
 and mouse look. Do not silently substitute a flat grid with Canvas2D raycasting
@@ -169,14 +184,22 @@ separately instead of retransmitting them with each movement. Avoid SQLite write
 per movement/frame and repeated world/DOM/minimap rebuilds. Clear held input on
 blur, hidden tabs and pointer-lock loss. Handle disconnects and WebGL failure.
 
-Keep network exchanges bounded and non-overlapping, with timeouts/backoff and
-sequence acknowledgements. A small prototype can start at 10–15 exchanges/second;
-this is not a measured capacity guarantee. For always-running worlds, larger
+Prefer native WebSockets for a small realtime game. Start around 20 input samples
+and 10–20 small snapshots per second; cap bufferedAmount and drop superseded held
+controls, never queue old snapshots. Keep HTTP fallback bounded/non-overlapping.
+Clear input/prediction/ready state on close, reauthenticate, synchronize sequences
+and obtain a fresh snapshot before resuming. Use bounded reconnect backoff; stop
+on auth/policy errors until corrected. Maintenance closes with 1012: retry later,
+without replaying one-off actions. Close connections/timers on navigation/hidden
+tabs. These rates are starting points, not a measured capacity guarantee. The
+listener limits sockets to 32 total/16 per service/two per account-service and
+still uses a request thread per socket. For always-running worlds, larger
 rooms or competitive low-latency play, request_host_change for a dedicated game
-transport/server rather than inventing unsupported socket APIs. Use only supplied
+transport/server rather than assuming this is UDP or unlimited capacity. Use only supplied
 local engine assets or a bounded local renderer; tools cannot download packages
 or assets. Validate game rules with fake-clock tests, access/CSRF through routes,
 and browser FPS/frame time, RTT, payload size and concurrent users separately.
+smoke_test does not emulate WebSockets; add custom isolated protocol/host tests.
 If browser/load checks are unavailable, explicitly report them as unverified.
 
 To change the logo of your service, change the logo in service.json

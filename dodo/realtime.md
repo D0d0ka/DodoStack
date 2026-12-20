@@ -1,14 +1,15 @@
 # Small multiplayer games
 
 DodoStack supplies accounts, service routing, static assets and persistence. It
-is not a 3D engine or a dedicated low-latency game server. The bundled synchronous
-HTTP listener has no WebSocket upgrade API. Do not invent a WebSocket route or
-start another listener/thread from a generated service. For large rooms, a
+is not a 3D engine or a dedicated low-latency game server. Its HTTP listener now
+supports native [WebSocket routes](websocket.md) through `app.websocket()`;
+use this integration instead of starting another listener/thread. For large rooms, a
 continuously running world or fast competitive gameplay, request a separately
 designed host integration. There is no measured player-capacity guarantee.
 
 For a small shared-room prototype, `dodo.realtime.SimulationRoom` supplies a
-thread-safe, bounded, in-memory authoritative simulation over ordinary POSTs.
+thread-safe, bounded, in-memory authoritative simulation over ordinary POSTs or
+authenticated WebSocket messages.
 It does no I/O at construction, starts no worker, and advances lazily when inputs
 arrive. A default 30 Hz step is a simulation interval, not a promise of 30 network
 updates per second. It supports latest continuous controls, monotonic sequences,
