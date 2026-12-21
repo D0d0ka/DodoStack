@@ -585,6 +585,17 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
       <label for="service-repository">Repository URL</label><input id="service-repository" type="url" name="repository"
         placeholder="https://github.com/owner/service.git" maxlength="2048" required>
       <button class="button primary" type="submit"{inactive}>Continue</button></form></section>
+  <section class="store-git-panel" id="install-from-zip"><div><span class="store-eyebrow">Upload a service</span>
+    <h2>Install from ZIP</h2><p>Upload a ZIP containing service.json at its root or inside one top-level folder.
+    Maximum upload: 64 MiB; expanded files: 256 MiB. Local configuration and personal data are excluded.</p>
+    <p>Installation includes dependencies and an automatic restart. ZIP installs need a Git or built-in source for future updates.</p></div>
+    <form method="post" action="/admin/servicestore/install" enctype="multipart/form-data">{csrf}
+      <input type="hidden" name="source" value="zip">
+      <label for="service-archive">Service ZIP file</label>
+      <input id="service-archive" type="file" name="archive" accept=".zip,application/zip" required>
+      <label class="store-upload-confirm"><input type="checkbox" name="confirm_code" value="yes" required>
+        I trust this ZIP source. Its code and dependency build steps run with the server's permissions.</label>
+      <button class="button primary" type="submit"{inactive}>Install ZIP</button></form></section>
   <p class="store-trust-note">Trusted GitHub accounts: {safe(trusted_names)}. Trust is configured by the workspace owner.</p>
 </main><script src="/static/servicestore.js" defer></script>''')
     return html.replace('</head>', '<link rel="stylesheet" href="/static/servicestore.css"></head>')

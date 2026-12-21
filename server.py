@@ -356,6 +356,9 @@ def control_panel(request, identity):
                         raise StoreError('Review the available updates before choosing Update all.') from None
                     servicestore.start_update_all(versions, request.value('plan'),
                                                   confirmed=request.value('confirm_untrusted') == 'yes')
+                elif path == '/admin/servicestore/install' and request.value('source') == 'zip':
+                    servicestore.start_upload(request.files.get('archive'),
+                                              confirmed=request.value('confirm_code') == 'yes')
                 else:
                     servicestore.start_install(request.value("source"), request.value("repository")
                                                if request.value("source") == "git" else request.value("service"),
@@ -725,23 +728,29 @@ class DodoHandler(BaseHTTPRequestHandler):
             if isinstance(app, WebApplication):
                 return self.serve_web(app, service, target.path, target, user, identity)
         request = request_from_handler(self)
-        request.secure = identity.secure
-        if main:
-            known_path = request.path in CONTROL_PATHS | {"/", "/login", "/signup", "/logout",
-                         "/forgot-password", "/auth/authorize", "/signup/address", "/account/pending"}
-            endpoint = "static" if request.path.startswith("/static/") else "<unmatched>"
-            log.debug("Workspace endpoint=%s", request.path if known_path else endpoint)
-            if request.path.startswith("/static/"):
-                response = workspace_static(request)
-            elif request.path in CONTROL_PATHS:
-                response = control_panel(request, identity)
-            else:
-                response = identity.handle_main(request, api=self.api)
-        elif service:
-            response = identity.handle_service(service, request)
-            if response is None:
-                response = app.dispatch(request, auth=identity) if isinstance(app, Application) else Response.text("Not found", 404)
-        self.send_result(response, request.response_cookies)
+        try:
+            request.secure = identity.secure
+            if main:
+                known_path = request.path in CONTROL_PATHS | {"/", "/login", "/signup", "/logout",
+                             "/forgot-password", "/auth/authorize", "/signup/address", "/account/pending"}
+                endpoint = "static" if request.path.startswith("/static/") else "<unmatched>"
+                log.debug("Workspace endpoint=%s", request.path if known_path else endpoint)
+                if request.path.startswith("/static/"):
+                    response = workspace_static(request)
+                elif request.path in CONTROL_PATHS:
+                    response = control_panel(request, identity)
+                else:
+                    response = identity.handle_main(request, api=self.api)
+            elif service:
+                response = identity.handle_service(service, request)
+                if response is None:
+                    response = app.dispatch(request, auth=identity) if isinstance(app, Application) else Response.text("Not found", 404)
+            self.send_result(response, request.response_cookies)
+        finally:
+            if request.files:
+                for _, uploads in request.files.lists():
+                    for upload in uploads:
+                        upload.close()
 
     do_GET = do_HEAD = do_POST = do_PUT = do_PATCH = do_DELETE = do_OPTIONS = dispatch
 

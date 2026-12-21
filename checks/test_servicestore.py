@@ -6,8 +6,10 @@ import io
 import json
 import os
 import re
+import shutil
 from pathlib import Path
 import socket
+import stat
 import sqlite3
 import subprocess
 import sys
@@ -17,6 +19,7 @@ import unittest
 import zipfile
 from unittest.mock import patch
 from urllib.parse import urlencode, urlsplit
+from werkzeug.datastructures import FileStorage
 
 from dodo.servicestore import ServiceStore, StoreError, UntrustedService
 from dodo.services import discover_services, active_services
@@ -48,6 +51,97 @@ class StoreTests(unittest.TestCase):
     def install(self, kind='builtin', value='example'):
         self.assertTrue(self.updates.operation.acquire(False))
         self.store.install(kind, value)
+
+    def zip_upload(self, prefix=''):
+        package = self.service()
+        (package / '.env').write_text('PRIVATE=fixture')
+        (package / 'instance').mkdir()
+        (package / 'instance/private.txt').write_text('private')
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as archive:
+            for path in package.rglob('*'):
+                if path.is_file():
+                    archive.write(path, prefix + path.relative_to(package).as_posix())
+        data.seek(0)
+        return FileStorage(stream=data, filename='service.zip')
+
+    def test_zip_installs_root_and_wrapped_source_without_private_data(self):
+        for prefix in ['', 'download-main/']:
+            with self.subTest(prefix=prefix):
+                upload = self.zip_upload(prefix)
+                with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
+                    self.store.start_upload(upload, confirmed=True)
+                target = self.root / 'services/example'
+                self.assertEqual(sorted(p.name for p in target.iterdir()), ['app.py', 'logo.png', 'service.json'])
+                self.assertEqual(self.store.installations()['example']['kind'], 'zip')
+                self.assertEqual(self.store.check_service(discover_services(self.root / 'services')['example'],
+                    self.store.installations()['example'], {})['status'], 'unknown')
+                self.assertFalse(list(self.root.glob('.service-install-*')))
+                self.assertFalse(self.updates.operation.locked())
+                self.assertEqual(self.restarts[-1], True)
+                shutil.rmtree(self.root / 'builtin')
+                shutil.rmtree(self.root / 'services')
+
+    def test_zip_rejects_unsafe_entries_and_cleans_failed_uploads(self):
+        for name, mode in [('../escape', 0), ('/escape', 0), ('C:/escape', 0),
+                           ('folder\\escape', 0), ('link', stat.S_IFLNK | 0o777),
+                           ('pipe', stat.S_IFIFO | 0o600)]:
+            with self.subTest(name=name):
+                data = io.BytesIO()
+                with zipfile.ZipFile(data, 'w') as archive:
+                    entry = zipfile.ZipInfo(name)
+                    entry.external_attr = mode << 16
+                    archive.writestr(entry, 'payload')
+                data.seek(0)
+                with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
+                    self.store.start_upload(FileStorage(stream=data, filename='service.zip'), confirmed=True)
+                self.assertIn('unsafe', self.store.snapshot()['message'])
+                self.assertFalse(list(self.root.glob('.service-install-*')))
+                self.assertFalse(self.updates.maintenance)
+                self.assertFalse(self.updates.operation.locked())
+        self.assertEqual(self.restarts, [])
+        self.assertFalse((self.root / 'escape').exists())
+
+    def test_zip_requires_acknowledgement_and_cleans_launch_failures(self):
+        upload = self.zip_upload()
+        with self.assertRaisesRegex(StoreError, 'trust'):
+            self.store.start_upload(upload)
+        with patch.object(self.store, 'launch', side_effect=RuntimeError('fixture')):
+            with self.assertRaisesRegex(StoreError, 'could not start'):
+                self.store.start_upload(upload, confirmed=True)
+        self.assertFalse(list(self.root.glob('.service-install-*')))
+        self.assertFalse(self.updates.operation.locked())
+        self.assertFalse(self.updates.maintenance)
+
+    def test_zip_limits_corruption_duplicate_and_conflicting_service(self):
+        upload = self.zip_upload()
+        for setting, limit in [('MAX_ARCHIVE_BYTES', 5), ('MAX_EXPANDED_BYTES', 5), ('MAX_ARCHIVE_ENTRIES', 1)]:
+            upload.stream.seek(0)
+            with patch('dodo.servicestore.' + setting, limit):
+                with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
+                    try:
+                        self.store.start_upload(upload, confirmed=True)
+                    except StoreError:
+                        self.assertEqual(setting, 'MAX_ARCHIVE_BYTES')
+            self.assertFalse(list(self.root.glob('.service-install-*')))
+            self.assertFalse(self.updates.operation.locked())
+        for content in [b'not a zip', None]:
+            if content is None:
+                data = io.BytesIO()
+                with zipfile.ZipFile(data, 'w') as archive:
+                    archive.writestr('App.py', 'first')
+                    archive.writestr('app.py', 'second')
+                content = data.getvalue()
+            with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
+                self.store.start_upload(FileStorage(stream=io.BytesIO(content), filename='bad.zip'), confirmed=True)
+            self.assertFalse(self.updates.maintenance)
+            self.assertFalse(list(self.root.glob('.service-install-*')))
+        self.service('services')
+        upload.stream.seek(0)
+        with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
+            self.store.start_upload(upload, confirmed=True)
+        self.assertIn('already installed', self.store.snapshot()['message'])
+        self.assertEqual(self.restarts, [])
 
     def test_empty_workspace_and_builtin_copy_excludes_personal_data(self):
         self.assertEqual(self.store.catalog(), ({}, {}))
@@ -375,7 +469,13 @@ assert server.accounts.account(user['id'])['is_owner']
 identity = server.HOST_ROUTES['localhost'][0]
 value = server.accounts.issue(dict(sub=user['id'], name='owner', aud='server',
     ver=server.accounts.session_version(user['id']), exp=int(time.time())+600))
-print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf_token(value, 'workspace'))))
+member = server.accounts.register('member', 'strongfixturepassword', 'member@example.com', birth_date='2000-01-01',
+    first_name='Member', last_name='Fixture', dmail_local='member', approved=True,
+    terms_version=server.accounts.current_terms()['id'])
+member_value = server.accounts.issue(dict(sub=member['id'], name='member', aud='server',
+    ver=server.accounts.session_version(member['id']), exp=int(time.time())+600))
+print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf_token(value, 'workspace'),
+    member_cookie=identity.main_session+'='+member_value, member_csrf=identity.csrf_token(member_value, 'workspace'))))
 '''], cwd=root, env=env, capture_output=True, text=True, timeout=30)
             self.assertEqual(setup.returncode, 0, setup.stderr)
             credentials = json.loads(setup.stdout)
@@ -493,6 +593,51 @@ print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf
                     self.assertFalse((root / 'services/dodokey').exists())
                     self.assertTrue((root / 'builtin/dodokey/app.py').exists())
                     self.assertTrue((root / 'services/dodomail/app.py').exists())
+                    page = call('/admin/servicestore')[1]
+                    self.assertIn(b'Install from ZIP', page)
+                    self.assertIn(b'enctype="multipart/form-data"', page)
+                    archive_data = io.BytesIO()
+                    with zipfile.ZipFile(archive_data, 'w') as archive:
+                        archive.writestr('upload-main/service.json', json.dumps(dict(id='zip-example', name='ZIP Example',
+                            description='Uploaded fixture', entrypoint='app:app', logo='logo.png')))
+                        archive.writestr('upload-main/app.py', 'from dodo.framework import Application\napp = Application("zip-example")\n')
+                        archive.writestr('upload-main/logo.png', b'png')
+                        # Exercise the route-specific body allowance above the normal 1 MB cap.
+                        archive.writestr('upload-main/asset.bin', b'x' * 1_100_000)
+                        archive.writestr('upload-main/.env', 'PRIVATE=fixture\n')
+                    def post_zip(cookie, csrf, confirm=True):
+                        boundary = 'dodo-zip-fixture-boundary'
+                        fields = dict(csrf=csrf, source='zip')
+                        if confirm:
+                            fields['confirm_code'] = 'yes'
+                        body = b''.join((f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n').encode()
+                                        for key, value in fields.items())
+                        body += (f'--{boundary}\r\nContent-Disposition: form-data; name="archive"; filename="service.zip"\r\n'
+                                 'Content-Type: application/zip\r\n\r\n').encode() + archive_data.getvalue()
+                        body += f'\r\n--{boundary}--\r\n'.encode()
+                        client = http.client.HTTPConnection('127.0.0.1', port, timeout=5)
+                        try:
+                            client.request('POST', '/admin/servicestore/install', body=body,
+                                headers={'Host': f'localhost:{port}', 'Cookie': cookie,
+                                         'Origin': f'http://localhost:{port}',
+                                         'Content-Type': f'multipart/form-data; boundary={boundary}'})
+                            response = client.getresponse()
+                            return response.status, response.read(), dict(response.getheaders())
+                        finally:
+                            client.close()
+                    self.assertEqual(post_zip('', credentials['csrf'])[0], 303)
+                    self.assertEqual(post_zip(credentials['member_cookie'], credentials['member_csrf'])[0], 403)
+                    self.assertEqual(post_zip(credentials['cookie'], 'invalid')[0], 403)
+                    result = post_zip(credentials['cookie'], credentials['csrf'], confirm=False)
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore')
+                    self.assertFalse((root / 'services/zip_example').exists())
+                    result = post_zip(credentials['cookie'], credentials['csrf'])
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore/maintenance')
+                    wait_for(lambda: b'Installed ZIP Example.' in call('/admin/servicestore')[1])
+                    self.assertTrue((root / 'services/zip_example/app.py').exists())
+                    self.assertFalse((root / 'services/zip_example/.env').exists())
+                    self.assertFalse(list(root.glob('.service-install-upload-*')))
+                    self.assertEqual(json.loads((root / 'instance/service-installations.json').read_text())['zip-example']['kind'], 'zip')
                 finally:
                     process.terminate()
                     process.wait(timeout=20)

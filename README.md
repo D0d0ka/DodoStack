@@ -209,6 +209,16 @@ Use relative imports within the service. Only install trusted repositories: thei
 code and dependency build steps execute with the server's permissions.
 
 Start the workspace with `.venv/bin/python server.py` to enable installation.
+You can also choose **Install from ZIP**, select a local `.zip` and acknowledge
+that you trust its code and dependency build steps. The archive must contain
+`service.json` and the service files at its root or inside one top-level folder.
+Uploads are limited to 64 MiB, 10,000 entries and 256 MiB expanded (64 MiB per file).
+Links, special files, encrypted entries and unsafe or duplicate paths are rejected.
+The installer excludes local configuration and personal data using the same rules
+as built-in installs, validates the service and installs dependencies before restarting.
+Existing services are never overwritten. ZIP installations have no automatic update
+source; set a Git or built-in source on the installed card to enable update checks.
+
 The store validates manifests and Python syntax, rejects conflicting IDs/CLI commands
 and existing destination directories, and stages the source before activation.
 If the service has `requirements.txt`, it runs pip with the same Python environment.

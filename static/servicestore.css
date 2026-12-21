@@ -55,6 +55,9 @@
 .store-git-panel p { margin-top: 12px; font-size: .9rem; }
 .store-git-panel form { align-self: center; display: grid; gap: 10px; }
 .store-git-panel label { font-size: .85rem; font-weight: 650; }
+.store-git-panel input[type=file] { min-width: 0; max-width: 100%; }
+.store-git-panel .store-upload-confirm { display: flex; align-items: flex-start; gap: 8px; }
+.store-upload-confirm input { flex: 0 0 18px; width: 18px; height: 18px; margin-top: 2px; accent-color: var(--green); }
 .store-git-panel button { justify-self: start; }
 .store-trust-note { margin-top: 20px; font-size: .75rem; overflow-wrap: anywhere; }
 .store-warning, .store-alert { margin-top: 24px; padding: 24px; background: #fff3da; border: 1px solid #dfbf7d; border-radius: 16px; }

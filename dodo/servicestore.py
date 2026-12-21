@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import zipfile
 from threading import Lock, Thread
 from urllib.parse import urlsplit
 
@@ -20,6 +21,9 @@ from .services import discover_services, disabled_services, ServiceConfigError
 from .updates import source_url, UpdateError
 
 log = logging.getLogger("dodo.servicestore")
+MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+MAX_EXPANDED_BYTES = 256 * 1024 * 1024
+MAX_ARCHIVE_ENTRIES = 10000
 
 
 class StoreError(Exception):
@@ -120,7 +124,7 @@ class ServiceStore:
         self.root = Path(root).resolve()
         self.updates = updates
         self.lock = Lock()
-        self.state = dict(busy=False, message="Choose a built-in service or an HTTPS Git repository.")
+        self.state = dict(busy=False, message="Choose a built-in service, an HTTPS Git repository or a ZIP upload.")
         self.status_file = self.root / 'instance' / 'servicestore.json'
         self.installations_file = self.root / 'instance' / 'service-installations.json'
         self.checks_file = self.root / 'instance' / 'service-updates.json'
@@ -207,7 +211,7 @@ class ServiceStore:
         if (not isinstance(data, dict) or any(not isinstance(item, dict)
                 or not {'kind', 'source', 'revision'} <= set(item) or set(item) - {'kind', 'source', 'revision', 'files', 'fingerprint'}
                 or not isinstance(item['kind'], str)
-                or item['kind'] not in {'builtin', 'git', 'local'}
+                or item['kind'] not in {'builtin', 'git', 'local', 'zip'}
                 or not isinstance(item['source'], str) or not isinstance(item['revision'], str)
                 or item['revision'] and not re.fullmatch(r'[0-9a-f]{40,64}', item['revision'])
                 or 'fingerprint' in item and (not isinstance(item['fingerprint'], str)
@@ -328,6 +332,9 @@ class ServiceStore:
         if not source:
             return dict(status='unknown', message='Set the update source to check this service.')
         kind, value, current = source['kind'], source['source'], source['revision']
+        if kind == 'zip':
+            return dict(status='unknown', kind=kind,
+                        message='Installed from ZIP. Set a Git or built-in update source to receive updates.')
         if kind == 'local':
             return dict(status='unknown', kind=kind,
                         message='Locally reviewed project source. Publish another reviewed project version to update.')
@@ -434,6 +441,96 @@ class ServiceStore:
                 self.updates.maintenance = False
             self.updates.operation.release()
             raise StoreError("The installer could not start. Try again shortly.") from None
+
+    def start_upload(self, upload, *, confirmed=False):
+        if not self.updates.restart:
+            raise StoreError('Start DodoStack with .venv/bin/python server.py to enable installation and restart.')
+        if upload is None or not upload.filename or not upload.filename.lower().endswith('.zip'):
+            raise StoreError('Choose a ZIP file containing a DodoStack service.')
+        if not confirmed:
+            raise StoreError('Confirm that you trust the ZIP source: its code and dependency build steps run with server permissions.')
+        if not self.updates.operation.acquire(blocking=False):
+            raise StoreError('An update or service installation is already in progress. Try again shortly.')
+        archive = None
+        try:
+            with tempfile.NamedTemporaryFile(prefix='.service-install-upload-', suffix='.zip',
+                                             dir=self.root, delete=False) as target:
+                archive = Path(target.name)
+                total = 0
+                while chunk := upload.stream.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > MAX_ARCHIVE_BYTES:
+                        raise StoreError('The ZIP file exceeds the 64 MiB upload limit.')
+                    target.write(chunk)
+            self.set_state(busy=True, message='Preparing ZIP service installation…')
+            with self.updates.requests:
+                self.updates.maintenance = True
+            self.launch(self.install, ('zip', archive), name='dodo-service-install')
+        except Exception as error:
+            if archive is not None:
+                try:
+                    archive.unlink(missing_ok=True)
+                except OSError:
+                    log.warning('Could not remove temporary service ZIP upload')
+            self.set_state(busy=False)
+            with self.updates.requests:
+                self.updates.maintenance = False
+            self.updates.operation.release()
+            if isinstance(error, StoreError):
+                raise
+            raise StoreError('The ZIP installer could not start. Check available disk space and try again.') from None
+
+    def extract_upload(self, archive, stage):
+        """Expand bounded regular files only, then copy the usual source-only payload."""
+        raw = stage / 'archive'
+        package = raw / 'source'
+        package.mkdir(parents=True)
+        try:
+            with zipfile.ZipFile(archive) as source:
+                entries = source.infolist()
+                if len(entries) > MAX_ARCHIVE_ENTRIES:
+                    raise StoreError('The ZIP contains too many entries (maximum 10000).')
+                total = 0
+                names = set()
+                files = []
+                for entry in entries:
+                    name = entry.orig_filename
+                    parts = name.rstrip('/').split('/')
+                    mode = entry.external_attr >> 16
+                    if (not name or '\\' in name or ':' in name or '\x00' in name
+                            or any(part in {'', '.', '..'} for part in parts)
+                            or stat.S_IFMT(mode) not in {0, stat.S_IFREG, stat.S_IFDIR}
+                            or entry.flag_bits & 1):
+                        raise StoreError('The ZIP contains unsafe paths, links, special files or encrypted entries.')
+                    key = '/'.join(parts).casefold()
+                    if key in names:
+                        raise StoreError('The ZIP contains duplicate file paths.')
+                    names.add(key)
+                    total += entry.file_size
+                    if total > MAX_EXPANDED_BYTES or entry.file_size > MAX_ARCHIVE_BYTES:
+                        raise StoreError('The expanded ZIP exceeds the size limits (256 MiB total, 64 MiB per file).')
+                    if not entry.is_dir() and parts[0] != '__MACOSX' and parts[-1] != '.DS_Store':
+                        files.append((entry, parts))
+                roots = [parts for _, parts in files if parts[-1] == 'service.json' and len(parts) <= 2]
+                if len(roots) != 1:
+                    raise StoreError('The ZIP must contain one service.json at its root or inside one top-level folder.')
+                prefix = roots[0][:-1]
+                for entry, parts in files:
+                    if parts[:len(prefix)] != prefix:
+                        raise StoreError('The ZIP must contain a single service folder.')
+                    target = package.joinpath(*parts[len(prefix):])
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with source.open(entry) as incoming, target.open('xb') as outgoing:
+                        shutil.copyfileobj(incoming, outgoing, length=1024 * 1024)
+                    target.chmod(0o755 if entry.external_attr >> 16 & 0o111 else 0o644)
+            service = self.validate(raw)
+            result = stage / 'package'
+            result.mkdir()
+            copy_builtin(service, result)
+            shutil.rmtree(raw)
+            return result
+        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError, EOFError):
+            raise StoreError('The ZIP is invalid or could not be extracted. Check the archive and available disk space.') from None
 
     def start_local_source(self, directory, expected, installed_fingerprint=''):
         """Trusted owner integration: publish a reviewed, fixed local source tree.
@@ -1030,6 +1127,12 @@ class ServiceStore:
                     package = stage / service.directory.name
                     package.mkdir()
                     copy_builtin(service, package)
+                elif kind == 'zip':
+                    try:
+                        package = self.extract_upload(value, stage)
+                    finally:
+                        Path(value).unlink(missing_ok=True)
+                    value = 'uploaded-zip'
                 elif kind == 'local':
                     directory, expected = value
                     service = next(item for item in discover_services(Path(directory).parent).values()
@@ -1049,7 +1152,7 @@ class ServiceStore:
                     revision = self.git_revision(package)
                     shutil.rmtree(package / '.git')
                 service = self.validate(stage)
-                if kind == 'builtin':
+                if kind in {'builtin', 'zip'}:
                     revision = source_revision(service)
                 # Built-ins keep their package names; Git IDs are normalized to Python names.
                 name = package.name if kind == 'builtin' else service.id.replace('-', '_')

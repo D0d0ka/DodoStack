@@ -17,6 +17,7 @@ import logging
 import re
 
 from werkzeug.exceptions import BadRequest, RequestEntityTooLarge
+from werkzeug.formparser import parse_form_data
 
 
 log = logging.getLogger(__name__)
@@ -40,6 +41,7 @@ class Request:
     secure: bool = False
     csrf: str = ""
     identity: Identity | None = None
+    files: dict = field(default_factory=dict)
 
     def value(self, name: str, default: str = "") -> str:
         return self.form.get(name, self.query.get(name, [default]))[0]
@@ -171,12 +173,25 @@ class Application:
 def request_from_handler(handler: BaseHTTPRequestHandler) -> Request:
     parsed = urlsplit(handler.path)
     length = int(handler.headers.get("Content-Length", "0") or 0)
-    if length > 1_000_000:
-        raise RequestEntityTooLarge()
-    payload = handler.rfile.read(length) if length else b""
-    if len(payload) != length:
+    upload = (handler.command == 'POST' and parsed.path == '/admin/servicestore/install'
+              and handler.headers.get('Content-Type', '').partition(';')[0].strip().lower() == 'multipart/form-data')
+    if length < 0:
         raise BadRequest()
-    form = parse_qs(payload.decode("utf-8", "replace")) if handler.command == "POST" else {}
+    if length > (65 * 1024 * 1024 if upload else 1_000_000):
+        raise RequestEntityTooLarge()
+    files = {}
+    if upload:
+        _, fields, files = parse_form_data({
+            'wsgi.input': handler.rfile, 'CONTENT_LENGTH': str(length),
+            'CONTENT_TYPE': handler.headers.get('Content-Type'), 'REQUEST_METHOD': handler.command,
+        }, max_content_length=65 * 1024 * 1024, max_form_memory_size=1_000_000,
+            max_form_parts=10)
+        form = fields.to_dict(flat=False)
+    else:
+        payload = handler.rfile.read(length) if length else b""
+        if len(payload) != length:
+            raise BadRequest()
+        form = parse_qs(payload.decode("utf-8", "replace")) if handler.command == "POST" else {}
     cookie = SimpleCookie()
     try:
         cookie.load(handler.headers.get("Cookie", ""))
@@ -184,7 +199,7 @@ def request_from_handler(handler: BaseHTTPRequestHandler) -> Request:
         pass
     return Request(handler.command, parsed.path, parse_qs(parsed.query), form,
                    {key.lower(): value for key, value in handler.headers.items()},
-                   {key: morsel.value for key, morsel in cookie.items()})
+                   {key: morsel.value for key, morsel in cookie.items()}, files=files)
 
 
 def query_string(**values: str) -> str:
