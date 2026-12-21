@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import time
 import uuid
-from threading import Event
+from threading import Barrier, Event
 import unittest
 from unittest.mock import patch
 
@@ -21,7 +21,7 @@ from dodo.auth import AccountStore, Identity
 from builtin.DodoTV.app import create_app
 from builtin.DodoTV.app.config import TestConfig
 from builtin.DodoTV.app.extensions import db
-from builtin.DodoTV.app.models import Episode, EpisodeUpload, Movie, Season, Subtitle, TrailerSubtitle, TVShow
+from builtin.DodoTV.app.models import EmbeddedSubtitleSource, Episode, EpisodeUpload, Movie, Season, Subtitle, TrailerSubtitle, TVShow
 from builtin.DodoTV.app.utils.media import probe_video
 
 
@@ -42,6 +42,19 @@ class UploadTests(unittest.TestCase):
                             'sine=frequency=440:duration=1', '-c:v', video_codec,
                             '-c:a', audio_codec, '-shortest', '-y', str(target)], check=True)
             cls.fixtures[name] = target.read_bytes()
+        for name, text in [('et', 'Tere, õun!'), ('en', 'Hello there!')]:
+            (cls.root / f'{name}.srt').write_text(
+                f'1\n00:00:00,200 --> 00:00:00,800\n{text}\n', encoding='utf-8')
+        for extension, codec in [('mkv', 'srt'), ('mp4', 'mov_text'), ('ass.mkv', 'ass')]:
+            target = cls.root / f'embedded.{extension}'
+            subprocess.run([cls.ffmpeg, '-v', 'error', '-i', str(cls.root / 'ac3.mkv'),
+                            '-i', str(cls.root / 'et.srt'), '-i', str(cls.root / 'en.srt'),
+                            '-map', '0:v:0', '-map', '0:a:0', '-map', '1:0', '-map', '2:0',
+                            '-c:v', 'copy', '-c:a', 'aac', '-c:s', codec,
+                            '-metadata:s:s:0', 'language=et', '-metadata:s:s:0', 'title=Eesti',
+                            '-metadata:s:s:1', 'language=en', '-metadata:s:s:1', 'title=English',
+                            '-disposition:s:0', 'default', '-disposition:s:1', '0', '-y', str(target)], check=True)
+            cls.fixtures[f'embedded.{extension}'] = target.read_bytes()
         class Config(TestConfig):
             SQLALCHEMY_DATABASE_URI = f'sqlite:///{cls.root / "tv.sqlite3"}'
             UPLOAD_FOLDER = cls.root / 'uploads'
@@ -102,6 +115,280 @@ class UploadTests(unittest.TestCase):
                                  capture_output=True, check=True).stdout
         samples = array.array('h', decoded)
         self.assertGreater(max(abs(value) for value in samples), 100)
+
+    def embedded_movie(self, filename='embedded.mkv'):
+        response = self.post('/admin/movies/new', dict(title=f'Embedded {self.id()}', age_rating='PG-13', video=self.video(filename)))
+        self.assertEqual(response.status_code, 302, response.text)
+        page = self.client.get(response.headers['Location'].removeprefix('/admin/dodotv'))
+        self.assertEqual(page.status_code, 200, page.text)
+        self.assertIn('Embedded subtitles found', page.text)
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        with self.app.app_context():
+            source = EmbeddedSubtitleSource.query.join(Movie).filter(Movie.title == f'Embedded {self.id()}').one()
+            self.assertEqual(len(source.movie.subtitles), 0)
+            return source.id, source.movie_id, source.source_path, source.video_path, token
+
+    def test_embedded_mkv_requires_choice_and_extracts_selected_track_for_player(self):
+        source_id, movie_id, original, video, token = self.embedded_movie()
+        original = self.root / 'uploads' / original
+        self.assertTrue(original.is_file())
+        endpoint = f'/admin/embedded-subtitles/{source_id}'
+        response = self.client.post(endpoint, data=dict(csrf_token=token, action='extract', track='2'))
+        self.assertEqual(response.status_code, 302, response.text)
+        self.assertFalse(original.exists())
+        with self.app.app_context():
+            movie = db.session.get(Movie, movie_id)
+            self.assertEqual(movie.video_path, video)
+            self.assertEqual([(t.language, t.label, t.is_default) for t in movie.subtitles], [('et', 'Eesti', True)])
+            subtitle_id = movie.subtitles[0].id
+            self.assertIsNone(db.session.get(EmbeddedSubtitleSource, source_id))
+        served = self.client.get(f'/subtitles/{subtitle_id}')
+        self.assertEqual(served.status_code, 200)
+        self.assertIn('Tere, õun!', served.text)
+        self.assertIn('-->', served.text)
+        self.assertEqual(self.client.post(endpoint, data=dict(csrf_token=token, action='extract', track='2')).status_code, 404)
+
+    def test_embedded_skip_and_mp4_extraction_keep_the_playable_video(self):
+        for action in ('skip', 'extract'):
+            with self.subTest(action=action):
+                source_id, movie_id, original, video, token = self.embedded_movie('embedded.mp4')
+                self.assertEqual(original, video)
+                response = self.client.post(f'/admin/embedded-subtitles/{source_id}',
+                    json=dict(action=action, tracks=[2, 3]), headers={'X-CSRFToken': token})
+                self.assertEqual(response.status_code, 200, response.text)
+                self.assertTrue((self.root / 'uploads' / video).is_file())
+                with self.app.app_context():
+                    self.assertEqual(len(db.session.get(Movie, movie_id).subtitles), 2 if action == 'extract' else 0)
+
+    def test_embedded_permissions_csrf_and_other_account(self):
+        source_id, movie_id, original, _, token = self.embedded_movie()
+        endpoint = f'/admin/embedded-subtitles/{source_id}'
+        self.assertEqual(self.client.post(endpoint, json=dict(action='extract', tracks=[2])).status_code, 400)
+        for user, expected in [(None, 403), (dict(self.owner, is_owner=False, admin_permissions=['accounts']), 403),
+                               (dict(self.owner, id=22, username='another-owner'), 404)]:
+            self.user = user
+            response = self.client.post(endpoint, json=dict(action='extract', tracks=[2]), headers={'X-CSRFToken': token})
+            self.assertEqual(response.status_code, expected)
+            if user and user['id'] == 22:
+                self.assertNotIn('Embedded subtitles found', self.client.get(f'/admin/movies/{movie_id}/edit').text)
+        self.user = self.owner
+        self.assertTrue((self.root / 'uploads' / original).exists())
+
+    def test_embedded_failure_cleans_partial_tracks_and_allows_retry(self):
+        source_id, movie_id, original, _, token = self.embedded_movie('embedded.ass.mkv')
+        endpoint = f'/admin/embedded-subtitles/{source_id}'
+        before = self.files()
+        from builtin.DodoTV.app.utils.media import save_subtitle, MediaError
+        calls = []
+        def fail_second(*args, **kwargs):
+            calls.append(1)
+            if len(calls) == 2:
+                raise MediaError('Fixture subtitle failure')
+            return save_subtitle(*args, **kwargs)
+        with patch('builtin.DodoTV.app.utils.embedded_subtitles.save_subtitle', side_effect=fail_second):
+            response = self.client.post(endpoint, json=dict(action='extract', tracks=[2, 3]), headers={'X-CSRFToken': token})
+        self.assertEqual(response.status_code, 400, response.text)
+        self.assertEqual(self.files(), before)
+        with self.app.app_context():
+            self.assertEqual(len(db.session.get(Movie, movie_id).subtitles), 0)
+        response = self.client.post(endpoint, json=dict(action='extract', tracks=[2, 3]), headers={'X-CSRFToken': token})
+        self.assertEqual(response.status_code, 200, response.text)
+        with self.app.app_context():
+            self.assertEqual(len(db.session.get(Movie, movie_id).subtitles), 2)
+        self.assertFalse((self.root / 'uploads' / original).exists())
+
+    def test_embedded_replacement_delete_and_stale_choice_cleanup(self):
+        source_id, movie_id, original, _, token = self.embedded_movie()
+        endpoint = f'/admin/embedded-subtitles/{source_id}'
+        response = self.post(f'/admin/movies/{movie_id}/edit', dict(title='Replacement', age_rating='PG-13', video=self.video()))
+        self.assertEqual(response.status_code, 302, response.text)
+        self.assertFalse((self.root / 'uploads' / original).exists())
+        self.assertEqual(self.client.post(endpoint, json=dict(action='extract', tracks=[2]), headers={'X-CSRFToken': token}).status_code, 404)
+        source_id, movie_id, original, video, token = self.embedded_movie()
+        response = self.client.post(f'/admin/movies/{movie_id}/delete', data=dict(csrf_token=token))
+        self.assertEqual(response.status_code, 302, response.text)
+        self.assertFalse((self.root / 'uploads' / original).exists())
+        self.assertFalse((self.root / 'uploads' / video).exists())
+        with self.app.app_context():
+            self.assertIsNone(db.session.get(EmbeddedSubtitleSource, source_id))
+
+    def test_embedded_bulk_fallback_and_background_upload_prompt(self):
+        response = self.post(self.path, dict(season=['1'], number=['1'], title=['Subtitled episode'], video_0=self.video('embedded.mkv')))
+        self.assertEqual(response.status_code, 302, response.text)
+        page = self.client.get(response.headers['Location'].removeprefix('/admin/dodotv'))
+        self.assertIn('Embedded subtitles found', page.text)
+        path, headers, content, _ = self.start_transfer(number=2, content=self.fixtures['embedded.mkv'])
+        self.send_video(path, headers, content)
+        self.assertEqual(self.client.post(path + '/process', headers=headers).status_code, 202)
+        state = self.wait_transfer(path)
+        self.assertEqual(state['state'], 'complete', state)
+        embedded = state['embedded_subtitles']
+        self.assertEqual(len(embedded['tracks']), 2)
+        response = self.client.post(embedded['url'].removeprefix('/admin/dodotv'), json=dict(action='extract', tracks=[2, 3]), headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertNotIn('embedded_subtitles', self.client.get(path).json)
+        with self.app.app_context():
+            episode = db.session.get(Episode, state['episode_id'])
+            self.assertEqual(len(episode.subtitles), 2)
+
+    def test_embedded_trailer_can_extract_and_remove_pending_source(self):
+        response = self.post('/admin/shows/new', dict(title='Embedded trailer', age_rating='TV-14', trailer=self.video('embedded.mkv')))
+        self.assertEqual(response.status_code, 302, response.text)
+        page = self.client.get(response.headers['Location'].removeprefix('/admin/dodotv'))
+        self.assertIn('Embedded subtitles found', page.text)
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        with self.app.app_context():
+            source = EmbeddedSubtitleSource.query.join(TVShow).filter(TVShow.title == 'Embedded trailer').one()
+            source_id, show_id, original = source.id, source.show_id, source.source_path
+        response = self.client.post(f'/admin/embedded-subtitles/{source_id}',
+                                   data=dict(csrf_token=token, action='extract', track=['2', '3']))
+        self.assertEqual(response.status_code, 302, response.text)
+        with self.app.app_context():
+            self.assertEqual(len(db.session.get(TVShow, show_id).trailer_subtitles), 2)
+        self.assertFalse((self.root / 'uploads' / original).exists())
+
+    def test_embedded_unsupported_image_tracks_explain_limit_without_retaining_copy(self):
+        def image_track(path):
+            info = probe_video(path)
+            if path.suffix == '.mkv':
+                info['subtitle_streams'] = [dict(index=2, codec='hdmv_pgs_subtitle', language='et', label='Eesti', supported=False, default=True)]
+            return info
+        with patch('builtin.DodoTV.app.utils.media.probe_video', side_effect=image_track):
+            source_id, movie_id, original, video, token = self.embedded_movie('ac3.mkv')
+        self.assertIsNone(original)
+        page = self.client.get(f'/admin/movies/{movie_id}/edit')
+        self.assertIn('cannot convert to text', page.text)
+        self.assertNotIn('value="extract"', page.text)
+        endpoint = f'/admin/embedded-subtitles/{source_id}'
+        response = self.client.post(endpoint, json=dict(action='extract', tracks=[2]), headers={'X-CSRFToken': token})
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('Select at least', response.json['error'])
+        response = self.client.post(endpoint, data=dict(csrf_token=token, action='skip'))
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue((self.root / 'uploads' / video).exists())
+
+    def test_embedded_timeout_validation_stale_video_and_preserved_default(self):
+        source_id, movie_id, original, video, token = self.embedded_movie()
+        endpoint = f'/admin/embedded-subtitles/{source_id}'
+        headers = {'X-CSRFToken': token}
+        before = self.files()
+        for data in ([1], dict(action='unknown'), dict(action='extract', tracks='all'), dict(action='extract', tracks=[{}])):
+            self.assertEqual(self.client.post(endpoint, json=data, headers=headers).status_code, 400)
+        with patch('builtin.DodoTV.app.utils.embedded_subtitles.subprocess.run', side_effect=subprocess.TimeoutExpired('fixture', 1)):
+            response = self.client.post(endpoint, json=dict(action='extract', tracks=[2]), headers=headers)
+        self.assertEqual(response.status_code, 400)
+        self.assertIn('timed out', response.json['error'])
+        self.assertEqual(self.files(), before)
+        with self.app.app_context():
+            movie = db.session.get(Movie, movie_id)
+            movie.video_path = 'movies/new-version.mp4'
+            db.session.commit()
+        self.assertEqual(self.client.post(endpoint, json=dict(action='extract', tracks=[2]), headers=headers).status_code, 409)
+        with self.app.app_context():
+            movie = db.session.get(Movie, movie_id)
+            movie.video_path = video
+            movie.subtitles.append(Subtitle(language='en', label='Existing', file_path='subtitles/fixture.vtt', is_default=True))
+            db.session.commit()
+        response = self.client.post(endpoint, json=dict(action='extract', tracks=[2, 3]), headers=headers)
+        self.assertEqual(response.status_code, 200, response.text)
+        with self.app.app_context():
+            tracks = db.session.get(Movie, movie_id).subtitles
+            self.assertEqual(len(tracks), 3)
+            self.assertEqual([t.label for t in tracks if t.is_default], ['Existing'])
+
+    def test_embedded_normal_episode_upload_and_failed_movie_commit_cleanup(self):
+        with self.app.app_context():
+            season = Season(show_id=self.show_id, number=1)
+            db.session.add(season)
+            db.session.commit()
+            season_id = season.id
+        response = self.post(f'/admin/shows/{self.show_id}/episodes/new',
+                             dict(season_id=str(season_id), number='1', title='Embedded normal episode', video=self.video('embedded.mkv')))
+        self.assertEqual(response.status_code, 302, response.text)
+        page = self.client.get(response.headers['Location'].removeprefix('/admin/dodotv'))
+        self.assertIn('Embedded subtitles found', page.text)
+        before = self.files()
+        with patch('builtin.DodoTV.app.blueprints.admin.add_frames_to_db', side_effect=RuntimeError('Fixture database failure')), self.assertLogs(self.app.logger, level='ERROR'):
+            response = self.post('/admin/movies/new', dict(title='Failed embedded movie', age_rating='PG-13', video=self.video('embedded.mkv')))
+        self.assertEqual(response.status_code, 500)
+        self.assertEqual(self.files(), before)
+        with self.app.app_context():
+            self.assertEqual(Movie.query.filter_by(title='Failed embedded movie').count(), 0)
+
+    def test_embedded_concurrent_confirmations_commit_tracks_once(self):
+        source_id, movie_id, original, _, token = self.embedded_movie()
+        endpoint = f'/admin/embedded-subtitles/{source_id}'
+        before = self.files()
+        barrier = Barrier(2)
+        from builtin.DodoTV.app.utils.embedded_subtitles import extract_tracks
+        def simultaneous_extract(*args):
+            tracks = extract_tracks(*args)
+            barrier.wait(timeout=5)
+            return tracks
+        def confirm():
+            return self.client.post(endpoint, json=dict(action='extract', tracks=[2]), headers={'X-CSRFToken': token}).status_code
+        with patch('builtin.DodoTV.app.utils.embedded_subtitles.extract_tracks', side_effect=simultaneous_extract), ThreadPoolExecutor(max_workers=2) as pool:
+            responses = list(pool.map(lambda _: confirm(), range(2)))
+        self.assertEqual(sorted(responses), [200, 409])
+        self.assertEqual(len(self.files() - before), 1)
+        self.assertFalse((self.root / 'uploads' / original).exists())
+        with self.app.app_context():
+            self.assertEqual(len(db.session.get(Movie, movie_id).subtitles), 1)
+
+    def test_embedded_subtitle_names_from_container_metadata(self):
+        from builtin.DodoTV.app.utils.media import subtitle_metadata
+        cases = [
+            ({'TITLE': 'Eesti – täispikad', 'LANGUAGE': 'est'}, {}, 'Eesti – täispikad'),
+            ({'title': '  ', 'name': 'English SDH'}, {}, 'English SDH'),
+            ({'handler_name': 'English captions'}, {}, 'English captions'),
+            ({'title-eng': 'Director commentary'}, {}, 'Director commentary'),
+            ({'description': 'Original captions'}, {}, 'Original captions'),
+            ({'language': 'eng', 'handler_name': 'SubtitleHandler'}, {}, 'English'),
+            ({'language': 'est'}, {'forced': 1}, 'Estonian (forced)'),
+            ({'language': 'en'}, {'hearing_impaired': 1}, 'English (SDH)'),
+            ({'language': 'fi'}, {}, 'Finnish'),
+            ({}, {}, 'Subtitles 2'),
+        ]
+        for tags, disposition, expected in cases:
+            with self.subTest(tags=tags):
+                result = subtitle_metadata(dict(tags=tags, disposition=disposition), 2)
+                self.assertEqual(result['label'], expected)
+        self.assertEqual(len(subtitle_metadata(dict(tags={'title': 'a' * 200}), 1)['label']), 96)
+
+    def test_embedded_mp4_handler_names(self):
+        target = self.root / f'handlers-{uuid.uuid4().hex}.mp4'
+        try:
+            subprocess.run([self.ffmpeg, '-v', 'error', '-i', str(self.root / 'embedded.mp4'),
+                            '-map', '0', '-c', 'copy', '-metadata:s:s:0', 'handler_name=Estonian full captions',
+                            '-metadata:s:s:1', 'handler_name=English SDH', str(target)], check=True)
+            with self.app.app_context():
+                labels = [t['label'] for t in probe_video(target)['subtitle_streams']]
+            self.assertEqual(labels, ['Estonian full captions', 'English SDH'])
+        finally:
+            target.unlink(missing_ok=True)
+
+    def test_embedded_mkv_names_are_kept_in_prompt_and_saved_tracks(self):
+        target = self.root / f'named-{uuid.uuid4().hex}.mkv'
+        subprocess.run([self.ffmpeg, '-v', 'error', '-i', str(self.root / 'embedded.mkv'),
+                        '-map', '0', '-c', 'copy', '-metadata:s:s:0', 'title=Eesti – täispikad',
+                        '-metadata:s:s:1', 'title=English SDH', str(target)], check=True)
+        try:
+            response = self.post('/admin/movies/new', dict(title='Named tracks', age_rating='PG-13', video=(io.BytesIO(target.read_bytes()), target.name)))
+        finally:
+            target.unlink(missing_ok=True)
+        self.assertEqual(response.status_code, 302)
+        page = self.client.get(response.headers['Location'].removeprefix('/admin/dodotv'))
+        self.assertIn('Eesti – täispikad', page.text)
+        self.assertIn('English SDH', page.text)
+        token = re.search(r'name="csrf_token" value="([^"]+)"', page.text).group(1)
+        with self.app.app_context():
+            source = EmbeddedSubtitleSource.query.join(Movie).filter(Movie.title == 'Named tracks').one()
+            source_id, movie_id = source.id, source.movie_id
+        response = self.client.post(f'/admin/embedded-subtitles/{source_id}',
+                                   json=dict(action='extract', tracks=[2, 3]), headers={'X-CSRFToken': token})
+        self.assertEqual(response.status_code, 200, response.text)
+        with self.app.app_context():
+            self.assertEqual([t.label for t in db.session.get(Movie, movie_id).subtitles], ['Eesti – täispikad', 'English SDH'])
 
     def test_movie_mkv_keeps_audible_audio_and_range_streaming(self):
         response = self.post('/admin/movies/new', dict(title='MKV audio', age_rating='PG-13', video=self.video()))

@@ -18,7 +18,8 @@ BASE = Path(__file__).resolve().parent
 FIELDS = {'movies': ('video_path', 'trailer_path', 'poster_path'),
           'tv_shows': ('poster_path', 'trailer_path'),
           'episodes': ('video_path', 'thumbnail_path'), 'subtitles': ('file_path',),
-          'trailer_subtitles': ('file_path',), 'media_assets': ('path',)}
+          'trailer_subtitles': ('file_path',), 'media_assets': ('path',),
+          'embedded_subtitle_sources': ('source_path',)}
 
 
 def paths(base=BASE):
@@ -44,7 +45,11 @@ def cleanup(context, *, db_path=None, upload=None):
     with database(db_path, context) as db:
         if db is None:
             return
-        keep = references(db, FIELDS, context)
+        fields = dict(FIELDS)
+        # Older installations have no pending sources until their next startup.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embedded_subtitle_sources'").fetchone():
+            fields.pop('embedded_subtitle_sources')
+        keep = references(db, fields, context)
         with context.progress('Reading upload jobs'):
             jobs = list(db.execute('SELECT id, extension, state, created_at FROM episode_uploads'))
         protected = []

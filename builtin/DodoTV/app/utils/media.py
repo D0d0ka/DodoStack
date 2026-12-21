@@ -31,6 +31,7 @@ log = logging.getLogger(__name__)
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp"}
 VIDEO_EXTENSIONS = {".mp4", ".m4v", ".mov", ".webm", ".mkv", ".ogv", ".avi"}
 SUBTITLE_EXTENSIONS = {".vtt", ".srt", ".ass", ".ssa"}
+TEXT_SUBTITLE_CODECS = {'subrip', 'srt', 'ass', 'ssa', 'webvtt', 'mov_text', 'text'}
 UPLOAD_CATEGORIES = (
     "movies",
     "shows",
@@ -179,6 +180,41 @@ def _binary_available(binary: str) -> bool:
         return False
 
 
+def subtitle_metadata(stream: dict, number: int) -> dict:
+    """Prefer the container's track name; use language/type only as a fallback."""
+    tags = {str(key).lower(): ' '.join(str(value).split())
+            for key, value in (stream.get('tags') or {}).items()}
+    language = (tags.get('language') or 'und')[:16]
+    title = tags.get('title') or next((value for key, value in tags.items()
+                                     if key.startswith('title-') and value), '')
+    title = title or tags.get('name')
+    if not title:
+        handler = tags.get('handler_name', '')
+        if handler.lower().replace(' ', '') not in {'subtitlehandler', 'texthandler', 'subtitles', 'subtitle'}:
+            title = handler
+    title = title or tags.get('description')
+    if not title:
+        languages = {
+            'et est': 'Estonian', 'en eng': 'English', 'fi fin': 'Finnish',
+            'ru rus': 'Russian', 'lv lav': 'Latvian', 'lt lit': 'Lithuanian',
+            'sv swe': 'Swedish', 'no nor nb nob nn nno': 'Norwegian', 'da dan': 'Danish',
+            'de deu ger': 'German', 'fr fra fre': 'French', 'es spa': 'Spanish',
+            'pt por': 'Portuguese', 'it ita': 'Italian', 'nl nld dut': 'Dutch',
+            'pl pol': 'Polish', 'uk ukr': 'Ukrainian', 'tr tur': 'Turkish',
+            'ar ara': 'Arabic', 'hi hin': 'Hindi', 'ja jpn': 'Japanese',
+            'ko kor': 'Korean', 'zh zho chi': 'Chinese',
+        }
+        code = language.lower().replace('_', '-').split('-')[0]
+        title = next((name for codes, name in languages.items() if code in codes.split()), '')
+        title = title or (language if code not in {'und', 'unknown', ''} else f'Subtitles {number}')
+        disposition = stream.get('disposition') or {}
+        qualifiers = [name for key, name in (('forced', 'forced'), ('hearing_impaired', 'SDH'),
+                                             ('comment', 'commentary')) if disposition.get(key)]
+        if qualifiers:
+            title += ' (' + ', '.join(qualifiers) + ')'
+    return dict(language=language, label=title[:96])
+
+
 def probe_video(path: Path) -> dict:
     """Inspect a video with FFprobe. Raises MediaError with useful context."""
     if not ffprobe_available():
@@ -245,6 +281,12 @@ def probe_video(path: Path) -> dict:
         "audio_codec": (audio_stream or {}).get("codec_name") or "",
         "size": int(data.get("format", {}).get("size") or path.stat().st_size),
         "format": data.get("format", {}).get("format_name") or "",
+        "subtitle_streams": [dict(
+            index=int(s['index']), codec=s.get('codec_name', ''),
+            **subtitle_metadata(s, number),
+            supported=s.get('codec_name') in TEXT_SUBTITLE_CODECS,
+            default=bool(s.get('disposition', {}).get('default')),
+        ) for number, s in enumerate((s for s in streams if s.get('codec_type') == 'subtitle'), 1)][:32],
     }
 
 
@@ -385,8 +427,12 @@ def _save_to_category(file: FileStorage, category: str, extension: str) -> tuple
     return absolute, relative
 
 
-def save_video(file: FileStorage, category: str, label: str = "video") -> tuple[str, dict]:
-    """Save and validate a video. Returns (relative_path, probe_info)."""
+def save_video(file: FileStorage, category: str, label: str = "video", *, keep_embedded=False) -> tuple[str, dict]:
+    """Save a playable video and return (relative_path, probe_info).
+
+    With keep_embedded, callers must persist/clean the returned original source
+    as well as the playable video, so subtitle extraction can wait for consent.
+    """
     if not file or not file.filename:
         raise MediaError(f"No {label} file was provided.")
     extension = _extension(file.filename)
@@ -402,6 +448,8 @@ def save_video(file: FileStorage, category: str, label: str = "video") -> tuple[
     try:
         report('probing')
         info = probe_video(absolute)
+        embedded = info.get('subtitle_streams', []) if keep_embedded else []
+        keep_source = any(track['supported'] for track in embedded)
         # Matroska commonly contains AC-3/DTS audio that browsers cannot play.
         # Store a browser-compatible MP4 rather than serving those tracks as-is.
         if extension not in {'.mp4', '.m4v'} or info['codec'] != 'h264' or (
@@ -424,9 +472,14 @@ def save_video(file: FileStorage, category: str, label: str = "video") -> tuple[
                 validate_conversion(info, converted_info)
             except ConversionError as exc:
                 raise MediaError(str(exc), code=exc.code) from exc
-            absolute.unlink()
+            if not keep_source:
+                absolute.unlink()
             relative = f"{category}/{converted.name}"
             info = converted_info
+        if embedded:
+            info['embedded_subtitles'] = dict(
+                source_path=f'{category}/{absolute.name}' if keep_source else None,
+                tracks=embedded)
     except Exception:
         report('failed')
         absolute.unlink(missing_ok=True)
@@ -598,6 +651,9 @@ def purge_frames(owner) -> None:
 def collect_owner_files(movie=None, show=None, episode=None) -> set[str]:
     """Collect every uploaded file belonging to a piece of content."""
     files: set[str] = set()
+    for owner in (movie, show, episode):
+        if owner is not None:
+            files.update(s.source_path for s in owner.embedded_sources if s.source_path)
     if movie:
         for value in (movie.video_path, movie.trailer_path, movie.poster_path):
             if value:

@@ -1,0 +1,21 @@
+{% for source in pending_embedded(embedded_content) %}
+{% set content = embedded_owner(source) %}
+<section class="admin-panel" aria-labelledby="embedded-title-{{ source.id }}">
+  <h2 id="embedded-title-{{ source.id }}">Embedded subtitles found</h2>
+  <p>{{ content.title }}{% if source.trailer %} · Trailer{% endif %}: extract subtitles from the uploaded video and use them in the player?</p>
+  <form method="post" action="{{ url_for('admin.embedded_subtitles', source_id=source.id) }}" data-upload-form data-subtitle-import>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    {% for track in source.tracks %}
+    <label class="choice-chip">
+      <input type="checkbox" name="track" value="{{ track.index }}" {% if track.supported %}checked{% else %}disabled{% endif %}>
+      <span>{{ track.label }} · {{ track.language }} ({{ track.codec }}){% if not track.supported %} — cannot convert to text{% endif %}</span>
+    </label>
+    {% endfor %}
+    <p class="field-hint">Text tracks become WebVTT subtitles. Image-based tracks (PGS/VobSub) require OCR and cannot be imported here. Existing subtitles are kept. The original video is retained until you choose; skipping releases the extra copy.</p>
+    {% if source.tracks|selectattr('supported')|list %}
+    <button class="btn btn-soft" type="submit" name="action" value="extract">Extract and use subtitles</button>
+    {% endif %}
+    <button class="btn btn-ghost" type="submit" name="action" value="skip">Skip embedded subtitles</button>
+  </form>
+</section>
+{% endfor %}

@@ -345,6 +345,18 @@
             catch (error) { if (++retries > 4) throw error; }
           }
           if (state.state !== "complete") throw new Error(state.error || "Video processing failed. Retry to process the saved file again.");
+          if (state.embedded_subtitles) {
+            const embedded = state.embedded_subtitles;
+            const tracks = embedded.tracks.filter((track) => track.supported);
+            if (tracks.length) {
+              const names = tracks.map((track) => `${track.label} (${track.language})`).join(", ");
+              const use = window.confirm(`${details.title}: embedded subtitles found: ${names}. Extract and use them?`);
+              label.textContent = use ? "Extracting embedded subtitles…" : "Skipping embedded subtitles…";
+              await jsonRequest(embedded.url, { method: "POST",
+                headers: { "Content-Type": "application/json", "X-CSRFToken": csrf },
+                body: JSON.stringify({ action: use ? "extract" : "skip", tracks: tracks.map((track) => track.index) }) });
+            }
+          }
           row.dataset.complete = "true";
           label.textContent = state.warning ? `Saved. ${state.warning}` : "Saved successfully.";
         } catch (error) {

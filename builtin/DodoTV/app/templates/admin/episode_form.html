@@ -12,6 +12,7 @@
 {% endblock %}
 
 {% block content %}
+{% with embedded_content=episode %}{% include 'admin/_embedded_subtitles.html' %}{% endwith %}
 <form method="post" enctype="multipart/form-data" action="{{ url_for('admin.episode_edit', episode_id=episode.id) if episode else url_for('admin.episode_new', show_id=show.id) }}" data-upload-form novalidate>
   {{ form.hidden_tag() }}
   <div class="admin-editor-grid">

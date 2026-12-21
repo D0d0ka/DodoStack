@@ -160,6 +160,8 @@ def create_app(config_object=Config) -> WebApplication:
                 "main.watch_movie", "main.watch_episode"),
     )
 
+    from .utils.embedded_subtitles import pending_embedded, source_owner
+
     @app.context_processor
     def inject_globals():
         try:
@@ -171,6 +173,8 @@ def create_app(config_object=Config) -> WebApplication:
         except Exception:  # pragma: no cover
             reg = True
         return {
+            "pending_embedded": pending_embedded,
+            "embedded_owner": source_owner,
             "site": settings,
             "now_year": datetime.now(timezone.utc).year,
             "ffmpeg_ok": _ffmpeg_is_available(app),

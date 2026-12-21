@@ -5,14 +5,16 @@ import shutil
 from threading import RLock
 from time import monotonic
 
+from dodo.web import url_for
 from sqlalchemy.exc import IntegrityError
 from werkzeug.datastructures import FileStorage
 
 from ..extensions import db
-from ..models import Episode, EpisodeUpload, Season, TVShow, utcnow
+from ..models import EmbeddedSubtitleSource, Episode, EpisodeUpload, Season, TVShow, utcnow
 from .media import (MediaError, add_frames_to_db, delete_relative, generate_frames,
                     media_failure_message, resolve_path, save_video, upload_root)
 from .processing import reporting, report
+from .embedded_subtitles import stage_embedded
 
 CHUNK_BYTES = 1024 * 1024
 
@@ -79,6 +81,10 @@ class EpisodeUploadManager:
             result['processing'] = dict(stage='complete', percent=100)
         elif result['state'] == 'failed':
             result['processing'] = dict(stage='failed', percent=None)
+        if job.state == 'complete' and job.episode_id:
+            source = EmbeddedSubtitleSource.query.filter_by(episode_id=job.episode_id, account_id=job.account_id, trailer=False).first()
+            if source is not None:
+                result['embedded_subtitles'] = dict(url=url_for('admin.embedded_subtitles', source_id=source.id), tracks=source.tracks)
         return result
 
     def start(self, job_id):
@@ -134,8 +140,11 @@ class EpisodeUploadManager:
             db.session.commit()
             output.mkdir(parents=True, exist_ok=True)
             with source.open('rb') as stream:
-                relative, info = save_video(FileStorage(stream, filename=source.name), category)
+                relative, info = save_video(FileStorage(stream, filename=source.name), category, keep_embedded=True)
             new_files.append(relative)
+            original = info.get('embedded_subtitles', {}).get('source_path')
+            if original and original != relative:
+                new_files.append(original)
             frames = []
             warning = ''
             try:
@@ -162,6 +171,7 @@ class EpisodeUploadManager:
                               published=job.published)
             db.session.add(episode)
             db.session.flush()
+            stage_embedded(episode, relative, info, job.account_id, new_files, [])
             add_frames_to_db(episode, frames)
             job.state, job.episode_id, job.warning = 'complete', episode.id, warning
             db.session.commit()

@@ -5,6 +5,8 @@ upload folder are persisted.
 """
 from datetime import datetime, timezone
 from math import isfinite
+import uuid
+from sqlalchemy.orm import backref
 
 from dodo.web import UserMixin
 from werkzeug.security import check_password_hash, generate_password_hash
@@ -540,6 +542,23 @@ class Setting(db.Model):
             row = Setting(key=key)
             db.session.add(row)
         row.value = value
+
+
+class EmbeddedSubtitleSource(db.Model):
+    """Original media retained until the uploading administrator chooses subtitles."""
+    __tablename__ = 'embedded_subtitle_sources'
+    id = db.Column(db.String(32), primary_key=True, default=lambda: uuid.uuid4().hex)
+    account_id = db.Column(db.Integer, nullable=False, index=True)
+    movie_id = db.Column(db.Integer, db.ForeignKey('movies.id', ondelete='CASCADE'), index=True)
+    episode_id = db.Column(db.Integer, db.ForeignKey('episodes.id', ondelete='CASCADE'), index=True)
+    show_id = db.Column(db.Integer, db.ForeignKey('tv_shows.id', ondelete='CASCADE'), index=True)
+    trailer = db.Column(db.Boolean, nullable=False, default=False)
+    video_path = db.Column(db.String(512), nullable=False)
+    source_path = db.Column(db.String(512))
+    tracks = db.Column(db.JSON, nullable=False)
+    movie = db.relationship('Movie', backref=backref('embedded_sources', cascade='all, delete-orphan'))
+    episode = db.relationship('Episode', backref=backref('embedded_sources', cascade='all, delete-orphan'))
+    show = db.relationship('TVShow', backref=backref('embedded_sources', cascade='all, delete-orphan'))
 
 
 class EpisodeUpload(db.Model):

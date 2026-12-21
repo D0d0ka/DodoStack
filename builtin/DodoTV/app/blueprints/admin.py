@@ -72,9 +72,11 @@ from ..utils.media import (
 from .media import can_view_movie, can_view_show
 from .uploads import register_upload_routes
 from ..utils.youtube import download_youtube
+from ..utils.embedded_subtitles import discard_pending, register_embedded_routes, stage_embedded
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
 register_upload_routes(admin_bp)
+register_embedded_routes(admin_bp)
 
 
 def _set_genre_choices(form) -> None:
@@ -180,6 +182,7 @@ def _import_youtube(owner, form, category, new_files, old_files):
     if not form.youtube_url.data:
         return False
     imported = download_youtube(form, category, new_files)
+    discard_pending(owner, old_files)
     if owner.video_path:
         old_files.append(owner.video_path)
     old_files.extend(_remove_frames(owner))
@@ -299,15 +302,17 @@ def movie_new():
             _populate_movie(movie, form)
             video_uploaded = _import_youtube(movie, form, "movies", new_files, [])
             if form.video.data:
-                relative, info = save_video(form.video.data, "movies", "movie video")
+                relative, info = save_video(form.video.data, "movies", "movie video", keep_embedded=True)
                 new_files.append(relative)
+                stage_embedded(movie, relative, info, request.shared_user["id"], new_files, [], trailer=False)
                 movie.video_path = relative
                 video_uploaded = True
                 if not movie.runtime:
                     movie.runtime = max(1, int(round(info["duration"])))
             if form.trailer.data:
-                relative, _ = save_video(form.trailer.data, "trailers", "trailer")
+                relative, info = save_video(form.trailer.data, "trailers", "trailer", keep_embedded=True)
                 new_files.append(relative)
+                stage_embedded(movie, relative, info, request.shared_user["id"], new_files, [], trailer=True)
                 movie.trailer_path = relative
             if form.thumbnail.data:
                 relative = save_image(form.thumbnail.data, "thumbnails", "poster")
@@ -371,8 +376,9 @@ def movie_edit(movie_id: int):
         try:
             video_replaced = _import_youtube(movie, form, "movies", new_files, old_files)
             if form.video.data:
-                relative, info = save_video(form.video.data, "movies", "movie video")
+                relative, info = save_video(form.video.data, "movies", "movie video", keep_embedded=True)
                 new_files.append(relative)
+                stage_embedded(movie, relative, info, request.shared_user["id"], new_files, old_files, trailer=False)
                 old_files.append(movie.video_path) if movie.video_path else None
                 old_files.extend(_remove_frames(movie))
                 movie.video_path = relative
@@ -380,8 +386,9 @@ def movie_edit(movie_id: int):
                 if not form.runtime.data:
                     movie.runtime = max(1, int(round(info["duration"])))
             if form.trailer.data:
-                relative, _ = save_video(form.trailer.data, "trailers", "trailer")
+                relative, info = save_video(form.trailer.data, "trailers", "trailer", keep_embedded=True)
                 new_files.append(relative)
+                stage_embedded(movie, relative, info, request.shared_user["id"], new_files, old_files, trailer=True)
                 if movie.trailer_path:
                     old_files.append(movie.trailer_path)
                 movie.trailer_path = relative
@@ -500,6 +507,7 @@ def movie_remove_trailer(movie_id: int):
     if movie is None:
         abort(404)
     old_files = [movie.trailer_path] if movie.trailer_path else []
+    discard_pending(movie, old_files, trailer=True)
     old_files.extend(subtitle.file_path for subtitle in movie.trailer_subtitles)
     for subtitle in list(movie.trailer_subtitles):
         db.session.delete(subtitle)
@@ -860,8 +868,9 @@ def show_new():
             show = TVShow()
             _populate_show(show, form)
             if form.trailer.data:
-                relative, _ = save_video(form.trailer.data, "trailers", "trailer")
+                relative, info = save_video(form.trailer.data, "trailers", "trailer", keep_embedded=True)
                 new_files.append(relative)
+                stage_embedded(show, relative, info, request.shared_user["id"], new_files, [], trailer=True)
                 show.trailer_path = relative
             if form.thumbnail.data:
                 relative = save_image(form.thumbnail.data, "thumbnails", "poster")
@@ -905,8 +914,9 @@ def show_edit(show_id: int):
         new_files: list[str] = []
         try:
             if form.trailer.data:
-                relative, _ = save_video(form.trailer.data, "trailers", "trailer")
+                relative, info = save_video(form.trailer.data, "trailers", "trailer", keep_embedded=True)
                 new_files.append(relative)
+                stage_embedded(show, relative, info, request.shared_user["id"], new_files, old_files, trailer=True)
                 if show.trailer_path:
                     old_files.append(show.trailer_path)
                 show.trailer_path = relative
@@ -1013,6 +1023,7 @@ def show_remove_trailer(show_id: int):
     if show is None:
         abort(404)
     old_files = [show.trailer_path] if show.trailer_path else []
+    discard_pending(show, old_files, trailer=True)
     old_files.extend(subtitle.file_path for subtitle in show.trailer_subtitles)
     for subtitle in list(show.trailer_subtitles):
         db.session.delete(subtitle)
@@ -1165,8 +1176,9 @@ def episode_new(show_id: int):
                 episode.runtime = int(form.runtime.data) * 60
             video_uploaded = _import_youtube(episode, form, "episodes", new_files, [])
             if form.video.data:
-                relative, info = save_video(form.video.data, "episodes", "episode video")
+                relative, info = save_video(form.video.data, "episodes", "episode video", keep_embedded=True)
                 new_files.append(relative)
+                stage_embedded(episode, relative, info, request.shared_user["id"], new_files, [], trailer=False)
                 episode.video_path = relative
                 video_uploaded = True
                 if not episode.runtime:
@@ -1241,8 +1253,9 @@ def episode_edit(episode_id: int):
         try:
             video_replaced = _import_youtube(episode, form, "episodes", new_files, old_files)
             if form.video.data:
-                relative, info = save_video(form.video.data, "episodes", "episode video")
+                relative, info = save_video(form.video.data, "episodes", "episode video", keep_embedded=True)
                 new_files.append(relative)
+                stage_embedded(episode, relative, info, request.shared_user["id"], new_files, old_files, trailer=False)
                 if episode.video_path:
                     old_files.append(episode.video_path)
                 old_files.extend(_remove_frames(episode))
@@ -1467,8 +1480,11 @@ def bulk_upload(show_id: int):
                     # Finish slow conversions before taking a database write lock.
                     prepared = []
                     for season_number, number, title, upload in uploads:
-                        relative, info = save_video(upload, "episodes", "episode video")
+                        relative, info = save_video(upload, "episodes", "episode video", keep_embedded=True)
                         new_files.append(relative)
+                        source = info.get('embedded_subtitles', {}).get('source_path')
+                        if source and source != relative:
+                            new_files.append(source)
                         frames = []
                         try:
                             frames = generate_frames(relative, f"show_{show.id}_s{season_number}_e{number}")
@@ -1491,6 +1507,7 @@ def bulk_upload(show_id: int):
                         )
                         db.session.add(episode)
                         db.session.flush()
+                        stage_embedded(episode, relative, info, request.shared_user["id"], new_files, [])
                         add_frames_to_db(episode, frames)
                     db.session.commit()
                     flash(f"{len(uploads)} episode(s) uploaded.", "success")
