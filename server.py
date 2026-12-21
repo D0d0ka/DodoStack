@@ -34,6 +34,7 @@ from dodo.websocket import ConnectionPool, WebSocket, WebSocketClosed, authentic
 from dodo.updates import UpdateManager, UpdateError
 from dodo.servicestore import ServiceStore, StoreError, UntrustedService, UntrustedUpdates, repository_url
 from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content
+from dodo.service_startup import ServiceStartup
 from dodo.environment import EnvironmentManager, EnvironmentError
 from dotenv import load_dotenv
 from werkzeug.exceptions import BadRequest, HTTPException, Forbidden
@@ -115,17 +116,38 @@ def workspace_static(request):
 
 
 sys.path.insert(0, str(BASE_DIR))
-service_apps = {}
-for service_name, definition in SERVICES.items():
-    started = perf_counter()
+service_startup = ServiceStartup(BASE_DIR)
+
+
+def initialize_service(definition, action, phase):
+    service_startup.begin(definition, phase)
+    try:
+        result = action()
+    except (Exception, SystemExit) as error:
+        log.error('Service startup failed service=%s phase=%s type=%s',
+                  definition.id, phase, type(error).__name__, exc_info=True)
+        # Leave the checkpoint for the supervisor; the next worker starts clean.
+        raise SystemExit(1) from None
+    service_startup.clear()
+    return result
+
+
+def load_service(definition):
     # Services share this process. Launch/workspace values and variables loaded
     # by an earlier service keep their precedence (python-dotenv's default).
     load_dotenv(definition.directory / '.env')
     app = definition.load_app()
     if not isinstance(app, (Application, WebApplication)):
-        raise ValueError(f"{definition.directory / 'service.json'}: entrypoint must expose an Application or WebApplication")
+        raise ValueError('Entrypoint must expose an Application or WebApplication')
     if isinstance(app, WebApplication) and app.admin and not definition.admin_label:
-        raise ValueError(f"{definition.directory / 'service.json'}: admin_label is required for an administration tab")
+        raise ValueError('admin_label is required for an administration tab')
+    return app
+
+
+service_apps = {}
+for service_name, definition in SERVICES.items():
+    started = perf_counter()
+    app = initialize_service(definition, lambda: load_service(definition), 'import')
     service_apps[service_name] = app
     log.debug("Loaded service=%s entrypoint=%s duration_ms=%.2f", service_name, definition.entrypoint,
               (perf_counter() - started) * 1000)
@@ -226,8 +248,9 @@ HOST_ROUTES = host_routes(os.environ.get("DODO_WORKSPACE_HOSTS", ""))
 for service_id, loaded_app in service_apps.items():
     bind_host = getattr(loaded_app, 'bind_host', None)
     if callable(bind_host):
-        bind_host(root=BASE_DIR, updates=updates, accounts=accounts, service_id=service_id,
-                  install_source=servicestore.start_local_source)
+        initialize_service(SERVICES[service_id],
+            lambda: bind_host(root=BASE_DIR, updates=updates, accounts=accounts, service_id=service_id,
+                              install_source=servicestore.start_local_source), 'bind')
 environment.validate = lambda env: host_routes(env.get('DODO_WORKSPACE_HOSTS', ''),
     port=int(env.get('DODO_PORT', '8000')), https=env.get('DODO_HTTPS', 'false').strip().lower() in {'true', '1', 'yes', 'on'},
     localhost_enabled=env.get('DODO_LOCALHOST_ENABLED', 'true').strip().lower() in {'true', '1', 'yes', 'on'})

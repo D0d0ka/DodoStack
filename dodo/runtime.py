@@ -18,6 +18,8 @@ import sys
 from threading import BoundedSemaphore, Thread
 import time
 
+from .service_startup import ServiceStartup
+
 RESTART_EXIT = 75
 log = logging.getLogger("dodo.runtime")
 
@@ -178,6 +180,7 @@ def supervise(root):
     worker = None
     maintenance = None
     restarting = False
+    service_startup = ServiceStartup(root)
     def terminate(signum, frame):
         raise KeyboardInterrupt
     previous_term = signal.signal(signal.SIGTERM, terminate)
@@ -236,6 +239,7 @@ def supervise(root):
             ready, notify = os.pipe()
             env = {**os.environ, "_DODO_WORKER_FD": str(listener.fileno()), "_DODO_READY_FD": str(notify)}
             try:
+                service_startup.clear()
                 worker = subprocess.Popen([sys.executable, str(root / "server.py")], cwd=root, env=env,
                                           pass_fds=(listener.fileno(), notify))
             finally:
@@ -252,7 +256,24 @@ def supervise(root):
             if not booted:
                 if worker.poll() is None:
                     worker.terminate()
-                worker.wait()
+                try:
+                    worker.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    worker.kill()
+                    worker.wait()
+                try:
+                    failed_service = service_startup.recover()
+                except (OSError, ValueError):
+                    failed_service = None
+                    log.error('Could not save failed service activation state; automatic recovery stopped')
+                if failed_service:
+                    log.error('Automatically disabled service=%s after startup failure; restarting workspace', failed_service)
+                    maintenance.shutdown()
+                    maintenance.server_close()
+                    maintenance = None
+                    thread.join()
+                    restarting = True
+                    continue
                 if restarting:
                     log.error("Application could not start after installation; maintenance remains active. Repair the installation and restart DodoStack.")
                     while True:

@@ -209,6 +209,13 @@ Use relative imports within the service. Only install trusted repositories: thei
 code and dependency build steps execute with the server's permissions.
 
 Start the workspace with `.venv/bin/python server.py` to enable installation.
+If a service fails while loading its application or binding its host integration,
+the supervisor automatically disables that service and starts the workspace again.
+Service Store shows an error with the service name and a reference to
+`error_logs/server.log` and `error_logs/supervisor.log`; source and personal data are preserved. Fix the service
+and enable it again to retry. This also covers a worker exiting or timing out
+during the marked startup step; later request/background errors are logged normally.
+
 You can also choose **Install from ZIP**, select a local `.zip` and acknowledge
 that you trust its code and dependency build steps. The archive must contain
 `service.json` and the service files at its root or inside one top-level folder.
@@ -229,8 +236,8 @@ Installation shares a lock with workspace updates. Starting an installation imme
 redirects to the HTTP 503 maintenance page, including while downloading and validating.
 Active requests finish before pip runs or source is activated. The maintenance page
 returns to the store after restart or a failed download/validation. A pip failure keeps maintenance active because the shared environment may
-be partly changed; repair `.venv` and restart from the terminal. If a new service fails
-at startup, repair or move its installed directory out of `services/` and restart.
+be partly changed; repair `.venv` and restart from the terminal. A service that fails
+during its marked startup step is automatically disabled; repair it and enable it again in the store.
 Installation never replaces an existing service or removes its records.
 
 The store shows built-in services and every repository listed in

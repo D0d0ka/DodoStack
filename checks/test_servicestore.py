@@ -638,6 +638,51 @@ print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf
                     self.assertFalse((root / 'services/zip_example/.env').exists())
                     self.assertFalse(list(root.glob('.service-install-upload-*')))
                     self.assertEqual(json.loads((root / 'instance/service-installations.json').read_text())['zip-example']['kind'], 'zip')
+                    result = call('/admin/servicestore/toggle', {'csrf': credentials['csrf'],
+                                  'service': 'zip-example', 'enabled': 'no'})
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore/maintenance')
+                    wait_for(lambda: b'Disabled zip-example.' in call('/admin/servicestore')[1])
+                    broken = root / 'builtin/crashing'
+                    broken.mkdir()
+                    (broken / 'service.json').write_text(json.dumps(dict(id='crashing', name='Crashing fixture',
+                        description='Startup failure fixture', entrypoint='app:app', logo='logo.png')))
+                    (broken / 'logo.png').write_bytes(b'png')
+                    (broken / 'app.py').write_text("raise RuntimeError('startup-private-secret')\n")
+                    result = call('/admin/servicestore/install', {'csrf': credentials['csrf'],
+                                  'source': 'builtin', 'service': 'crashing'})
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore/maintenance')
+                    error_message = b'Crashing fixture (crashing) failed to start and was automatically disabled'
+                    wait_for(lambda: error_message in call('/admin/servicestore')[1])
+                    failed = root / 'services/crashing'
+                    personal = failed / 'instance/preserved.txt'
+                    personal.parent.mkdir()
+                    personal.write_text('keep this data')
+                    good_source = 'from dodo.framework import Application\napp = Application("crashing")\n'
+                    for code in ["import os\nos._exit(9)\n",
+                                 good_source + 'def bind_host(**host):\n    raise SystemExit("startup-private-secret")\napp.bind_host = bind_host\n']:
+                        (failed / 'app.py').write_text(code)
+                        result = call('/admin/servicestore/toggle', {'csrf': credentials['csrf'],
+                                      'service': 'crashing', 'enabled': 'yes'})
+                        self.assertEqual(result[2]['Location'], '/admin/servicestore/maintenance')
+                        body = wait_for(lambda: (lambda response: response[1] if response[0] == 200 and error_message in response[1]
+                                                else None)(call('/admin/servicestore')))
+                        self.assertNotIn(b'startup-private-secret', body)
+                        self.assertEqual(set(json.loads((root / 'instance/service-settings.json').read_text())['disabled']),
+                                         {'crashing', 'zip-example'})
+                        self.assertEqual(call('/', host='crashing.localhost')[0], 404)
+                        self.assertEqual(call('/')[0], 200)
+                        self.assertEqual(personal.read_text(), 'keep this data')
+                        self.assertIsNone(process.poll())
+                        self.assertFalse((root / 'instance/service-startup.json').exists())
+                    logs_text = (root / 'error_logs/server.log').read_text()
+                    self.assertIn('Service startup failed service=crashing', logs_text)
+                    self.assertNotIn('startup-private-secret', logs_text)
+                    (failed / 'app.py').write_text(good_source)
+                    call('/admin/servicestore/toggle', {'csrf': credentials['csrf'], 'service': 'crashing', 'enabled': 'yes'})
+                    wait_for(lambda: b'Enabled crashing.' in call('/admin/servicestore')[1])
+                    self.assertEqual(call('/', host='crashing.localhost', authenticated=False)[0], 303)
+                    self.assertEqual(json.loads((root / 'instance/service-settings.json').read_text())['disabled'], ['zip-example'])
+                    self.assertEqual(personal.read_text(), 'keep this data')
                 finally:
                     process.terminate()
                     process.wait(timeout=20)

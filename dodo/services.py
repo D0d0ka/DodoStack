@@ -5,6 +5,8 @@ import json
 from pathlib import Path
 import re
 
+from .service_startup import read_disabled
+
 
 class ServiceConfigError(ValueError):
     """A service manifest is invalid or conflicts with another service."""
@@ -138,18 +140,10 @@ def discover_services(root: Path) -> dict[str, Service]:
 
 def disabled_services(workspace):
     """Persistent activation settings are included in the shared instance backup."""
-    path = Path(workspace) / 'instance' / 'service-settings.json'
     try:
-        data = json.loads(path.read_text(encoding='utf-8'))
-    except FileNotFoundError:
-        return set()
+        return read_disabled(workspace)
     except (OSError, ValueError):
         raise ServiceConfigError('Could not read service activation settings') from None
-    if (not isinstance(data, dict) or set(data) != {'disabled'} or not isinstance(data['disabled'], list)
-            or any(not isinstance(value, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]*', value)
-                   for value in data['disabled'])):
-        raise ServiceConfigError('Invalid service activation settings')
-    return set(data['disabled'])
 
 
 def active_services(workspace):
