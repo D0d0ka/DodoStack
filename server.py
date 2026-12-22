@@ -23,6 +23,7 @@ if __name__ == "__main__" and len(sys.argv) == 1 and "_DODO_WORKER_FD" not in os
     from dodo.runtime import supervise
     raise SystemExit(supervise(Path(__file__).resolve().parent))
 
+from dodo import federation, federation_ui
 from dodo import security_keys
 from dodo.auth import AccountStore, AuthRateLimit, Identity, can_admin, ADMIN_PERMISSIONS
 from dodo import pages
@@ -73,6 +74,7 @@ accounts = AccountStore(
     INSTANCE / "accounts.sqlite3", secret,
     min_password_length=int(os.environ.get("DODO_MIN_PASSWORD_LENGTH", "8")),
 )
+federation_rate_limit = AuthRateLimit(peer_limit=60, total_limit=240)
 auth_rate_limit = AuthRateLimit()
 security_key_begin_rate_limit = AuthRateLimit(peer_limit=20, total_limit=240)
 security_key_finish_rate_limit = AuthRateLimit(peer_limit=20, total_limit=240)
@@ -255,6 +257,7 @@ environment.validate = lambda env: host_routes(env.get('DODO_WORKSPACE_HOSTS', '
     port=int(env.get('DODO_PORT', '8000')), https=env.get('DODO_HTTPS', 'false').strip().lower() in {'true', '1', 'yes', 'on'},
     localhost_enabled=env.get('DODO_LOCALHOST_ENABLED', 'true').strip().lower() in {'true', '1', 'yes', 'on'})
 CONTROL_PATHS = {
+    "/admin/connections",
     "/admin", "/admin/role", "/admin/password", "/admin/approve", "/admin/pending",
     "/admin/terms", "/admin/info", "/admin/review", "/admin/delete", "/account/password", "/account/email", "/account/profile",
     "/admin/updates", "/admin/updates/check", "/admin/updates/install",
@@ -289,6 +292,8 @@ def control_panel(request, identity):
         return redirect(destination)
     if admin and not user["is_admin"]:
         return Response.text("Administrator access required.", 403)
+    if path == '/admin/connections':
+        return federation_ui.controls(request, identity, user)
     if path.startswith('/admin/environment'):
         if not user['is_owner']:
             return Response.text('Owner access required.', 403)
@@ -711,6 +716,26 @@ class DodoHandler(BaseHTTPRequestHandler):
                                                     workspace_url=self.workspace_url, api=self.api)
                 response.headers["Retry-After"] = str(delay)
                 return self.send_result(response)
+        if main and target.path == federation.PATH:
+            self.close_connection = True
+            self.api = True
+            if self.command != 'POST':
+                return self.send_result(Response(b'', 405, {'Allow': 'POST'}))
+            if not identity.secure or 'dodomail' not in service_apps:
+                return self.send_result(Response.text('Unavailable', 403))
+            delay = federation_rate_limit.retry_after(self.client_address[0])
+            if delay or int(length) > federation.MAX_WIRE:
+                self.close_connection = True
+                return self.send_result(Response(b'', 429 if delay else 413,
+                    {'Connection': 'close', 'Retry-After': str(delay or 60)}))
+            if (self.headers.get('Content-Type', '') != 'application/x-www-form-urlencoded'
+                    or target.query or self.headers.get('Cookie') or self.headers.get('Origin')):
+                return self.send_result(Response.text('Invalid transport request', 400))
+            incoming = request_from_handler(self)
+            status = federation.receive(accounts, incoming.form, incoming.headers.get('authorization',''),
+                federation.authority(identity.workspace_url.removeprefix('https://')))
+            return self.send_result(Response(b'{"ok":true}' if status == 200 else b'{"ok":false}',status,
+                {'Content-Type':'application/json', 'Cache-Control':'no-store', 'Retry-After':'60'}))
         app = service_apps.get(service)
         parts = target.path.split("/", 3)
         if main and len(parts) >= 3 and parts[1] == "admin" and parts[2] in identity.admin_tabs:

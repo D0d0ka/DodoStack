@@ -21,6 +21,7 @@
     <aside>
       <p class="address">{{ address }}</p>
       <a class="button primary compose" href="{{ url_for('compose') }}">Compose</a>
+      <a class="button" href="{{ url_for('contacts') }}">External contacts</a>
       <nav aria-label="Mail folders">
         {% for key, label in folders.items() %}
           <a href="{{ url_for('inbox', folder=key) }}"{% if key == folder %} aria-current="page"{% endif %}>
@@ -31,12 +32,12 @@
       <a class="support-link" href="{{ url_for('compose', to='support') }}">Contact support</a>
     </aside>
     <section class="mail">
+      {% if error %}<p role="alert">{{ error }}</p>{% endif %}
       {% if draft is not none %}
         <h1>New message</h1>
-        {% if error %}<p role="alert">{{ error }}</p>{% endif %}
         <form class="draft" method="post" action="{{ url_for('compose') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <label>To <input name="recipient" value="{{ draft.recipient }}" placeholder="name@dmail" maxlength="70" required></label>
+          <label>To <input name="recipient" value="{{ draft.recipient }}" placeholder="name@dmail" maxlength="324" required></label>
           <label>Subject <input name="subject" value="{{ draft.subject }}" maxlength="200" required></label>
           <label>Message <textarea name="body" maxlength="12000" rows="10" required>{{ draft.body }}</textarea></label>
           <button class="primary">Send</button>
@@ -49,6 +50,9 @@
             <time datetime="{{ message.created_at|replace(' ', 'T') }}Z">{{ message.created_at }} UTC</time></div>
           {% if personal %}<p class="address">To {{ message.recipient_address or support_address }}</p>{% endif %}
           <p class="body">{{ message.body }}</p>
+          {% if personal and message.delivery_status %}<p role="status">External delivery: {{ message.delivery_status }}</p>{% endif %}
+          {% if personal and folder == 'sent' and message.delivery_status in ['failed', 'sending'] %}
+          <form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button name="action" value="retry">Retry delivery</button></form>{% endif %}
           {% if message.invitation_status %}
             <section class="invitation" aria-label="Calendar invitation">
               {% if message.invitation_status == 'pending' %}
@@ -64,6 +68,7 @@
             </section>
           {% endif %}
         </article>
+        {% if personal and message.external_id and folder in ['sent','trash'] %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button name="action" value="discard">Permanently delete external message</button></form>{% endif %}
         <div class="actions">
           {% if personal %}<a class="button" href="{{ url_for('compose', source=message.id, mode='reply') }}">Reply</a>{% endif %}
           <a class="button" href="{{ url_for('compose', source=message.id, mode='forward', kind='personal' if personal else 'service') }}">Forward</a>
@@ -85,7 +90,7 @@
             {% for row in messages %}
               <li><a class="{{ 'read' if row.is_read else 'unread' }}" href="{{ url_for('personal_message', message_id=row.id, folder='sent') if row.personal and folder == 'sent' else url_for('personal_message' if row.personal else 'message_view', message_id=row.id) }}">
                 <span class="sender">{{ row.label }}</span>
-                <span class="subject">{% if not row.is_read %}<span class="sr-only">Unread: </span>{% endif %}{{ row.subject }}</span>
+                <span class="subject">{% if not row.is_read %}<span class="sr-only">Unread: </span>{% endif %}{{ row.subject }}{% if row.delivery_status %} · {{ row.delivery_status }}{% endif %}</span>
                 <time datetime="{{ row.created_at|replace(' ', 'T') }}Z">{{ row.created_at[:10] }}</time>
               </a></li>
             {% endfor %}

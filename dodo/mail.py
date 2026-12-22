@@ -44,6 +44,9 @@ def initialize(db):
         db.execute(f"""CREATE INDEX IF NOT EXISTS {table}_unread_inbox
             ON {table}(recipient_id) WHERE folder='inbox' AND is_read=0""")
 
+    from .federation import initialize as initialize_federation
+    initialize_federation(db)
+
 
 def welcome(db, account_id):
     db.execute("""INSERT INTO mail_messages(recipient_id, sender, subject, body)

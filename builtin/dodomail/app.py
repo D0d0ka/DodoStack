@@ -3,6 +3,7 @@
 from contextlib import closing
 from pathlib import Path
 
+from dodo import federation
 from dodo.pages import service_name
 from dodo.mail import ANNOUNCEMENTS_ADDRESS
 from dodo.web import (
@@ -17,13 +18,13 @@ LOGO = Path(__file__).resolve().parent / "static" / "dodomail.png"
 FOLDERS = {"inbox": "Inbox", "sent": "Sent", "archive": "Archive", "trash": "Trash"}
 RECEIVED_FOLDERS = FOLDERS.keys() - {"sent"}
 app.admin_tab("DodoMail", "/support", endpoints=("support", "announcements"), assets=("static",))
-USER_MAIL = """SELECT mail.*, sender.dmail_address AS sender_address,
-    recipient.dmail_address AS recipient_address FROM user_mail AS mail
+USER_MAIL = """SELECT mail.*, COALESCE(NULLIF(mail.external_sender,''), sender.dmail_address) AS sender_address,
+    COALESCE(NULLIF(mail.external_recipient,''), recipient.dmail_address) AS recipient_address FROM user_mail AS mail
     LEFT JOIN users AS sender ON sender.id=mail.sender_id
     LEFT JOIN users AS recipient ON recipient.id=mail.recipient_id"""
 
 # Inbox rows never need message bodies or invitation payloads.
-USER_MAIL_SUMMARIES = USER_MAIL.replace('mail.*', 'mail.id, mail.subject, mail.created_at, mail.is_read')
+USER_MAIL_SUMMARIES = USER_MAIL.replace('mail.*', 'mail.id, mail.subject, mail.created_at, mail.is_read, mail.delivery_status')
 
 
 def sender_name(sender):
@@ -61,7 +62,7 @@ def mailbox(db, folder, message=None, *, personal=False, draft=None, error=""):
                 messages.append(dict(row) | {"label": sender_name(row["sender"])})
         condition, values = ("mail.sender_id=?", (account_id,)) if folder == "sent" else (
             "mail.recipient_id=? AND mail.folder=?", (account_id, folder))
-        for row in db.execute(USER_MAIL_SUMMARIES + " WHERE " + condition, values):
+        for row in db.execute(USER_MAIL_SUMMARIES + " WHERE mail.delivery_status != 'discarded' AND " + condition, values):
             label = row["recipient_address"] if folder == "sent" else row["sender_address"]
             messages.append(dict(row) | {"label": label or SUPPORT_ADDRESS, "personal": True,
                                          "is_read": folder == "sent" or row["is_read"]})
@@ -118,7 +119,7 @@ def message_view(message_id):
 def owned_mail(db, message_id):
     if not 0 < message_id < 2**63:
         abort(404)
-    row = db.execute(USER_MAIL + " WHERE mail.id=? AND (mail.recipient_id=? OR mail.sender_id=?)",
+    row = db.execute(USER_MAIL + " WHERE mail.delivery_status != 'discarded' AND mail.id=? AND (mail.recipient_id=? OR mail.sender_id=?)",
                      (message_id, current_user.id, current_user.id)).fetchone()
     if row is None:
         abort(404)
@@ -138,6 +139,15 @@ def personal_message(message_id):
             folder = message["folder"]
         if request.method == "POST":
             verify_form_token()
+            if request.form.get("action") == "discard" and message["external_id"] and folder in {"sent", "trash"}:
+                db.execute("UPDATE user_mail SET subject='Deleted external message', body='', delivery_status='discarded' WHERE id=?", (message_id,))
+                return redirect(url_for("inbox", folder=folder), 303)
+            if folder == "sent" and request.form.get("action") == "retry":
+                try:
+                    federation.send(request.identity.accounts, current_user.id, retry_id=message_id)
+                except federation.FederationError as exc:
+                    return mailbox(db, folder, message, personal=True, error=str(exc)), 400
+                return redirect(url_for("personal_message", message_id=message_id, folder="sent"), 303)
             if folder == "sent":
                 abort(404)
             action = request.form.get("action")
@@ -172,6 +182,9 @@ def compose():
             try:
                 validate_message(draft)
                 recipient = draft["recipient"].lower()
+                if "@" in recipient and recipient.split("@",1)[1] != "dmail":
+                    federation.send(request.identity.accounts, current_user.id, recipient, draft["subject"], draft["body"])
+                    return redirect(url_for("inbox", folder="sent"), 303)
                 account = db.execute("SELECT id FROM users WHERE dmail_address=? AND approved=1",
                                      (recipient,)).fetchone()
                 if recipient != SUPPORT_ADDRESS and not account:
@@ -213,7 +226,7 @@ def compose():
 @admin_only
 def support():
     with closing(request.identity.accounts.connect()) as db, db:
-        messages = db.execute(USER_MAIL + " WHERE mail.recipient_id IS NULL ORDER BY mail.id DESC").fetchall()
+        messages = db.execute(USER_MAIL + " WHERE mail.recipient_id IS NULL AND mail.external_id='' ORDER BY mail.id DESC").fetchall()
         error, draft = "", None
         if request.method == "POST":
             verify_form_token()
@@ -281,3 +294,25 @@ def respond_to_invitation(accounts, message_id, action):
             status = "declined"
         db.execute("""UPDATE mail_store.mail_messages SET invitation_status=?, is_read=1
             WHERE id=? AND recipient_id=?""", (status, message_id, current_user.id))
+
+
+@app.route("/contacts", methods=("GET", "POST"))
+@require_login
+def contacts():
+    error = ""
+    with closing(request.identity.accounts.connect()) as db, db:
+        if request.method == "POST":
+            verify_form_token()
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                action = request.form.get("action")
+                if action not in {"allow", "remove"}:
+                    abort(400)
+                federation.contact(db, current_user.id, request.form.get("address", ""), action == "allow")
+            except federation.FederationError as exc:
+                error = str(exc)
+            else:
+                return redirect(url_for("contacts"), 303)
+        rows = db.execute("SELECT address FROM federation_contacts WHERE account_id=? ORDER BY address", (current_user.id,)).fetchall()
+        peers = db.execute("SELECT authority,local_authority FROM federation_peers WHERE enabled=1 AND mail_enabled=1 ORDER BY authority").fetchall()
+        return render_template("contacts.html", contacts=rows, peers=peers, error=error), 400 if error else 200

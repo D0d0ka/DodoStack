@@ -587,6 +587,53 @@ combined with `--dodostack`.
 
 ## DodoMail and calendar invitations
 
+Owners can connect servers through **Administration → Server connections**
+(`/admin/connections`). Open this page through the configured public HTTPS
+workspace. On each server, add the other server's **workspace** hostname and
+optional HTTPS port. Exchange the receive keys privately, paste the other
+server's key and enable DodoMail on both sides. Each receive key is displayed
+only when created; saved send keys are never displayed. Disable a connection
+immediately to stop traffic, or revoke and replace a receive key if it leaks.
+Pairing is limited to 50 servers and does not enable other integrations.
+
+In DodoMail, open **External contacts** and allow the exact remote address,
+for example `kaur@anotherdodostack.duckdns.org:8000`. Both users must allow each
+other before exchanging mail. `kaur@dmail` remains local. The remote owner must
+also have enabled the server connection. Removing a contact blocks new mail;
+there are no unsolicited contact invitations. Support and announcements remain
+local. The connection screen shows which public address domain your contacts
+must use; do not use the DodoMail service subdomain as the workspace endpoint.
+
+External mail has persistent limits in each direction: 5 messages/minute and
+100/day per sender, 30/minute per peer, 100/day per recipient, and 120/minute or
+2,000/day server-wide. Windows use UTC minute/day boundaries. Each user can
+allow 100 contacts and store 1,000 external messages, with subjects up to 200
+characters and bodies up to 12,000. Permanent deletion from Sent or Trash frees
+the storage allowance and clears the content; a small delivery receipt remains
+for up to seven days, until the next accepted external delivery. Failed or
+interrupted sends can be retried from Sent (wait 30 seconds for an interrupted
+send); retries retain the message ID to avoid duplicate delivery. Retry within
+seven days; older messages must be composed again. Sending is synchronous with
+four concurrent outbound slots and bounded network I/O; no background delivery
+worker runs. DNS resolution uses the operating system resolver.
+
+The versioned workspace endpoint `/_federation/v1/mail` uses HTTPS with certificate
+verification and separate directional bearer credentials. Connections use checked
+public IP addresses and do not follow redirects. Reverse proxies must forward
+Authorization and preserve Host. A custom port such as 8000 must itself provide
+HTTPS. This is server-to-server transport encryption; both server owners can
+access mail stored on their servers. A trusted remote server can assert its own
+users' identities, so contact permission does not guarantee that its owner will
+never send unwanted messages. Revoke contacts or the connection when needed.
+Backups of the shared account database include connection credentials and must
+remain private.
+
+The pairing tables and owner controls live in `dodo/federation.py` and
+`dodo/federation_ui.py`, separately from DodoMail's UI. Only the mail capability
+is implemented. Future integrations must add their own versioned endpoints,
+explicit capability permissions, validation and quotas; pairing alone must
+never grant access to accounts, source, files or administration.
+
 Use **Compose** to send plain-text mail to another DodoMail address. **Sent** shows your outgoing mail. Open a personal message to reply or forward it. Send questions to `support@dmail`. Administrators can read and reply to those messages from the workspace’s **Support** tab.
 
 DodoMail also receives plain-text updates from DodoStack services. To deliver mail from an authenticated `WebApplication` handler, call `services.dodomail.delivery.deliver(request, recipient_id, subject, body)`. The sender comes from the server's service routing context and is authenticated with the shared service assertion. The delivery function accepts the DodoStack account ID of an approved recipient.

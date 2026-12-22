@@ -67,7 +67,7 @@ def discover_services(root: Path) -> dict[str, Service]:
         service_id = data['id']
         if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', service_id) or service_id in {'stack', 'accounts', 'updates'}:
             fail('id must be a lowercase DNS label other than stack, accounts or updates')
-        if service_id in {'servicestore', 'environment'}:
+        if service_id in {'servicestore', 'environment', 'connections'}:
             fail(f'{service_id} is reserved for workspace administration')
         if service_id in services:
             fail(f'duplicate service id: {service_id}')

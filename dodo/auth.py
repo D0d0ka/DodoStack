@@ -663,6 +663,7 @@ class Identity:
             tabs["updates"] = ("Updates", "/admin/updates")
             tabs["servicestore"] = ("Service Store", "/admin/servicestore")
             tabs['environment'] = ('Environment', '/admin/environment')
+            tabs['connections'] = ('Server connections', '/admin/connections')
         return tabs
 
     def form_token(self, request):
