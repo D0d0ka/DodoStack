@@ -13,6 +13,49 @@ from dodo import runtime
 
 
 class RuntimeTests(unittest.TestCase):
+    @unittest.skipUnless(sys.platform == 'win32', 'Requires native Windows socket sharing')
+    def test_windows_shared_listener_survives_placeholder_replacement(self):
+        with runtime.open_listener(('127.0.0.1', 0)) as source:
+            payload = source.share(os.getpid())
+            with socket.socket() as placeholder, socket.fromshare(payload) as received:
+                server = SimpleNamespace(socket=placeholder)
+                self.assertEqual(received.getsockname(), source.getsockname())
+                runtime.inherited_listener(server, received)
+                server.socket.settimeout(2)
+                with socket.create_connection(server.server_address, timeout=2) as client:
+                    accepted, _ = server.socket.accept()
+                    with accepted:
+                        client.sendall(b'fixture')
+                        self.assertEqual(accepted.recv(7), b'fixture')
+
+    def test_invalid_replacement_does_not_close_the_current_listener(self):
+        with runtime.open_listener(('127.0.0.1', 0)) as listener:
+            replacement = socket.socket()
+            replacement.close()
+            server = SimpleNamespace(socket=listener)
+            with self.assertRaises(OSError):
+                runtime.inherited_listener(server, replacement)
+            self.assertIs(server.socket, listener)
+            self.assertGreater(listener.getsockname()[1], 0)
+
+    def test_listener_handoff_does_not_close_an_alias_of_the_same_handle(self):
+        listener = runtime.open_listener(('127.0.0.1', 0))
+        alias = socket.socket(fileno=listener.fileno())
+        server = SimpleNamespace(socket=listener)
+        try:
+            runtime.inherited_listener(server, alias)
+            self.assertEqual(server.socket.getsockname(), server.server_address)
+            self.assertEqual(listener.fileno(), -1)
+        finally:
+            alias.close()
+            listener.close()
+
+    def test_listener_handoff_can_reuse_the_already_installed_object(self):
+        with runtime.open_listener(('127.0.0.1', 0)) as listener:
+            server = SimpleNamespace(socket=listener)
+            runtime.inherited_listener(server, listener)
+            self.assertEqual(listener.getsockname(), server.server_address)
+
     def test_listener_refuses_an_already_listening_port(self):
         listener = runtime.open_listener(('127.0.0.1', 0))
         try:

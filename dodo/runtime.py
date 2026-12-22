@@ -95,9 +95,16 @@ a{color:#365d39}.brand{font-weight:700;color:#537247}</style></head>
 
 
 def inherited_listener(server, descriptor):
-    server.socket.close()
-    server.socket = descriptor if isinstance(descriptor, socket.socket) else socket.socket(fileno=descriptor)
-    server.server_address = server.socket.getsockname()
+    replacement = descriptor if isinstance(descriptor, socket.socket) else socket.socket(fileno=descriptor)
+    address = replacement.getsockname()
+    previous = server.socket
+    if previous is not replacement:
+        if previous.fileno() == replacement.fileno():
+            previous.detach()
+        else:
+            previous.close()
+    server.socket = replacement
+    server.server_address = address
     host, server.server_port = server.server_address[:2]
     # Reverse DNS can block startup, especially on Windows/offline networks.
     server.server_name = host

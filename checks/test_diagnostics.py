@@ -14,6 +14,20 @@ from dodo.diagnostics import DiagnosticFormatter, ErrorFileHandler
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_os_errors_include_numeric_codes_without_values_or_paths(self):
+        try:
+            error = OSError(13, 'private-password-marker', 'private-path-marker')
+            error.winerror = 10038
+            raise error
+        except OSError:
+            record = logging.LogRecord('dodo.test', logging.ERROR, __file__, 1,
+                'Request failed', (), sys.exc_info())
+        for debug in (False, True):
+            output = DiagnosticFormatter(debug).format(record)
+            self.assertIn('errno=13 winerror=10038', output)
+            self.assertNotIn('private-password-marker', output)
+            self.assertNotIn('private-path-marker', output)
+
     def test_logging_without_posix_file_flags_and_permissions(self):
         with tempfile.TemporaryDirectory() as temporary:
             result = subprocess.run([sys.executable, '-c', '''
