@@ -9,7 +9,7 @@
 <p align="center">
   <a href="#get-started">Get started</a> ·
   <a href=".md/TECHNICAL.md">Technical guide</a> ·
-  <a href="DodoStack-service-template/README.md">Build a service</a>
+  <a href="https://github.com/D0d0ka/DodoStack-service-template">Build a service</a>
 </p>
 
 ![DodoStack workspace showing mail, tasks, search, social, music, video, vault and calendar services](.github/screenshots/workspace.png)
@@ -130,7 +130,7 @@ listener is intended for trusted deployments. See
 ## Build your own corner of the workspace
 
 Add a service with its own interface and data, using DodoStack's shared accounts
-and permissions. The [service template](DodoStack-service-template/README.md)
+and permissions. The [service template](https://github.com/D0d0ka/DodoStack-service-template)
 gives you a working starting point.
 
 Prefer building with an AI agent? Install
@@ -142,5 +142,5 @@ You configure the model provider; provider access and charges depend on your cho
 
 [Installation & configuration](.md/TECHNICAL.md) ·
 [Backups](.md/TECHNICAL.md#backup-and-restore) ·
-[Service development](DodoStack-service-template/README.md) ·
+[Service development](https://github.com/D0d0ka/DodoStack-service-template) ·
 [WebSockets & games](dodo/realtime.md)

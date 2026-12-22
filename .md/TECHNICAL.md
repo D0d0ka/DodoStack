@@ -371,11 +371,11 @@ in the shared instance backup. Source selection and manual checks require an own
 and CSRF. Run isolated local-Git update checks with
 `.venv/bin/python -m unittest checks.test_service_updates -v`.
 
-To author a service, start from [`DodoStack-service-template/`](../DodoStack-service-template/README.md). It includes a working
+To author a service, start from [`DodoStack-service-template/`](https://github.com/D0d0ka/DodoStack-service-template). It includes a working
 account-isolated notebook, manifest, PNG, local styles, optional requirements and
 offline cleanup. Copy it into `services/<package>/` or the root of a Git repository.
 
-The [agent development guide](../DodoStack-service-template/foragentsdevelopingaservice.md)
+The [agent development guide](https://github.com/D0d0ka/DodoStack-service-template/blob/main/foragentsdevelopingaservice.md)
 covers the host APIs and isolated verification. `dodo.storage.SQLiteStore` offers
 lazy SQLite initialization, ordered `user_version` migrations, foreign keys, and
 transactions that close their connections and roll back on failure. Append SQL
