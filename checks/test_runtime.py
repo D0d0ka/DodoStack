@@ -96,28 +96,39 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(startup.lpAttributeList, {'handle_list': [789]})
         self.assertEqual(kwargs['env']['_DODO_READY_HANDLE'], '789')
         self.assertEqual(kwargs['env']['PYTHONUNBUFFERED'], '1')
-        listener.share.assert_called_once_with(123)
+        listener.share.assert_not_called()
         contain.assert_called_once_with(worker)
-        worker.stdin.write.assert_called_once_with(base64.b64encode(b'shared-socket') + b'\n')
-        worker.stdin.close.assert_called_once()
+        worker.stdin.write.assert_not_called()
+        worker.stdin.close.assert_not_called()
         self.assertEqual(inherit.call_args_list[0].args, (789, True))
         self.assertEqual(inherit.call_args_list[1].args, (789, False))
 
     def test_windows_worker_receives_listener_and_notifies_through_native_handle(self):
         stream = SimpleNamespace(buffer=BytesIO(base64.b64encode(b'shared-socket') + b'\n'))
-        with patch.dict(os.environ, {'_DODO_SHARED_LISTENER': '1'}), \
-             patch.object(sys, 'stdin', stream), \
-             patch.object(socket, 'fromshare', return_value='listener', create=True) as receive:
-            self.assertEqual(runtime.worker_listener(), 'listener')
-        receive.assert_called_once_with(b'shared-socket')
         ready, notify = os.pipe()
         try:
-            with patch.dict(os.environ, {'_DODO_READY_HANDLE': '789'}), \
-                 patch.dict(sys.modules, msvcrt=SimpleNamespace(open_osfhandle=lambda handle, flags: notify)):
+            with patch.dict(os.environ, {'_DODO_SHARED_LISTENER': '1', '_DODO_READY_HANDLE': '789'}), \
+                 patch.dict(sys.modules, msvcrt=SimpleNamespace(open_osfhandle=lambda handle, flags: notify)), \
+                 patch.object(sys, 'stdin', stream), \
+                 patch.object(socket, 'fromshare', return_value='listener', create=True) as receive:
+                self.assertEqual(runtime.worker_listener(), 'listener')
+                self.assertEqual(os.read(ready, 1), b'S')
+                receive.assert_called_once_with(b'shared-socket')
                 runtime.notify_ready()
             self.assertEqual(os.read(ready, 1), b'1')
         finally:
             os.close(ready)
+
+    def test_listener_is_shared_only_after_the_worker_requests_it(self):
+        ready, notify = os.pipe()
+        worker = Mock(pid=123, poll=lambda: None)
+        listener = Mock()
+        listener.share.return_value = b'shared-socket'
+        os.write(notify, b'S1')
+        os.close(notify)
+        self.assertTrue(runtime.wait_for_worker(worker, ready, timeout=1, listener=listener))
+        listener.share.assert_called_once_with(123)
+        worker.stdin.write.assert_called_once_with(base64.b64encode(b'shared-socket') + b'\n')
 
     def test_readiness_and_eof_work_without_select_on_pipes(self):
         for content, expected in ((b'1', True), (b'', False)):
