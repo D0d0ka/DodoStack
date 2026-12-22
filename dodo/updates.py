@@ -64,7 +64,7 @@ class UpdateManager:
 
     def run(self, args, *, timeout=60, valid=(0,)):
         try:
-            result = subprocess.run(args, cwd=self.root, capture_output=True, text=True, timeout=timeout,
+            result = subprocess.run(args, cwd=self.root, capture_output=True, text=True, encoding='utf-8', errors='replace', timeout=timeout,
                                     env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"})
         except subprocess.TimeoutExpired:
             raise UpdateError("The update command timed out. Check connectivity and try again.") from None
@@ -76,7 +76,7 @@ class UpdateManager:
         return result
 
     def git(self, *args, **kwargs):
-        return self.run(["git", "-c", "core.hooksPath=/dev/null", *args], **kwargs).stdout.strip()
+        return self.run(["git", "-c", f"core.hooksPath={os.devnull}", *args], **kwargs).stdout.strip()
 
     def commit_subject(self, commit):
         try:
@@ -242,7 +242,7 @@ class UpdateManager:
 
     def start_update(self, expected):
         if not self.restart:
-            raise UpdateError("Automatic restart is unavailable. Start DodoStack with .venv/bin/python server.py.")
+            raise UpdateError("Automatic restart is unavailable. Start DodoStack with python server.py.")
         if not re.fullmatch(r"[0-9a-f]{40,64}", expected or ""):
             raise UpdateError("Check for updates before installing one.")
         if not self.operation.acquire(blocking=False):

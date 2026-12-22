@@ -155,7 +155,11 @@ def destination(root, spec, config):
 def reject_symlinks(path):
     """Never traverse a symlink, including in a parent of a declared root."""
     for parent in (path, *path.parents):
-        if parent.is_symlink():
+        try:
+            info = parent.lstat()
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(info.st_mode) or getattr(info, 'st_file_attributes', 0) & 0x400:
             raise ValueError(f'Symbolic links are not supported: {path}')
 
 

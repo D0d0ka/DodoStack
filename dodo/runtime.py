@@ -62,7 +62,8 @@ def listener_settings(root, env):
 def open_listener(address):
     listener = socket.socket()
     try:
-        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Windows SO_REUSEADDR can steal an occupied port instead of failing.
+        listener.setsockopt(socket.SOL_SOCKET, getattr(socket, 'SO_EXCLUSIVEADDRUSE', socket.SO_REUSEADDR), 1)
         listener.bind(address)
         listener.listen(64)
         return listener
@@ -144,12 +145,16 @@ def spawn_worker(root, listener, notify):
     finally:
         os.set_handle_inheritable(handle, False)
     try:
+        from .windows_process import contain_worker
+        contain_worker(worker)
         worker.stdin.write(base64.b64encode(listener.share(worker.pid)) + b'\n')
         worker.stdin.close()
     except BaseException:
-        worker.stdin.close()
-        worker.terminate()
-        worker.wait()
+        try:
+            worker.stdin.close()
+        finally:
+            worker.terminate()
+            worker.wait()
         raise
     return worker
 

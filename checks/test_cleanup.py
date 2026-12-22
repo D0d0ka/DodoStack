@@ -193,7 +193,7 @@ class CleanupTests(unittest.TestCase):
     def runner_workspace(self):
         shutil.copy(ROOT / 'data.py', self.base)
         (self.base / 'dodo').mkdir()
-        for filename in ('__init__.py', 'cleanup.py', 'data_cleanup.py', 'services.py'):
+        for filename in ('__init__.py', 'cleanup.py', 'data_cleanup.py', 'services.py', 'service_startup.py'):
             shutil.copy(ROOT / 'dodo' / filename, self.base / 'dodo')
         for manifest in (ROOT / 'builtin').glob('*/service.json'):
             base = self.base / 'services' / manifest.parent.name

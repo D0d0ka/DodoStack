@@ -292,12 +292,17 @@ class InstallerTests(unittest.TestCase):
         # Reproduce the upstream checkout reported by the user, including the
         # lack of start-code support, instead of inventing configure.py in Git.
         source = self.root / 'upstream'
+        # Never contend with the user's running workspace on its default port.
+        with socket.socket() as reservation:
+            reservation.bind(('127.0.0.1', 0))
+            port = reservation.getsockname()[1]
         source.mkdir()
         copy_workspace(REPO, source, activate=False)
         shutil.rmtree(source / 'setup')
         (source / 'dodo/start_code.py').unlink()
         real_git = shutil.which('git')
         subprocess.run([real_git, 'init', '-q', str(source)], check=True)
+        subprocess.run([real_git, 'config', 'gc.auto', '0'], cwd=source, check=True)
         subprocess.run([real_git, 'apply', '--reverse'], input=(REPO / 'setup/start_code.patch').read_bytes(), cwd=source, check=True)
         subprocess.run([real_git, 'add', '.'], cwd=source, check=True)
         subprocess.run([real_git, '-c', 'user.name=Setup fixture', '-c', 'user.email=setup@example.com',
@@ -329,7 +334,7 @@ def run(*arguments):
     original_run(*arguments)
 namespace['main'].__globals__['run'] = run
 raise SystemExit(namespace['main']([]))
-'''
+'''.replace("['DODO_PORT'] == '8000'", f"['DODO_PORT'] == '{port}'")
         git = bin_path / 'git'
         git.write_text(f'#!{sys.executable}\n' + f'real_git = {real_git!r}\nsource = {str(source)!r}\nwrapper = {wrapper!r}\n' + '''import subprocess, sys
 from pathlib import Path
@@ -359,7 +364,7 @@ python.chmod(0o700)
                 python.chmod(0o700)
             with self.subTest(existing_checkout=existing):
                 result = subprocess.run(['/bin/sh', str(standalone)], cwd=self.root,
-                                        input=f'yes\n{destination}\nyes\nno\nno\n8000\nno\n8\n', text=True, capture_output=True,
+                                        input=f'yes\n{destination}\nyes\nno\nno\n{port}\nno\n8\n', text=True, capture_output=True,
                                         env={**os.environ, 'PATH': str(bin_path)}, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertTrue((destination / 'setup-ran').is_file())
@@ -413,6 +418,9 @@ python.chmod(0o700)
         checkout.mkdir()
         copy_workspace(REPO, checkout, activate=False)
         subprocess.run(['git', 'init', '-q', str(checkout)], check=True)
+        # A full-source commit can otherwise leave background GC writing .git
+        # while TemporaryDirectory removes the fixture.
+        subprocess.run(['git', 'config', 'gc.auto', '0'], cwd=checkout, check=True)
         subprocess.run(['git', 'apply', '--reverse'], cwd=checkout,
                        input=(REPO / 'setup/wizard_account.patch').read_bytes(), check=True)
         (checkout / 'setup/configure.py').write_text('# Previous published setup helper\n')

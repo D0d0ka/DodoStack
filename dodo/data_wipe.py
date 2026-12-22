@@ -3,6 +3,7 @@ import argparse
 import os
 from pathlib import Path
 import shutil
+from .file_access import remove_tree
 import sys
 import tempfile
 
@@ -141,7 +142,7 @@ def wipe(root, *, dodostack=False, dry_run=False, service=None, backup_dir=None)
                 if not dry_run:
                     if path.is_dir():
                         # rmtree removes child symlinks without following them.
-                        shutil.rmtree(path)
+                        remove_tree(path)
                     else:
                         path.unlink()
             progress.advance()

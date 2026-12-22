@@ -13,14 +13,23 @@ from dodo import runtime
 
 
 class RuntimeTests(unittest.TestCase):
+    def test_listener_refuses_an_already_listening_port(self):
+        listener = runtime.open_listener(('127.0.0.1', 0))
+        try:
+            with self.assertRaises(OSError):
+                runtime.open_listener(listener.getsockname())
+        finally:
+            listener.close()
+
     def test_listener_duplicate_needs_neither_fd_duplication_nor_dns(self):
         with socket.socket() as listener, socket.socket() as placeholder:
+            listener.bind(('127.0.0.1', 0))
             server = SimpleNamespace(socket=placeholder)
             with patch.object(socket, 'getfqdn', side_effect=AssertionError('Unexpected DNS')):
                 runtime.inherited_listener(server, listener.dup())
             try:
                 self.assertEqual(server.server_address, listener.getsockname())
-                self.assertEqual(server.server_name, '0.0.0.0')
+                self.assertEqual(server.server_name, '127.0.0.1')
                 self.assertNotEqual(server.socket.fileno(), listener.fileno())
             finally:
                 server.socket.close()
@@ -35,6 +44,7 @@ class RuntimeTests(unittest.TestCase):
              patch.dict(sys.modules, msvcrt=SimpleNamespace(get_osfhandle=lambda fd: 789)), \
              patch.object(runtime.subprocess, 'STARTUPINFO', return_value=startup, create=True), \
              patch.object(runtime.subprocess, 'Popen', return_value=worker) as popen, \
+             patch('dodo.windows_process.contain_worker') as contain, \
              patch.object(os, 'set_handle_inheritable', create=True) as inherit:
             self.assertIs(runtime.spawn_worker(Path('/temporary'), listener, 99), worker)
         kwargs = popen.call_args.kwargs
@@ -44,6 +54,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(kwargs['env']['_DODO_READY_HANDLE'], '789')
         self.assertEqual(kwargs['env']['PYTHONUNBUFFERED'], '1')
         listener.share.assert_called_once_with(123)
+        contain.assert_called_once_with(worker)
         worker.stdin.write.assert_called_once_with(base64.b64encode(b'shared-socket') + b'\n')
         worker.stdin.close.assert_called_once()
         self.assertEqual(inherit.call_args_list[0].args, (789, True))

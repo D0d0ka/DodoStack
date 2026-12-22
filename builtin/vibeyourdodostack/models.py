@@ -8,6 +8,7 @@ import tempfile
 import time
 
 from dodo.storage import SQLiteStore
+from dodo.file_access import directory as open_directory
 
 
 class Problem(Exception):
@@ -149,9 +150,10 @@ class Repository:
         if directory.is_symlink():
             raise Problem('Invalid credential directory.')
         ref = identifier()
-        descriptor = os.open(directory / ref, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-        with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
-            stream.write(value)
+        with open_directory(directory) as folder:
+            descriptor = folder.open(ref, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+            with os.fdopen(descriptor, 'w', encoding='utf-8') as stream:
+                stream.write(value)
         return ref
 
     def read_secret(self, ref):
@@ -160,9 +162,10 @@ class Repository:
         directory = self.instance / 'credentials'
         if directory.is_symlink():
             raise Problem('Invalid credential directory.')
-        descriptor = os.open(directory / ref, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(descriptor, 'r', encoding='utf-8') as stream:
-            return stream.read(4097)
+        with open_directory(directory) as folder:
+            descriptor = folder.open(ref, os.O_RDONLY)
+            with os.fdopen(descriptor, 'r', encoding='utf-8') as stream:
+                return stream.read(4097)
 
     def redact(self, value):
         # Never pass configured credentials back to a model or browser, even if

@@ -38,8 +38,19 @@ def run_services(args):
                 code = process.wait()
             except KeyboardInterrupt:
                 if process.poll() is None:
-                    process.send_signal(signal.SIGINT)
-                process.wait()
+                    # Windows delivers console Ctrl+C to the child too; SIGINT
+                    # is not supported by Popen.send_signal on that platform.
+                    if sys.platform != 'win32':
+                        process.send_signal(signal.SIGINT)
+                try:
+                    process.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    process.terminate()
+                    try:
+                        process.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.wait()
                 progress.render('interrupted', force=True)
                 print('\nCleanup interrupted; remaining services were not started.', flush=True)
                 return 130

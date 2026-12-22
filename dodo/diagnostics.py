@@ -109,7 +109,8 @@ def configure_logging(debug, *, root=None, supervisor=False):
     directory = Path(root) / 'error_logs' if root is not None else Path(__file__).resolve().parents[1] / 'error_logs'
     try:
         directory.mkdir(mode=0o700, exist_ok=True)
-        if directory.is_symlink() or not directory.is_dir():
+        if (directory.is_symlink() or getattr(directory.lstat(), 'st_file_attributes', 0) & 0x400
+                or not directory.is_dir()):
             raise OSError('Invalid log directory')
         directory.chmod(0o700)
         # The supervisor and application have separate rotation streams.

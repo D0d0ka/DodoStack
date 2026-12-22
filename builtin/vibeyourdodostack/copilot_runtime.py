@@ -38,6 +38,8 @@ def environment(home, cache):
 
 
 def run_process(command, *, cwd, env, payload=b'', timeout=150, checkpoint=lambda: None, on_tool=None):
+    if sys.platform not in {'darwin', 'linux'}:
+        raise Problem('Managed Copilot requires macOS or Linux isolation. No unrestricted fallback is allowed.')
     output = bytearray()
     exceeded = Event()
     frames = Queue()

@@ -55,8 +55,10 @@ def create_svg(width, height, elements):
 
 def render_png(content, width, height):
     validate_svg(content)
+    environment = {'PATH': os.defpath, **{key: value for key, value in os.environ.items()
+                   if key.upper() in {'SYSTEMROOT', 'WINDIR', 'TEMP', 'TMP'}}}
     try:
-        result = subprocess.run([sys.executable, '-I', str(Path(__file__).with_name('svg_worker.py')), str(width), str(height)], input=content, capture_output=True, timeout=12, env={"PATH": os.defpath})
+        result = subprocess.run([sys.executable, '-I', str(Path(__file__).with_name('svg_worker.py')), str(width), str(height)], input=content, capture_output=True, timeout=12, env=environment)
     except subprocess.TimeoutExpired:
         raise Problem('SVG rendering timed out. Simplify the paths.') from None
     if result.returncode or not result.stdout.startswith(b'\x89PNG\r\n\x1a\n'):

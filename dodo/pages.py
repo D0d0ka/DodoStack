@@ -565,7 +565,7 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
             <a class="button store-secondary" href="/admin/servicestore">Cancel</a></div>
           </form></section>'''
     unavailable = ('' if state['can_install'] else
-        '<p class="store-alert">Start DodoStack with <code>.venv/bin/python server.py</code> to enable installation.</p>')
+        '<p class="store-alert">Start DodoStack with <code>python server.py</code> to enable installation.</p>')
     trusted_names = ', '.join(repositories['trusted_github_accounts']) or 'No trusted accounts configured'
     html = document('Service Store', f'''
 {header(account_menu(username, token))} {admin_navigation(tabs, "servicestore", owner=True)}
@@ -626,7 +626,7 @@ def admin_environment(editor, tabs, token, *, username, message='', can_save=Fal
     example = (f'<details class="settings-card"><summary>Example configuration</summary><pre>{safe(editor["example"])}</pre></details>'
                if editor['example'] else '')
     disabled = '' if can_save else ' disabled'
-    unavailable = '' if can_save else '<p class="settings-notice">Start DodoStack with .venv/bin/python server.py to enable saving and automatic restart.</p>'
+    unavailable = '' if can_save else '<p class="settings-notice">Start DodoStack with python server.py to enable saving and automatic restart.</p>'
     notice = f'<p class="settings-notice" role="alert">{safe(message)}</p>' if message else ''
     html = document('Environment settings', f'''
 {header(account_menu(username, token))}{admin_navigation(tabs, 'environment', owner=True)}

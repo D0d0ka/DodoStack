@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from .services import (discover_services, configured_services, service_access_settings,
                        disabled_services, ServiceConfigError)
 from .updates import source_url, UpdateError
+from .file_access import remove_tree, is_link
 
 log = logging.getLogger("dodo.servicestore")
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
@@ -68,17 +69,18 @@ def github_repository(value):
 
 def source_files(service):
     """Enumerate source without traversing personal data or runtime directories."""
-    if service.directory.is_symlink():
+    if is_link(service.directory.lstat()):
         raise StoreError("Service source contains a symbolic link or special file.")
-    excluded = {".git", ".venv", "venv", "__pycache__", ".DS_Store", ".env",
+    excluded = {".git", ".venv", "venv", "__pycache__", ".ds_store", ".env",
                 "instance", "uploads", "usericons", "chaticons", "postpictures", "apis.txt", "settings.json",
                 ".pytest_cache", ".mypy_cache", ".ruff_cache", ".cache", "build", "dist", ".eggs"}
-    data_paths = {item['path'].lstrip('/') for item in (service.backup or {}).get('paths', [])}
+    data_paths = {item['path'].lstrip('/').casefold() for item in (service.backup or {}).get('paths', [])}
     def include(source):
         relative = source.relative_to(service.directory)
-        return not (source.name in excluded or source.name.startswith('.env.') and source.name != '.env.example'
-                    or source.name.endswith(('.egg-info', '.dist-info'))
-                    or relative.as_posix() in data_paths
+        name = source.name.casefold()
+        return not (name in excluded or name.startswith('.env.') and name != '.env.example'
+                    or name.endswith(('.egg-info', '.dist-info'))
+                    or relative.as_posix().casefold() in data_paths
                     or source.suffix.lower() in {'.db', '.sqlite', '.sqlite3', '.pyc', '.key', '.pem'})
     def walk_error(error):
         raise StoreError("The built-in service source could not be read.")
@@ -88,8 +90,9 @@ def source_files(service):
             source = Path(folder) / name
             if not include(source):
                 continue
-            mode = source.lstat().st_mode
-            if stat.S_ISLNK(mode) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
+            info = source.lstat()
+            mode = info.st_mode
+            if is_link(info) or not (stat.S_ISDIR(mode) or stat.S_ISREG(mode)):
                 raise StoreError("Service source contains a symbolic link or special file.")
             if stat.S_ISREG(mode):
                 yield source
@@ -116,7 +119,7 @@ def copy_builtin(service, destination):
 
 
 def git_command(*args):
-    return ['git', '-c', 'core.hooksPath=/dev/null', '-c', 'http.followRedirects=false',
+    return ['git', '-c', f'core.hooksPath={os.devnull}', '-c', 'http.followRedirects=false',
             '-c', 'protocol.allow=never', '-c', 'protocol.https.allow=always', *args]
 
 
@@ -363,7 +366,7 @@ class ServiceStore:
                     self.run(git_command('clone', '--depth=1', '--no-recurse-submodules', '--', value, str(package)),
                              cwd=self.root, timeout=180)
                     latest = self.git_revision(package)
-                    shutil.rmtree(package / '.git')
+                    remove_tree(package / '.git')
                     found = discover_services(Path(temporary))
                     if set(found) != {service.id}:
                         raise StoreError('The repository does not contain this service.')
@@ -410,7 +413,7 @@ class ServiceStore:
 
     def start_install(self, kind, value, *, confirmed=False):
         if not self.updates.restart:
-            raise StoreError("Start DodoStack with .venv/bin/python server.py to enable installation and restart.")
+            raise StoreError("Start DodoStack with python server.py to enable installation and restart.")
         if kind == 'builtin':
             try:
                 installed, builtins = self.catalog()
@@ -445,7 +448,7 @@ class ServiceStore:
 
     def start_upload(self, upload, *, confirmed=False):
         if not self.updates.restart:
-            raise StoreError('Start DodoStack with .venv/bin/python server.py to enable installation and restart.')
+            raise StoreError('Start DodoStack with python server.py to enable installation and restart.')
         if upload is None or not upload.filename or not upload.filename.lower().endswith('.zip'):
             raise StoreError('Choose a ZIP file containing a DodoStack service.')
         if not confirmed:
@@ -528,7 +531,7 @@ class ServiceStore:
             result = stage / 'package'
             result.mkdir()
             copy_builtin(service, result)
-            shutil.rmtree(raw)
+            remove_tree(raw)
             return result
         except (zipfile.BadZipFile, RuntimeError, NotImplementedError, OSError, EOFError):
             raise StoreError('The ZIP is invalid or could not be extracted. Check the archive and available disk space.') from None
@@ -541,7 +544,7 @@ class ServiceStore:
         dependency handling, rollback journal and restart as Store are reused.
         """
         if not self.updates.restart:
-            raise StoreError('Start DodoStack with .venv/bin/python server.py to publish a service.')
+            raise StoreError('Start DodoStack with python server.py to publish a service.')
         if not re.fullmatch('[a-f0-9]{64}', expected or ''):
             raise StoreError('Review the project source before publishing.')
         directory = Path(directory).absolute()
@@ -584,7 +587,7 @@ class ServiceStore:
         if setting not in {'enabled', 'admin_only'} or type(enabled) is not bool:
             raise StoreError('Choose a valid service setting.')
         if not self.updates.restart:
-            raise StoreError('Start DodoStack with .venv/bin/python server.py to change active services.')
+            raise StoreError('Start DodoStack with python server.py to change active services.')
         installed, _ = self.catalog()
         if service_id not in installed:
             raise StoreError('Choose an installed service.')
@@ -712,7 +715,7 @@ class ServiceStore:
             self.save_result(f'Removed {service.name} and its service-local data. Shared accounts/mail and external data are preserved.')
             # After this point, a failed deletion must not reactivate partial source.
             deleting = True
-            shutil.rmtree(temporary)
+            remove_tree(temporary)
             temporary = None
             self.updates.stopped.set()
             keep_maintenance = True
@@ -791,7 +794,7 @@ class ServiceStore:
 
     def start_update_all(self, versions, digest, *, confirmed=False):
         if not self.updates.restart:
-            raise StoreError('Start DodoStack with .venv/bin/python server.py to update services.')
+            raise StoreError('Start DodoStack with python server.py to update services.')
         if not self.updates.operation.acquire(blocking=False):
             raise StoreError('An update check or installation is already in progress. Try again shortly.')
         try:
@@ -864,7 +867,7 @@ class ServiceStore:
 
     def start_update(self, service_id, expected, *, confirmed=False):
         if not self.updates.restart:
-            raise StoreError('Start DodoStack with .venv/bin/python server.py to update services.')
+            raise StoreError('Start DodoStack with python server.py to update services.')
         if not self.updates.operation.acquire(blocking=False):
             raise StoreError('An update check or installation is already in progress. Try again shortly.')
         try:
@@ -934,7 +937,7 @@ class ServiceStore:
                 self.run(git_command('clone', '--depth=1', '--no-recurse-submodules', '--',
                                      repository_url(source['source']), str(package)), cwd=self.root, timeout=180)
                 revision = self.git_revision(package)
-                shutil.rmtree(package / '.git')
+                remove_tree(package / '.git')
             replacement = self.validate(temporary, replacing=previous.id)
             revision = revision or source_revision(replacement)
             if revision != expected:
@@ -1058,7 +1061,7 @@ class ServiceStore:
         finally:
             if temporary is not None and not retain_recovery:
                 try:
-                    shutil.rmtree(temporary)
+                    remove_tree(temporary)
                 except OSError:
                     log.warning('Could not remove service update staging directory=%s', temporary.name)
             if result['success'] and not batch:
@@ -1081,7 +1084,7 @@ class ServiceStore:
         try:
             # Child output can contain credentials or package-controlled text.
             result = subprocess.run(args, cwd=cwd, stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
-                                    stderr=subprocess.DEVNULL, text=True, timeout=timeout,
+                                    stderr=subprocess.DEVNULL, text=True, encoding='utf-8', errors='replace', timeout=timeout,
                                     env={**os.environ, 'GIT_TERMINAL_PROMPT': '0',
                                                          'GCM_INTERACTIVE': 'never'})
         except (OSError, subprocess.TimeoutExpired):
@@ -1093,7 +1096,7 @@ class ServiceStore:
     def validate(self, stage, *, replacing=None):
         # Reject links before inspecting manifests or requirements.
         for path in stage.rglob('*'):
-            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            if is_link(path.lstat()) or not (path.is_dir() or path.is_file()):
                 raise StoreError("Service source contains a symbolic link or special file.")
             if path.is_file() and path.suffix == '.py':
                 try:
@@ -1165,7 +1168,7 @@ class ServiceStore:
                     self.run(git_command('clone', '--depth=1', '--no-recurse-submodules', '--', value, str(package)),
                              cwd=self.root, timeout=180)
                     revision = self.git_revision(package)
-                    shutil.rmtree(package / '.git')
+                    remove_tree(package / '.git')
                 service = self.validate(stage)
                 if kind in {'builtin', 'zip'}:
                     revision = source_revision(service)
@@ -1211,7 +1214,7 @@ class ServiceStore:
             rollback_failed = False
             if published is not None:
                 try:
-                    shutil.rmtree(published)
+                    remove_tree(published)
                 except OSError:
                     rollback_failed = True
             if source_recorded:

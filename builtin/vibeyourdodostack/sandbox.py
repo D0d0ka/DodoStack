@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from threading import Event, Thread
 import time
@@ -41,7 +42,8 @@ class Sandbox:
         # Container client may need HOME to locate its socket/context, but none
         # of these variables are forwarded into the container.
         return {key: value for key, value in os.environ.items()
-                if key in {'PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'XDG_RUNTIME_DIR', 'CONTAINER_HOST'}}
+                if key.upper() in {'PATH', 'HOME', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'XDG_RUNTIME_DIR', 'CONTAINER_HOST',
+                                   'SYSTEMROOT', 'WINDIR', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'PATHEXT'}}
 
     def command(self, name, snapshot):
         return [self.executable, 'run', '--name', name, '--rm', '--pull=never',
@@ -93,7 +95,7 @@ class Sandbox:
                     (Path(directory) / filename).chmod(0o644)
             name = 'vibe-check-' + identifier()
             process = subprocess.Popen(self.command(name, snapshot), stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.environment(), start_new_session=True)
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=self.environment(), start_new_session=sys.platform != 'win32')
             output = bytearray()
             exceeded = Event()
             def drain():

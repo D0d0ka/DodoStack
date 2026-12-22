@@ -13,6 +13,7 @@ from PIL import Image, UnidentifiedImageError
 from werkzeug.exceptions import abort
 
 from dodo.auth import can_admin
+from dodo.file_access import directory as open_directory
 from dodo.services import discover_services, ServiceConfigError
 from dodo.servicestore import source_files
 from dodo.web import (WebApplication, admin_only, current_user, request, render_template,
@@ -440,9 +441,10 @@ def admin_attachment_upload(chat_id):
             maximum = limits.attachment_count()
             if maximum and db.execute('SELECT count(*) FROM attachments WHERE chat_id=?', (chat_id,)).fetchone()[0] >= maximum:
                 raise Problem('Attachment limit reached for this conversation.')
-            descriptor = os.open(directory / attachment_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            with os.fdopen(descriptor, 'wb') as stream:
-                stream.write(content)
+            with open_directory(directory) as folder:
+                descriptor = folder.open(attachment_id, os.O_WRONLY | os.O_CREAT | os.O_EXCL)
+                with os.fdopen(descriptor, 'wb') as stream:
+                    stream.write(content)
             db.execute('INSERT INTO attachments(id,chat_id,name,mime,size,created) VALUES (?,?,?,?,?,?)',
                        (attachment_id, chat_id, name, mime, len(content), time.time()))
         return {'id': attachment_id, 'name': name, 'mime': mime, 'size': len(content)}

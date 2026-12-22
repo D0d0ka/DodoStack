@@ -37,22 +37,36 @@ def parse_environment(content):
 
 
 def read_file(path):
-    """Never follow a configuration symlink or read an unbounded/special file."""
+    """Read only a verified regular configuration file, with a bounded size."""
     try:
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        previous = os.lstat(path)
+        _validate_file(previous)
+        # Windows has neither O_NOFOLLOW nor O_NONBLOCK. Validate before
+        # opening and compare file identities before reading any contents.
+        flags = os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) | getattr(os, 'O_NONBLOCK', 0)
+        descriptor = os.open(path, flags | getattr(os, 'O_BINARY', 0))
     except FileNotFoundError:
         return None
     try:
         with os.fdopen(descriptor, 'rb') as source:
             info = os.fstat(source.fileno())
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise EnvironmentError('Configuration must be a regular file, without links.')
+            _validate_file(info)
+            current = os.lstat(path)
+            _validate_file(current)
+            if not os.path.samestat(previous, info) or not os.path.samestat(current, info):
+                raise EnvironmentError('Configuration changed while opening. Reload the editor and try again.')
             data = source.read(MAX_ENV_BYTES + 1)
             if len(data) > MAX_ENV_BYTES:
                 raise EnvironmentError('Configuration exceeds the 256 KiB editor limit.')
             return data.decode('utf-8')
     except UnicodeError:
         raise EnvironmentError('Configuration must use UTF-8 encoding.') from None
+
+
+def _validate_file(info):
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+            getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)):
+        raise EnvironmentError('Configuration must be a regular file, without links.')
 
 
 def revision(content):
@@ -137,7 +151,7 @@ class EnvironmentManager:
             if previous == content:
                 return False
             if not self.updates.restart:
-                raise EnvironmentError('Start DodoStack with .venv/bin/python server.py to save settings and restart.')
+                raise EnvironmentError('Start DodoStack with python server.py to save settings and restart.')
             if target == 'stack':
                 from .runtime import workspace_environment, listener_settings
                 # Validate effective settings, including shell overrides and interpolation.

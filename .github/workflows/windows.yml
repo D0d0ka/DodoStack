@@ -1,0 +1,37 @@
+name: Windows compatibility
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: cmd
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Create virtual environment
+        run: python -m venv .venv
+      - name: Install dependencies
+        run: .venv\Scripts\python.exe -m pip install -r requirements.txt resvg_py==0.5.0
+      - name: Check native Windows operations and real worker restarts
+        run: >-
+          .venv\Scripts\python.exe -m unittest -v
+          checks.test_windows_compat
+          checks.test_runtime
+          checks.test_vibe_svg.SVGTests
+          checks.test_environment.EnvironmentHTTPTests
+          checks.test_environment.EnvironmentPortableHTTPTests
+          checks.test_updates.MaintenanceTests.test_supervisor_keeps_socket_during_worker_restart

@@ -155,8 +155,7 @@ diff --git a/server.py b/server.py
 index 6c7937f..5330afa 100644
 --- a/server.py
 +++ b/server.py
-@@ -37,6 +37,7 @@ from dodo.servicestore import ServiceStore, StoreError, UntrustedService, Untrus
- from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content
+@@ -38,5 +38,6 @@ from dodo.servicestore import ServiceStore, StoreError, UntrustedService, Untrus
  from dodo.service_startup import ServiceStartup
  from dodo.environment import EnvironmentManager, EnvironmentError
 +from dodo.setup_wizard import SetupWizard

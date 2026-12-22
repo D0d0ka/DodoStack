@@ -4,7 +4,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path, PurePosixPath
-import shutil
+from .file_access import remove_tree
 import sqlite3
 import stat
 import sys
@@ -152,7 +152,7 @@ def stage_root(archive, name, entries, spec, target, progress=None):
             folder.chmod(mode or 0o700)
         return temporary, payload
     except BaseException:
-        shutil.rmtree(temporary)
+        remove_tree(temporary)
         raise
 
 
@@ -235,7 +235,7 @@ def restore_backup(root, source, config=None):
     finally:
         if not retain_recovery:
             for temporary, _ in stages.values():
-                shutil.rmtree(temporary)
+                remove_tree(temporary)
     return len(stages)
 
 

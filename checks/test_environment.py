@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import socket
+import stat
 import subprocess
 import sys
 import tempfile
@@ -12,8 +13,9 @@ import time
 import unittest
 from urllib.parse import urlencode
 from unittest.mock import patch
+from types import SimpleNamespace
 
-from dodo.environment import EnvironmentError, EnvironmentManager, parse_environment, revision
+from dodo.environment import EnvironmentError, EnvironmentManager, parse_environment, read_file, revision, MAX_ENV_BYTES
 from dodo.runtime import workspace_environment
 from dodo.updates import UpdateManager
 
@@ -33,6 +35,76 @@ class EnvironmentTests(unittest.TestCase):
         self.updates.operation.acquire()
         self.updates.maintenance = True
         self.manager.save(target, content, expected)
+
+    def test_editor_and_save_without_posix_open_flags(self):
+        path = self.root / '.env'
+        original = 'DODO_PORT=8000\r\nLABEL=Õun\r\n'
+        path.write_bytes(original.encode('utf-8'))
+        (self.root / '.env.example').write_bytes(b'DODO_PORT=8000\r\n')
+        with patch.dict(os.__dict__):
+            for name in ('O_NOFOLLOW', 'O_NONBLOCK'):
+                os.__dict__.pop(name, None)
+            editor = self.manager.editor('stack')
+            self.assertEqual(editor['content'], original)
+            self.assertEqual(editor['example'], 'DODO_PORT=8000\r\n')
+            self.assertEqual(editor['revision'], revision(original))
+            self.apply('stack', 'DODO_PORT=8000\nLABEL=Uus\n', editor['revision'])
+            self.assertEqual(read_file(path), 'DODO_PORT=8000\nLABEL=Uus\n')
+            self.assertIsNone(read_file(self.root / 'missing'))
+        self.assertEqual(self.calls, [True])
+
+    def test_portable_reader_rejects_links_special_files_and_reparse_points(self):
+        path = self.root / '.env'
+        outside = self.root / 'outside'
+        outside.write_text('SECRET=private')
+        with patch.dict(os.__dict__):
+            for name in ('O_NOFOLLOW', 'O_NONBLOCK'):
+                os.__dict__.pop(name, None)
+            path.symlink_to(outside)
+            with patch('dodo.environment.os.open', side_effect=AssertionError('Must not open links')):
+                with self.assertRaises(EnvironmentError):
+                    read_file(path)
+            path.unlink()
+            os.link(outside, path)
+            with self.assertRaises(EnvironmentError):
+                read_file(path)
+            path.unlink()
+            path.mkdir()
+            with self.assertRaises(EnvironmentError):
+                read_file(path)
+            reparse = SimpleNamespace(st_mode=stat.S_IFREG, st_nlink=1, st_file_attributes=0x400)
+            with patch('dodo.environment.os.lstat', return_value=reparse):
+                with self.assertRaises(EnvironmentError):
+                    read_file(path)
+        self.assertEqual(outside.read_text(), 'SECRET=private')
+
+    def test_portable_reader_rejects_file_replaced_during_open(self):
+        path = self.root / '.env'
+        path.write_text('KEY=original')
+        replacement = self.root / 'replacement'
+        replacement.write_text('SECRET=private')
+        original_open = os.open
+        def replace_before_open(filename, flags):
+            path.rename(self.root / 'previous')
+            replacement.rename(path)
+            return original_open(filename, flags)
+        with patch.dict(os.__dict__):
+            for name in ('O_NOFOLLOW', 'O_NONBLOCK'):
+                os.__dict__.pop(name, None)
+            with patch('dodo.environment.os.open', side_effect=replace_before_open):
+                with self.assertRaisesRegex(EnvironmentError, 'changed while opening'):
+                    read_file(path)
+
+    def test_portable_reader_retains_size_and_encoding_limits(self):
+        path = self.root / '.env'
+        with patch.dict(os.__dict__):
+            for name in ('O_NOFOLLOW', 'O_NONBLOCK'):
+                os.__dict__.pop(name, None)
+            for data, message in ((b'X' * (MAX_ENV_BYTES + 1), '256 KiB'), (b'\xff', 'UTF-8')):
+                with self.subTest(message=message):
+                    path.write_bytes(data)
+                    with self.assertRaisesRegex(EnvironmentError, message):
+                        read_file(path)
 
     def test_parser_accepts_dotenv_and_rejects_bad_input_without_secrets(self):
         self.assertEqual(parse_environment('# comment\nexport KEY="two\nlines"\nEMPTY=\n'),
@@ -177,6 +249,8 @@ class EnvironmentTests(unittest.TestCase):
 
 
 class EnvironmentHTTPTests(unittest.TestCase):
+    portable_io = False
+
     def test_owner_routes_csrf_real_save_restart_and_listener_change(self):
         repo = Path(__file__).resolve().parents[1]
         from checks.workspace_fixture import copy_workspace
@@ -207,9 +281,19 @@ app.admin_tab('Sample', '/config', endpoints=('config',))
             port = unused_port()
             new_port = unused_port()
             original = f'DODO_HOST=127.0.0.1\nDODO_PORT={port}\nDODO_SECRET_KEY=isolated-env-key\nSOURCE=\nENV_MARKER=old\nENV_REMOVED=yes\n'
-            (root / '.env').write_text(original)
+            (root / '.env').write_bytes(original.encode('utf-8'))
             env = {k: v for k, v in os.environ.items() if not k.startswith(('DODO_', '_DODO_', 'ENV_'))
                    and k not in {'SOURCE', 'PYTHONPATH', 'DATABASE_URL', 'UPLOAD_FOLDER', 'SERVICE_VALUE'}}
+            if self.portable_io:
+                # Apply the Windows-like API restrictions in every subprocess,
+                # including workers spawned after configuration saves.
+                (root / 'sitecustomize.py').write_text('''
+import os
+for name in ('O_NOFOLLOW', 'O_NONBLOCK', 'fchmod'):
+    if hasattr(os, name):
+        delattr(os, name)
+''')
+                env['PYTHONPATH'] = str(root)
             setup = subprocess.run([sys.executable, '-c', '''
 import json, time, server
 users=[]
@@ -306,13 +390,18 @@ print(json.dumps(result))
                     self.assertEqual(call('/admin/environment/save', form=dict(csrf=csrf, target='stack',
                         revision=rev, content=latest.replace('DODO_HOST=127.0.0.1', 'DODO_HOST=0.0.0.0')))[0], 303)
                     wait_for(b'new|missing|new-service')
-                    self.assertEqual((root / '.env').stat().st_mode & 0o777, 0o600)
-                    self.assertEqual((folder / '.env').stat().st_mode & 0o777, 0o600)
+                    if os.name != 'nt':
+                        self.assertEqual((root / '.env').stat().st_mode & 0o777, 0o600)
+                        self.assertEqual((folder / '.env').stat().st_mode & 0o777, 0o600)
                 finally:
                     process.terminate()
                     process.wait(timeout=15)
                 logs.seek(0)
                 self.assertNotIn('isolated-env-key', logs.read().decode())
+
+
+class EnvironmentPortableHTTPTests(EnvironmentHTTPTests):
+    portable_io = True
 
 
 if __name__ == '__main__':

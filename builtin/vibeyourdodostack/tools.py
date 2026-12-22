@@ -4,6 +4,7 @@ import json
 import re
 import unicodedata
 from contextlib import contextmanager
+from dodo.file_access import directory as open_directory
 
 from .filesystem import MAX_FILE, SourceTree, parts
 from . import limits
@@ -276,16 +277,10 @@ class Tools:
         # Open the directory too: never follow replaced context/legacy folders.
         for folder in ('context', 'attachments'):
             try:
-                directory = os.open(self.repo.instance / folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                with open_directory(self.repo.instance / folder) as directory:
+                    descriptor = directory.open(row['id'], os.O_RDONLY)
             except FileNotFoundError:
                 continue
-            try:
-                try:
-                    descriptor = os.open(row['id'], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-                except FileNotFoundError:
-                    continue
-            finally:
-                os.close(directory)
             break
         else:
             raise Problem('Context file is unavailable.')

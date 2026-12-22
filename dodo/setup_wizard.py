@@ -128,7 +128,7 @@ GUIDES = {
     'https': '''<p>Recommended before sending passwords or personal data across a network: encrypt browser connections with HTTPS.
     HTTPS works on your chosen port, including 8000.</p>
     <details><summary>How to get HTTPS with only port 8000 open</summary><ol>
-    <li>Use a domain you control. Stop DodoStack first. On the server, run <code>.venv/bin/python setup/configure.py --configure-https</code>
+    <li>Use a domain you control. Stop DodoStack first. On the server, run <code>python setup/configure.py --configure-https</code>
     (Windows: <code>.venv\\Scripts\\python.exe setup\\configure.py --configure-https</code>).</li>
     <li>Choose DNS validation. Add the TXT records shown by lego at your DNS provider, then continue.
     This needs no inbound port 80 or 443. Include a wildcard certificate for service subdomains if wanted.</li>
@@ -156,7 +156,7 @@ GUIDES = {
     <li><strong>Accounts:</strong> approve members and give each administrator only the permissions they need.</li>
     <li><strong>Service Store:</strong> add services, check updates, or disable a service while retaining its data.</li>
     <li><strong>Updates:</strong> owners review and install host updates. Keep a backup before updating.</li>
-    <li><strong>Backups:</strong> stop DodoStack and run <code>.venv/bin/python data.py create_backup</code>.
+    <li><strong>Backups:</strong> stop DodoStack and run <code>python data.py create_backup</code>.
     Store the .bak safely: it contains private data and secrets. Restore offline with <code>data.py restore_backup FILE.bak</code>.</li>
     <li><strong>Server connections:</strong> optionally pair another DodoStack server for DodoMail.</li></ul></details>
     <p>You can skip this tour. All these pages remain available after the wizard disappears.</p>''',
