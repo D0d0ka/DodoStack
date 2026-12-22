@@ -2,6 +2,7 @@
 from contextlib import redirect_stderr
 from io import StringIO
 import logging
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -13,6 +14,58 @@ from dodo.diagnostics import DiagnosticFormatter, ErrorFileHandler
 
 
 class DiagnosticTests(unittest.TestCase):
+    def test_logging_without_posix_file_flags_and_permissions(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            result = subprocess.run([sys.executable, '-c', '''
+import logging, os, sys
+from dodo.diagnostics import configure_logging
+for name in ('O_NOFOLLOW', 'fchmod'):
+    if hasattr(os, name):
+        delattr(os, name)
+for supervisor in (True, False):
+    configure_logging(False, root=sys.argv[1], supervisor=supervisor)
+    handler = logging.getLogger().handlers[-1]
+    handler.maxBytes = 100
+    for _ in range(10):
+        logging.getLogger('dodo.test').error('Fixed startup failure')
+    handler.close()
+''', temporary], capture_output=True, text=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn('Error log unavailable', result.stderr)
+            directory = Path(temporary) / 'error_logs'
+            for name in ('supervisor.log', 'server.log'):
+                self.assertIn('Fixed startup failure', (directory / name).read_text())
+                self.assertTrue((directory / (name + '.1')).is_file())
+
+    def test_portable_open_rejects_links_and_replaced_files(self):
+        with tempfile.TemporaryDirectory() as temporary, patch.dict(os.__dict__):
+            os.__dict__.pop('O_NOFOLLOW', None)
+            root = Path(temporary)
+            target = root / 'target'
+            target.write_text('original')
+            path = root / 'server.log'
+            path.symlink_to(target)
+            with self.assertRaises(OSError):
+                ErrorFileHandler(path)
+            path.unlink()
+            os.link(target, path)
+            with self.assertRaises(OSError):
+                ErrorFileHandler(path)
+            path.unlink()
+            path.write_text('log')
+            original_open = os.open
+
+            def replace_before_open(filename, flags, *args):
+                path.rename(root / 'previous.log')
+                target.rename(path)
+                return original_open(filename, flags, *args)
+
+            with patch('dodo.diagnostics.os.open', side_effect=replace_before_open):
+                with self.assertRaises(OSError):
+                    ErrorFileHandler(path)
+            self.assertEqual(path.read_text(), 'original')
+            self.assertEqual((root / 'previous.log').read_text(), 'log')
+
     def test_handler_formats_traces_independently_and_omits_exception_values(self):
         try:
             raise ValueError('private-password-marker')

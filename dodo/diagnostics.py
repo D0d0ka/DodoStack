@@ -39,19 +39,47 @@ class DiagnosticFormatter(logging.Formatter):
 
 
 class ErrorFileHandler(RotatingFileHandler):
-    """Bounded private logs; never follow a substituted log file."""
+    """Bounded private logs; never write to a substituted log file."""
 
     def _open(self):
-        descriptor = os.open(self.baseFilename, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        flags = os.O_WRONLY | os.O_APPEND | getattr(os, 'O_BINARY', 0)
+        nofollow = getattr(os, 'O_NOFOLLOW', None)
+        previous = None
+        if nofollow is not None:
+            descriptor = os.open(self.baseFilename, flags | os.O_CREAT | nofollow, 0o600)
+        else:
+            # Windows lacks O_NOFOLLOW. Create exclusively, or verify an existing
+            # file before and after opening; do not write until checks succeed.
+            try:
+                previous = os.lstat(self.baseFilename)
+            except FileNotFoundError:
+                descriptor = os.open(self.baseFilename, flags | os.O_CREAT | os.O_EXCL, 0o600)
+            else:
+                self._validate_file(previous)
+                descriptor = os.open(self.baseFilename, flags)
         try:
             info = os.fstat(descriptor)
-            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-                raise OSError('Invalid log file')
-            os.fchmod(descriptor, 0o600)
+            self._validate_file(info)
+            if nofollow is None:
+                current = os.lstat(self.baseFilename)
+                self._validate_file(current)
+                if not os.path.samestat(info, current) or (
+                    previous is not None and not os.path.samestat(previous, info)
+                ):
+                    raise OSError('Log file changed while opening')
+            if hasattr(os, 'fchmod'):
+                os.fchmod(descriptor, 0o600)
             return os.fdopen(descriptor, 'a', encoding='utf-8')
         except BaseException:
             os.close(descriptor)
             raise
+
+    @staticmethod
+    def _validate_file(info):
+        # Reject Windows reparse points as well as symlinks and hard links.
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or
+            getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0x400)):
+            raise OSError('Invalid log file')
 
     def handleError(self, record):
         # Logging failure must neither interrupt a response nor print record data.
