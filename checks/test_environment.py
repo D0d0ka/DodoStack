@@ -78,7 +78,7 @@ class EnvironmentTests(unittest.TestCase):
 
     def test_invalid_workspace_settings_and_thread_failure_release_lock(self):
         for content in ('DODO_PORT=0', 'DODO_PORT=invalid', 'DODO_HTTPS=true',
-                        'DODO_LOCALHOST_ENABLED=invalid', 'DODO_MIN_PASSWORD_LENGTH=bad'):
+                        'DODO_LOCALHOST_ENABLED=invalid', 'DODO_FEDERATION_LOCAL_TEST=invalid', 'DODO_MIN_PASSWORD_LENGTH=bad'):
             with self.assertRaises(EnvironmentError):
                 self.manager.start_save('stack', content, revision(None))
             self.assertFalse((self.root / '.env').exists())

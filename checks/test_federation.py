@@ -1,6 +1,12 @@
 """Federation tests use isolated account stores and loopback HTTP only."""
 from contextlib import closing
 import hashlib
+import http.client
+from http.cookies import SimpleCookie
+import json
+import re
+import sqlite3
+from urllib.parse import urlencode
 import os
 from pathlib import Path
 import socket
@@ -198,6 +204,145 @@ class FederationTests(unittest.TestCase):
             self.assertTrue(f.send(self.a,self.alice,retry_id=row['id']))
         with closing(self.a.connect()) as db:
             self.assertEqual(db.execute('SELECT external_id FROM user_mail').fetchone()[0],row['external_id'])
+
+    def test_local_mode_is_explicit_and_never_admits_private_or_public_http(self):
+        local = SimpleNamespace(workspace_url='http://localhost:8000', secure=False)
+        public = SimpleNamespace(workspace_url='http://a.example.org:8000', secure=False)
+        with patch.object(f, 'LOCAL_TEST', False):
+            with self.assertRaises(f.FederationError):
+                f.authority('localhost:8001')
+            self.assertFalse(f.workspace_transport_allowed(local, '127.0.0.1', 'localhost:8000'))
+            self.assertFalse(f.transmit(dict(authority='localhost:8001'), {}))
+        with patch.object(f, 'LOCAL_TEST', True):
+            self.assertEqual(f.authority('LOCALHOST:08001'), 'localhost:8001')
+            self.assertEqual(f.authority('localhost:443'), 'localhost:443')
+            self.assertEqual(f.authority('localhost'), 'localhost:80')
+            for remote in ('10.0.0.1:8001', '127.0.0.1:8001', '0.0.0.0:8001', 'localhost.evil:0', 'localhost:0', 'localhost:65536'):
+                with self.subTest(remote=remote), self.assertRaises(f.FederationError):
+                    f.authority(remote)
+            self.assertTrue(f.workspace_transport_allowed(local, '127.0.0.1', 'localhost:8000'))
+            for source, host in (('10.0.0.1', 'localhost:8000'), ('203.0.113.1', 'localhost:8000'),
+                                 ('127.0.0.1', 'localhost:8001'), ('127.0.0.1', 'a.example.org:8000')):
+                self.assertFalse(f.workspace_transport_allowed(local, source, host))
+            self.assertFalse(f.workspace_transport_allowed(public, '127.0.0.1', 'a.example.org:8000'))
+            with closing(self.a.connect()) as db, db:
+                with self.assertRaises(f.FederationError):
+                    f.pair(db, 'a.example.org', 'localhost:8000')
+            # The flag never relaxes public-host DNS/IP checks.
+            with patch.object(socket, 'getaddrinfo', return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, '', ('127.0.0.1', 443))]):
+                with self.assertRaises(f.FederationError):
+                    f.PublicHTTPS('a.example.org').connect()
+        for value in ('invalid', 'maybe', ''):
+            with self.assertRaises(f.FederationError):
+                f.configure_local_test(value)
+
+    def test_two_real_localhost_stacks(self):
+        from checks.workspace_fixture import copy_workspace
+        repo = Path(__file__).resolve().parents[1]
+        env = {k:v for k,v in os.environ.items() if not k.startswith('DODO_')
+               and k not in {'DATABASE_URL', 'UPLOAD_FOLDER', 'PYTHONPATH'}}
+        env.update(DODO_FEDERATION_LOCAL_TEST='true', DODO_HOST='127.0.0.1', DODO_HTTPS='false')
+        workers, stacks = [], []
+        script = (repo/'checks/federation_local_fixture.py').read_text()
+        try:
+            for name in ('first', 'second'):
+                root = Path(self.temp.name)/name
+                root.mkdir()
+                copy_workspace(repo, root)
+                process = subprocess.Popen([sys.executable, '-u', '-c', script], cwd=root, env=env,
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                workers.append(process)
+                # Bound startup even if an imported service stalls.
+                startup_timer = threading.Timer(30, process.kill)
+                startup_timer.start()
+                try:
+                    line = process.stdout.readline()
+                    self.assertTrue(line.startswith('READY '), line + (process.stderr.read() if process.poll() is not None else ''))
+                    info = json.loads(line[6:])
+                finally:
+                    startup_timer.cancel()
+                info.update(root=root, jars={})
+                stacks.append(info)
+
+            def call(stack, path, *, user='owner', service=False, data=None, headers=None):
+                host = ('dodomail.localhost:' if service else 'localhost:') + str(stack['port'])
+                h = {'Host':host}
+                jar = stack['jars'].setdefault((user, service), SimpleCookie())
+                if user is not None:
+                    h['Cookie'] = ('dodo_session' if service else 'dodo_main_session') + '=' + stack['cookies'][user + (':dodomail' if service else ':server')]
+                    h['Cookie'] += '; ' + '; '.join(f'{k}={v.value}' for k,v in jar.items())
+                    h['Origin'] = 'http://' + host
+                if data is not None:
+                    h['Content-Type'] = 'application/x-www-form-urlencoded'
+                h.update(headers or {})
+                client = http.client.HTTPConnection('127.0.0.1', stack['port'], timeout=15)
+                try:
+                    client.request('POST' if data is not None else 'GET', path,
+                        urlencode(data).encode() if data is not None else None, h)
+                    response = client.getresponse()
+                    body = response.read()
+                    for key, value in response.getheaders():
+                        if key.lower() == 'set-cookie': jar.load(value)
+                    return response.status, body
+                finally:
+                    client.close()
+
+            first, second = stacks
+            keys, tokens = [], []
+            for here, there in ((first, second), (second, first)):
+                status, body = call(here, '/admin/connections')
+                self.assertEqual(status, 200)
+                self.assertIn(b'Local testing is enabled', body)
+                csrf = re.search(rb'name="csrf" value="([^"]+)"', body)[1].decode()
+                tokens.append(csrf)
+                status, body = call(here, '/admin/connections', data=dict(
+                    csrf=csrf, remote='localhost:'+str(there['port']), action='pair'))
+                self.assertEqual(status, 200, body)
+                keys.append(re.search(rb'once: ([A-Za-z0-9_-]{43})', body)[1].decode())
+            for i, (here, there) in enumerate(((first, second), (second, first))):
+                status, body = call(here, '/admin/connections', data=dict(csrf=tokens[i],
+                    remote='localhost:'+str(there['port']), action='enable', outgoing=keys[1-i]))
+                self.assertEqual(status, 200, body)
+                status, body = call(here, '/contacts', user='member', service=True)
+                self.assertEqual(status, 200, body)
+                csrf = re.search(rb'name="csrf_token" value="([^"]+)"', body)[1].decode()
+                here['csrf'] = csrf
+                status, body = call(here, '/contacts', user='member', service=True, data=dict(
+                    csrf_token=csrf, action='allow', address='member@localhost:'+str(there['port'])))
+                self.assertEqual(status, 303, body)
+
+            for i in range(6):
+                status, body = call(first, '/compose', user='member', service=True, data=dict(
+                    csrf_token=first['csrf'], recipient='member@localhost:'+str(second['port']),
+                    subject='Local message '+str(i), body='Two independent localhost stacks'))
+                self.assertEqual(status, 303 if i<5 else 400, body)
+            status, body = call(second, '/', user='member', service=True)
+            self.assertEqual(status, 200, body)
+            self.assertIn(b'Local message 0', body)
+            self.assertNotIn(b'Local message 5', body)
+            self.assertIn(('member@localhost:'+str(first['port'])).encode(), body)
+            with closing(sqlite3.connect(second['root']/'instance/accounts.sqlite3')) as db:
+                self.assertEqual(db.execute('SELECT count(*) FROM user_mail').fetchone()[0], 5)
+            # Actual HTTP reply in the opposite direction.
+            status, body = call(second, '/compose', user='member', service=True, data=dict(
+                csrf_token=second['csrf'], recipient='member@localhost:'+str(first['port']),
+                subject='Local reply', body='Reply over the real transport'))
+            self.assertEqual(status, 303, body)
+            self.assertIn(b'Local reply', call(first, '/', user='member', service=True)[1])
+            # No cookie or Origin bypass in the local API.
+            self.assertEqual(call(second, f.PATH, user=None, data={}, headers={'Origin':'http://localhost:'+str(first['port'])})[0], 403)
+            self.assertEqual(call(second, f.PATH, user=None, data={})[0], 401)
+        finally:
+            for process in workers:
+                if process.poll() is None:
+                    try:
+                        process.communicate('stop\n', timeout=10)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                else:
+                    process.communicate()
+                self.assertEqual(process.returncode, 0)
 
     def test_isolated_http_routes(self):
         from checks.workspace_fixture import copy_workspace

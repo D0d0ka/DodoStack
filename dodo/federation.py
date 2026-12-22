@@ -9,13 +9,14 @@ import socket
 import ssl
 import time
 from threading import BoundedSemaphore, Timer
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 
 
 PATH = '/_federation/v1/mail'
 MAX_WIRE = 160000
 TOKEN = re.compile(r'[A-Za-z0-9_-]{43}')
 OUTBOUND = BoundedSemaphore(4)
+LOCAL_TEST = False
 LOCAL = r'[a-z0-9]+(?:[._-][a-z0-9]+)*'
 
 
@@ -23,15 +24,47 @@ class FederationError(ValueError):
     pass
 
 
+def configure_local_test(value):
+    """Set once from the host's root configuration, before loading service dotenvs."""
+    global LOCAL_TEST
+    value = value.strip().lower()
+    if value not in {'true', 'false', '1', '0', 'yes', 'no', 'on', 'off'}:
+        raise FederationError('DODO_FEDERATION_LOCAL_TEST expects true or false.')
+    LOCAL_TEST = value in {'true', '1', 'yes', 'on'}
+
+
+def is_local(value):
+    return value.partition(':')[0] == 'localhost'
+
+
+def workspace_authority(identity):
+    return authority(urlsplit(identity.workspace_url).netloc)
+
+
+def workspace_transport_allowed(identity, remote_addr, host):
+    """HTTP exception requires an actual loopback socket and the exact local Host."""
+    try:
+        destination = workspace_authority(identity)
+        if is_local(destination):
+            return (LOCAL_TEST and not identity.secure
+                    and ipaddress.ip_address(remote_addr).is_loopback
+                    and authority(host) == destination)
+        return identity.secure
+    except ValueError:
+        return False
+
+
 def authority(value):
     value = value.strip().lower()
     if len(value) > 259 or not re.fullmatch(r'[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::[0-9]{1,5})?', value):
         raise FederationError('Enter a public DNS hostname with an optional port.')
     host, _, port = value.partition(':')
+    if port and not 1 <= int(port) <= 65535:
+        raise FederationError('Enter a valid server port.')
+    if host == 'localhost' and LOCAL_TEST:
+        return f'localhost:{int(port or 80)}'
     if '.' not in host or any(not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', p) for p in host.split('.')):
         raise FederationError('Enter a public DNS hostname.')
-    if port and not 1 <= int(port) <= 65535:
-        raise FederationError('Enter a valid HTTPS port.')
     try:
         ipaddress.ip_address(host)
     except ValueError:
@@ -70,6 +103,8 @@ def initialize(db):
 
 def pair(db, remote, local):
     remote, local = authority(remote), authority(local)
+    if is_local(remote) != is_local(local):
+        raise FederationError('Local test connections must use localhost on both servers.')
     if remote == local:
         raise FederationError('Choose a different server.')
     if db.execute('SELECT count(*) FROM federation_peers').fetchone()[0] >= 50:
@@ -124,7 +159,7 @@ def storage(db, account_id):
 
 
 def receive(accounts, form, authorization, destination):
-    """Called only on the workspace HTTPS endpoint, after pre-body admission limits."""
+    """Called only after workspace transport checks and pre-body admission limits."""
     if len(authorization) > 60:
         return 401
     token = authorization.removeprefix('Bearer ')
@@ -188,9 +223,34 @@ class PublicHTTPS(http.client.HTTPSConnection):
             raise
 
 
+class LoopbackHTTP(http.client.HTTPConnection):
+    """Local tests connect directly to IPv4 loopback; localhost DNS is never trusted."""
+    def connect(self):
+        if not LOCAL_TEST or self.host != 'localhost':
+            raise FederationError('Local federation testing is disabled.')
+        deadline = getattr(self, 'deadline', time.monotonic() + 10)
+        if time.monotonic() >= deadline:
+            raise TimeoutError()
+        raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        raw.settimeout(min(5, max(0.001, deadline - time.monotonic())))
+        self.sock = raw
+        try:
+            raw.connect(('127.0.0.1', self.port))
+        except BaseException:
+            raw.close()
+            raise
+
+
 def transmit(peer, data):
-    host, _, port = authority(peer['authority']).partition(':')
-    client = PublicHTTPS(host,int(port or 443),timeout=5,context=ssl.create_default_context())
+    try:
+        destination = authority(peer['authority'])
+    except FederationError:
+        return False
+    host, _, port = destination.partition(':')
+    if is_local(destination):
+        client = LoopbackHTTP(host, int(port), timeout=5)
+    else:
+        client = PublicHTTPS(host,int(port or 443),timeout=5,context=ssl.create_default_context())
     client.deadline = time.monotonic() + 10
     def expire():
         sock = client.sock

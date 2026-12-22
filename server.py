@@ -57,6 +57,10 @@ HTTPS = HTTPS in {"true", "1", "yes", "on"}
 LOCALHOST_ENABLED = os.environ.get("DODO_LOCALHOST_ENABLED", "true").strip().lower()
 if LOCALHOST_ENABLED not in {"true", "false", "1", "0", "yes", "no", "on", "off"}:
     raise SystemExit("DODO_LOCALHOST_ENABLED expects true or false.")
+try:
+    federation.configure_local_test(os.environ.get('DODO_FEDERATION_LOCAL_TEST', 'false'))
+except federation.FederationError as error:
+    raise SystemExit(str(error)) from None
 LOCALHOST_ENABLED = LOCALHOST_ENABLED in {"true", "1", "yes", "on"}
 PRIVATE = os.environ.get("DODO_PRIVATE", "false").strip().lower() in {"true", "1", "yes", "on"}
 INSTANCE = BASE_DIR / "instance"
@@ -721,7 +725,8 @@ class DodoHandler(BaseHTTPRequestHandler):
             self.api = True
             if self.command != 'POST':
                 return self.send_result(Response(b'', 405, {'Allow': 'POST'}))
-            if not identity.secure or 'dodomail' not in service_apps:
+            if (not federation.workspace_transport_allowed(identity, self.client_address[0], host)
+                    or 'dodomail' not in service_apps):
                 return self.send_result(Response.text('Unavailable', 403))
             delay = federation_rate_limit.retry_after(self.client_address[0])
             if delay or int(length) > federation.MAX_WIRE:
@@ -733,7 +738,7 @@ class DodoHandler(BaseHTTPRequestHandler):
                 return self.send_result(Response.text('Invalid transport request', 400))
             incoming = request_from_handler(self)
             status = federation.receive(accounts, incoming.form, incoming.headers.get('authorization',''),
-                federation.authority(identity.workspace_url.removeprefix('https://')))
+                federation.workspace_authority(identity))
             return self.send_result(Response(b'{"ok":true}' if status == 200 else b'{"ok":false}',status,
                 {'Content-Type':'application/json', 'Cache-Control':'no-store', 'Retry-After':'60'}))
         app = service_apps.get(service)

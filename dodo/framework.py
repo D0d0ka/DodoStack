@@ -42,6 +42,7 @@ class Request:
     csrf: str = ""
     identity: Identity | None = None
     files: dict = field(default_factory=dict)
+    remote_addr: str = ""
 
     def value(self, name: str, default: str = "") -> str:
         return self.form.get(name, self.query.get(name, [default]))[0]
@@ -199,7 +200,7 @@ def request_from_handler(handler: BaseHTTPRequestHandler) -> Request:
         pass
     return Request(handler.command, parsed.path, parse_qs(parsed.query), form,
                    {key.lower(): value for key, value in handler.headers.items()},
-                   {key: morsel.value for key, morsel in cookie.items()}, files=files)
+                   {key: morsel.value for key, morsel in cookie.items()}, files=files, remote_addr=handler.client_address[0])
 
 
 def query_string(**values: str) -> str:

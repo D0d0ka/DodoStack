@@ -596,6 +596,41 @@ only when created; saved send keys are never displayed. Disable a connection
 immediately to stop traffic, or revoke and replace a receive key if it leaks.
 Pairing is limited to 50 servers and does not enable other integrations.
 
+For local testing, use **two separate DodoStack directories with independent
+`instance/` data and signing keys**. Install DodoMail in both. In each root `.env`,
+set:
+
+```dotenv
+DODO_HOST=127.0.0.1
+DODO_HTTPS=false
+DODO_LOCALHOST_ENABLED=true
+DODO_FEDERATION_LOCAL_TEST=true
+DODO_PORT=8000
+```
+
+Use `DODO_PORT=8001` in the second directory. Start each instance from its own
+root with `.venv/bin/python server.py`. Open `http://localhost:8000` and
+`http://localhost:8001` in **separate browser profiles or different browsers**:
+cookies for the same hostname are shared across ports, so two ordinary tabs in
+one profile would overwrite each other's sign-in cookies.
+
+On the first owner's **Server connections** page add `localhost:8001`; on the
+second add `localhost:8000`. Exchange the receive keys and enable both sides.
+Then allow contacts such as `kaur@localhost:8001` on the first instance and
+`mari@localhost:8000` on the second, matching the actual users' local DodoMail
+names. Compose messages using these full addresses. `kaur@dmail` still refers
+only to the current instance.
+
+`DODO_FEDERATION_LOCAL_TEST` defaults to `false` and requires a restart after
+changes. It allows plain HTTP only for the exact `localhost` hostname, with
+outbound connections pinned directly to `127.0.0.1`. Incoming HTTP transport
+and local owner pairing require a loopback client and the matching workspace
+Host and port. Other private IPs/hostnames remain blocked; public peers still
+require verified HTTPS. Local and public peers cannot be paired together.
+Keys, contact permissions, ownership, CSRF, quotas and replay protection remain
+active. The root setting is read before service dotenvs. Set it back to `false`
+and restart when finished; saved local connections then stop working.
+
 In DodoMail, open **External contacts** and allow the exact remote address,
 for example `kaur@anotherdodostack.duckdns.org:8000`. Both users must allow each
 other before exchanging mail. `kaur@dmail` remains local. The remote owner must
@@ -617,8 +652,8 @@ seven days; older messages must be composed again. Sending is synchronous with
 four concurrent outbound slots and bounded network I/O; no background delivery
 worker runs. DNS resolution uses the operating system resolver.
 
-The versioned workspace endpoint `/_federation/v1/mail` uses HTTPS with certificate
-verification and separate directional bearer credentials. Connections use checked
+Outside the explicit localhost test mode, the versioned workspace endpoint
+`/_federation/v1/mail` uses HTTPS with certificate verification and separate directional bearer credentials. Connections use checked
 public IP addresses and do not follow redirects. Reverse proxies must forward
 Authorization and preserve Host. A custom port such as 8000 must itself provide
 HTTPS. This is server-to-server transport encryption; both server owners can

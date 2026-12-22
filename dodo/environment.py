@@ -143,7 +143,7 @@ class EnvironmentManager:
                 # Validate effective settings, including shell overrides and interpolation.
                 try:
                     effective = workspace_environment(self.root, inherited=self.inherited, content=content)
-                    for key in ('DODO_HTTPS', 'DODO_LOCALHOST_ENABLED'):
+                    for key in ('DODO_HTTPS', 'DODO_LOCALHOST_ENABLED', 'DODO_FEDERATION_LOCAL_TEST'):
                         if effective.get(key, 'false').strip().lower() not in {'true', 'false', '1', '0', 'yes', 'no', 'on', 'off'}:
                             raise ValueError('Invalid boolean setting')
                     for key in ('DODO_MIN_PASSWORD_LENGTH', 'DODO_UPDATE_CHECK_SECONDS', 'DODO_SERVICE_UPDATE_CHECK_SECONDS'):
