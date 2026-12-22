@@ -34,7 +34,13 @@ class DiagnosticFormatter(logging.Formatter):
                 code = frame.f_code
                 frames.append(f"  {code.co_filename}:{line} in {code.co_name}")
         # Exception messages can contain input values, URLs, or SQL parameters.
-        frames.append(f"{kind.__module__}.{kind.__qualname__}")
+        codes = ''
+        if isinstance(exc_info[1], OSError):
+            for name in ('errno', 'winerror'):
+                value = getattr(exc_info[1], name, None)
+                if type(value) is int:
+                    codes += f' {name}={value}'
+        frames.append(f"{kind.__module__}.{kind.__qualname__}{codes}")
         return "\n".join(frames)
 
 

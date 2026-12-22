@@ -95,9 +95,16 @@ a{color:#365d39}.brand{font-weight:700;color:#537247}</style></head>
 
 
 def inherited_listener(server, descriptor):
-    server.socket.close()
-    server.socket = descriptor if isinstance(descriptor, socket.socket) else socket.socket(fileno=descriptor)
-    server.server_address = server.socket.getsockname()
+    replacement = descriptor if isinstance(descriptor, socket.socket) else socket.socket(fileno=descriptor)
+    address = replacement.getsockname()
+    previous = server.socket
+    if previous is not replacement:
+        if previous.fileno() == replacement.fileno():
+            previous.detach()
+        else:
+            previous.close()
+    server.socket = replacement
+    server.server_address = address
     host, server.server_port = server.server_address[:2]
     # Reverse DNS can block startup, especially on Windows/offline networks.
     server.server_name = host
@@ -134,6 +141,12 @@ def spawn_worker(root, listener, notify):
         env['_DODO_READY_FD'] = str(notify)
         return subprocess.Popen(command, cwd=root, env=env, pass_fds=(listener.fileno(), notify))
     import msvcrt
+    if sys.prefix != sys.base_prefix:
+        # Match multiprocessing.popen_spawn_win32: the Windows venv executable
+        # redirects to another process. Its Popen.pid cannot receive sockets for
+        # that interpreter. Bypass the redirector while retaining venv identity.
+        command[0] = sys._base_executable
+        env['__PYVENV_LAUNCHER__'] = sys.executable
     handle = msvcrt.get_osfhandle(notify)
     startup = subprocess.STARTUPINFO()
     startup.lpAttributeList = {'handle_list': [handle]}
@@ -166,6 +179,9 @@ def wait_for_worker(worker, ready, timeout=180):
     def read_ready():
         try:
             result.append(os.read(ready, 1) == b'1')
+        except (OSError, ValueError):
+            log.exception('Could not complete application listener handoff')
+            result.append(False)
         finally:
             os.close(ready)
             finished.set()
