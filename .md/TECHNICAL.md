@@ -1,0 +1,871 @@
+# DodoStack technical guide
+
+[← Back to the overview](../README.md)
+
+Installation, configuration, administration and service development reference.
+
+## Find what you need
+
+- **Get running:** [Guided setup](#guided-setup-linux-macos-and-windows) · [Run locally](#run-locally)
+- **Configure access:** [Server settings](#sign-in-and-server-settings) · [HTTPS](#direct-https-on-port-8000) · [Cloudflare Tunnel](#cloudflare-tunnel)
+- **Manage the workspace:** [Administrators](#administrators) · [Environment](#environment-settings) · [Service Store](#service-store) · [Updates](#updates)
+- **Maintain your data:** [Backup and restore](#backup-and-restore) · [Cleanup](#cleanup) · [Wipe data](#wipe-data)
+- **Use the CLI:** [Offline updates and service management](#offline-updates-and-service-management)
+- **Extend DodoStack:** [Service development](#add-a-service-and-admin-tab) · [AI service studio](#vibeyourdodostack-service-studio) · [Multiplayer](#multiplayer-and-3d-games)
+- **Connect and sign in:** [Server pairing and mail](#dodomail-and-calendar-invitations) · [Passkeys](#passkeys-and-security-keys)
+
+---
+
+DodoStack starts the workspace and all registered services in one Python process. Users sign in with one DodoStack account. Each service keeps its own application data.
+
+## Guided setup (Linux, macOS and Windows)
+
+Save [setup/setup.sh](../setup/setup.sh) anywhere and run `sh setup.sh` on Linux/macOS.
+On Windows, save [setup/setup.bat](../setup/setup.bat) and run
+`setup.bat` in Command Prompt. If you already
+have this checkout, use `sh setup/setup.sh` or
+`setup\setup.bat` from its root.
+The standalone script checks Python 3.11+ and Git, confirms the installation
+directory, clones DodoStack, creates `.venv` and installs the requirements.
+Each standalone script contains its own bundled setup helper and first-account
+code support; the cloned repository does not need to contain `setup/configure.py`.
+It also recognizes an existing checkout left by an interrupted setup. To update
+the embedded payload after editing installer sources, run
+`.venv/bin/python setup/build_installers.py`.
+It then offers a `.bak` restore or asks for network access, an available server
+port, a domain (for network access), optional HTTPS and minimum password length.
+It prints a first-account start code and runs the server in the foreground;
+Ctrl+C stops it. Existing configuration is never overwritten by fresh setup.
+The server port and enabling HTTPS are separate questions; selecting HTTPS never
+changes the chosen port.
+
+After the first owner signs up, **Admin → Setup wizard (0/7)** introduces the
+workspace, network access, domains, HTTPS, 2FA for your own owner account, initial service installation and a
+skippable tour. Existing settings count automatically. You may defer recommendations
+and install services directly through the wizard using the normal Service Store.
+Progress survives restarts and is shared by owners. Once all seven steps are completed
+or deferred, the tab disappears. Existing installations also get this optional tab.
+To add HTTPS later, stop DodoStack and run
+`.venv/bin/python setup/configure.py --configure-https` (Windows: use
+`.venv\Scripts\python.exe`). It keeps the existing server port.
+
+HTTPS can use **any chosen server port, including 8000**. The default certificate
+validation uses lego and a DNS TXT record, so only port 8000 needs to be reachable
+if that is your server port; no port 80/443 or forwarding is required. Add the TXT
+records shown by lego at your DNS provider, then continue. DNS validation can also
+issue a wildcard certificate for service subdomains. The alternative HTTP validation
+requires public port 80 during issuance and renewal. The installer downloads
+lego 4.26.0 and verifies the published checksum. See the
+[lego DNS manual provider](https://go-acme.github.io/lego/dns/manual/) for TXT-record details.
+
+Renew setup-managed certificates periodically with
+`.venv/bin/python setup/configure.py --renew-https` (Windows:
+`.\.venv\Scripts\python.exe setup\configure.py --renew-https`) and restart DodoStack.
+Manual DNS validation may require a new TXT record. No renewal scheduler is installed.
+
+Restoring skips fresh configuration and preserves accounts. Bundled service source
+is installed before data restoration. Backups contain no source for external services;
+install those from their trusted sources before restoring. Configured data/TLS paths
+are moved inside the new installation. Only restore trusted backups.
+
+## Run locally
+
+From the DodoStack directory:
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+sh setup/new_start_code.sh
+python server.py
+```
+
+A fresh workspace starts with no active services. While no accounts exist, workspace
+and service pages redirect to signup, which hides the sign-in link. After registration,
+normal navigation returns. The first account requires the start code printed by setup and automatically becomes
+an approved owner. Create it and open **Admin → Service Store**
+to install the services you want. The service addresses below become available after installation.
+
+| Page | Address |
+| --- | --- |
+| Workspace | [localhost:8000](http://localhost:8000) |
+| Todo | [todo.localhost:8000](http://todo.localhost:8000) |
+| Doodle | [doodle.localhost:8000](http://doodle.localhost:8000) |
+| DodoBook | [dodobook.localhost:8000](http://dodobook.localhost:8000) |
+| Dodo TV | [dodotv.localhost:8000](http://dodotv.localhost:8000) |
+| DodoKey | [dodokey.localhost:8000](http://dodokey.localhost:8000) |
+| Dodo Calender | [dodocalender.localhost:8000](http://dodocalender.localhost:8000) |
+| DodoMail | [dodomail.localhost:8000](http://dodomail.localhost:8000) |
+| Administration | [localhost:8000/admin](http://localhost:8000/admin) |
+
+Dodo TV uses FFmpeg and FFprobe for video uploads, validation, and preview frames. Doodle's optional AI answers require a local Ollama instance. Set `DODO_PORT` to change the port.
+
+## VibeYourDodoStack service studio
+
+Install **VibeYourDodoStack** from **Admin → Service Store** to build services
+with a supervised AI agent. It has only an administration tab; no public card or
+service hostname. Projects contain multiple private conversations, source files
+and attachments. Connect OpenAI, Anthropic, Gemini, OpenRouter, GroqCloud,
+OpenCode Zen, local/cloud Ollama or the
+automatically managed official Copilot integration. File changes and isolated checks need
+your approval. Other members see maintenance while your agent works; your control
+view remains available. Owners can review and publish source through Store's
+existing install/update, rollback and restart flow.
+
+See [setup and usage](../builtin/vibeyourdodostack/README.md) for credentials, optional
+container/runtime setup, limitations, and isolated verification. No paid inference
+or local personal stores are used by its tests.
+
+## Multiplayer and 3D games
+
+DodoStack can host a small browser game's accounts, local WebGL assets and saved
+data. It is not a 3D engine or a dedicated game server. The bundled HTTP runtime
+supports authenticated [WebSocket routes](../dodo/websocket.md) via `@app.websocket()`
+on the existing listener, including WSS, shared identity, initial CSRF, same-origin
+checks, bounded messages/connections and maintenance draining. For small single-process prototypes,
+[`SimulationRoom`](../dodo/realtime.py) provides bounded, thread-safe, request-driven
+fixed simulation steps in memory, sequenced controls and snapshot acknowledgements,
+without writing every movement to SQLite. Room state is ephemeral; services still
+enforce membership, shared login, CSRF and authoritative game rules.
+
+Read the [game integration guide](../dodo/realtime.md) for a route example, client
+prediction/interpolation, rendering independently of network requests, limits and
+verification. A 3D client needs its own local WebGL renderer; faster HTTP polling
+alone does not turn a grid/raycasting prototype into a smooth 3D game. Continuous
+worlds or larger competitive games require a separately designed server integration.
+
+## Sign-in and server settings
+
+All services require a DodoStack account. Sign in with your username, email address, or DodoMail address. The root `.env` configures DodoStack. Copy `.env.example` if needed, and restart after changing settings.
+
+- `DODO_MIN_PASSWORD_LENGTH` sets the minimum length for new and changed passwords. The default is 8.
+- `DODO_PRIVATE=true` requires workspace approval for new accounts. Approve them in **Admin → Accounts**.
+- Server errors are saved automatically in `error_logs/server.log`; supervisor errors use `error_logs/supervisor.log`. Each log rotates at 5 MiB and retains three older files. The directory is private (0700), files are 0600 and excluded from Git. Records include time, a fixed error description, exception type, source locations and the request ID where available; exception messages, request bodies and credentials are omitted. Match `X-Request-ID` with the log to investigate a failed request. If logging storage is unavailable, stderr reports a fixed warning and the server continues.
+- `DODO_DEBUG=true` enables detailed diagnostics on stderr after a restart. The default is `false`; error files retain source locations in both modes.
+
+### Debugging requests
+
+Every HTTP response carries an `X-Request-ID` that matches the server log. Error pages also show it on screen. Debug mode adds startup timings, host and route matching, authentication decisions, and exception stack frames to the HTTP status and duration logs. Request payloads, cookies, raw paths, query values, and exception messages stay out of the request logs.
+
+### Access from another device
+
+Set the listening address and the workspace addresses in the server's root `.env`:
+
+```dotenv
+DODO_HOST=0.0.0.0
+DODO_PORT=8000
+DODO_WORKSPACE_HOSTS=dodoai,192.168.0.11=dodostack.home.arpa
+```
+
+Set `DODO_LOCALHOST_ENABLED=false` to disable access through `localhost`, `127.0.0.1`, `0.0.0.0` and the service addresses under `.localhost`. It defaults to `true`. With localhost disabled, use an address registered in `DODO_WORKSPACE_HOSTS`. This setting controls hostname routing; `DODO_HOST` still controls the listener, including connections from a local reverse proxy. Restart after changing it.
+
+Restart with `.venv/bin/python server.py`. In this example, the workspace opens at `http://dodoai:8000`, `http://192.168.0.11:8000`, and `http://dodostack.home.arpa:8000`. The domain after `=` is automatically registered as a workspace on the same browser-facing port. Both the IP and domain workspaces link to the same services. Those services use the domain workspace for sign-in.
+
+Configure DNS or the client device's hosts file so that the service domain and its service subdomains resolve to the server. For example, on the LAN you can add this hosts-file entry:
+
+```text
+192.168.0.11 dodostack.home.arpa todo.dodostack.home.arpa doodle.dodostack.home.arpa dodobook.dodostack.home.arpa dodotv.dodostack.home.arpa dodokey.dodostack.home.arpa dodocalender.dodostack.home.arpa dodomail.dodostack.home.arpa
+```
+
+For `dodoai`, point those service names under `dodoai` to the Pi's Tailscale IP. The workspace name resolving on Tailscale does not itself create DNS records for its service names. DodoKey supports HTTP on these service names and still encrypts vault data in the browser. Use HTTP only over a trusted connection because a network attacker can modify the page or intercept the sign-in session.
+
+### Direct HTTPS on port 8000
+
+Keep `DODO_HTTPS=false` for HTTP. To serve HTTPS directly, obtain a certificate covering your workspace and all service hostnames, then set the following in the root `.env` on the server:
+
+```dotenv
+DODO_HOST=0.0.0.0
+DODO_PORT=8000
+DODO_WORKSPACE_HOSTS=dodoai.duckdns.org
+DODO_HTTPS=true
+DODO_TLS_CERT_FILE=/path/to/fullchain.pem
+DODO_TLS_KEY_FILE=/path/to/privkey.pem
+```
+
+For DuckDNS, a certificate for both `dodoai.duckdns.org` and `*.dodoai.duckdns.org` covers the workspace and its services. Use an ACME client with DuckDNS DNS-01 validation. Keep its token and the private key outside the checkout and grant the DodoStack process read access to the certificate and key. Restart DodoStack after renewing the certificate. To reach it from the internet, point the names to the public address and forward TCP port 8000 to the server. Open `https://dodoai.duckdns.org:8000`. Register any additional hostnames only if the certificate covers them. A browser that has cached HSTS may continue to require HTTPS for up to a day after switching the same hostname back to HTTP.
+
+Direct TLS encrypts the connection. The bundled listener uses Python's `http.server`, which Python advises against exposing in production. It has connection limits and timeouts, and can still be exhausted by untrusted traffic. Keep HTTP deployments on a trusted network.
+
+### Cloudflare Tunnel
+
+When `cloudflared` and DodoStack run on the same server, `cloudflared tunnel --url http://127.0.0.1:8123` can forward public HTTPS to local HTTP. Add the public address printed by `cloudflared` to the root `.env`, then restart DodoStack. Keep the original browser Host header when forwarding to DodoStack.
+
+```dotenv
+DODO_HOST=127.0.0.1
+DODO_PORT=8123
+DODO_HTTPS=false
+DODO_WORKSPACE_HOSTS=https://example.trycloudflare.com
+```
+
+The `https://` prefix selects HTTPS for public URLs, origin checks and secure cookies for that workspace. Quick Tunnel hostnames also select HTTPS automatically when entered without the prefix. Other entries without a scheme continue to use `DODO_HTTPS`. When `cloudflared` prints a new Quick Tunnel address, replace the old entry and restart DodoStack while leaving the current tunnel running. Open a fresh sign-in page to receive cookies for the current host.
+
+A Quick Tunnel has one temporary hostname, so it exposes the workspace and workspace admin routes. The service cards show descriptions there. For clickable service cards and all registered services, use a named tunnel with a domain you control, register `https://your-domain`, and route that domain and each service hostname to the same local HTTP listener.
+
+## DodoKey password vault
+
+Open DodoKey from **Your services** and set a separate vault password of at least 12 characters. Add, edit, generate, copy, and delete saved logins from the vault. Your browser encrypts the vault before saving it to DodoStack and locks it after five minutes of inactivity. Keep your vault password safe because resetting your DodoStack account password cannot recover the vault.
+
+## Administrators
+
+On an empty installation, run `sh setup/new_start_code.sh` (Windows:
+`setup\new_start_code.bat`) to print a start code.
+Running it again invalidates the previous code. Once an account exists, codes are no
+longer needed and cannot be generated. Start the workspace with
+`.venv/bin/python server.py`, select **Create account** and enter the code.
+The first successfully registered account automatically becomes an approved owner,
+including in private mode. Later accounts follow the normal approval rules and are
+members. This decision is atomic when people register simultaneously. An upgrade
+repairs an existing ownerless installation once by promoting its oldest account.
+Owners can then manage roles and permissions through **Admin → Accounts**.
+The Accounts tab includes username search, status and role filters, and pages of
+20 accounts. Expand **Manage account** for password, approval and permission
+actions. Account administrators can manage members' approval and passwords;
+only approved owners can delete accounts or edit **Terms and Conditions**.
+
+For trusted local recovery of an existing account's ownership:
+
+```bash
+.venv/bin/python server.py set-owner YOUR_USERNAME
+```
+
+The workspace **Admin** tabs manage shared accounts, Doodle, DodoBook, and Dodo TV. In DodoBook, open **Moderation** from the user menu. DodoBook administrators can manage other members' DodoBook roles and delete posts and comments. Moderators can delete posts and comments they can see. DodoBook roles apply within DodoBook. DodoBook uses the shared email address and keeps its username, bio, and picture in the service profile.
+
+## Environment settings
+
+Approved owners can open **Admin → Environment** (`/admin/environment`) to edit
+the workspace `.env` or any installed service's `.env`, including disabled services.
+The editor shows the existing file and, when available, a separate `.env.example`.
+Saving creates missing files and replaces changed files atomically with mode `0600`.
+It checks dotenv syntax, workspace listener settings and concurrent edits before
+saving. Secrets are visible only to owners; file contents are never stored in
+status messages or logs.
+
+A changed file starts maintenance, waits for current requests to finish, saves,
+and restarts DodoStack and its services. Visitors see the existing automatically
+refreshing **Maintenance break** page. Saving unchanged contents does not restart.
+Start the installation with `.venv/bin/python server.py` to enable this workflow.
+The supervisor reloads workspace settings on every restart, including listener
+address/port and TLS settings. Active service `.env` files load before importing
+their apps. Shell/process variables take priority over workspace `.env`, which
+takes priority over service files. Services share a process: when service variable
+names overlap, the first loaded value wins. Disabled service files are not loaded.
+After changing the public address, port or HTTPS mode, open DodoStack at its new address.
+Changing a database or upload path does not move existing data. If configuration
+prevents startup, maintenance remains active; fix the `.env` locally and restart.
+
+Run isolated configuration, access-control and real restart checks with
+`.venv/bin/python -m unittest checks.test_environment -v`.
+
+## Service Store
+
+Only approved owners can use **Admin → Service Store** (`/admin/servicestore`).
+Installed cards also offer **Remove service**. Expand it, confirm permanent
+deletion and choose **Delete service** to remove the service's installation
+directory and all data inside it. This works for disabled services too. Shared
+accounts, shared DodoMail and externally configured data are preserved. Removal
+drains requests in maintenance, clears installation/update/activation records and
+restarts DodoStack. Built-in source remains available for a fresh installation.
+If removal reports a failure requiring repair, keep the workspace stopped and
+inspect the retained `.service-install-remove-*` directory before restarting.
+`builtin/` contains the bundled service source; only manifests under `services/`
+are loaded at startup. The store copies a selected built-in service into `services/`
+without its local databases, uploads, credentials or runtime configuration.
+Existing local data remains where it is; installing a service starts with fresh service data.
+
+To install from GitHub, GitLab, Codeberg or another Git host, enter the repository's
+HTTPS clone URL. Credentials in URLs, SSH/local paths and query parameters are not
+accepted. The repository must contain one DodoStack `service.json` at its root,
+with entrypoint modules and its PNG logo inside the repository. The default branch
+is cloned without submodules. Git installs use the manifest ID as the Python package
+name, replacing hyphens with underscores and prefixing `service_` for a leading digit.
+Use relative imports within the service. Only install trusted repositories: their
+code and dependency build steps execute with the server's permissions.
+
+Start the workspace with `.venv/bin/python server.py` to enable installation.
+If a service fails while loading its application or binding its host integration,
+the supervisor automatically disables that service and starts the workspace again.
+Service Store shows an error with the service name and a reference to
+`error_logs/server.log` and `error_logs/supervisor.log`; source and personal data are preserved. Fix the service
+and enable it again to retry. This also covers a worker exiting or timing out
+during the marked startup step; later request/background errors are logged normally.
+
+You can also choose **Install from ZIP**, select a local `.zip` and acknowledge
+that you trust its code and dependency build steps. The archive must contain
+`service.json` and the service files at its root or inside one top-level folder.
+Uploads are limited to 64 MiB, 10,000 entries and 256 MiB expanded (64 MiB per file).
+Links, special files, encrypted entries and unsafe or duplicate paths are rejected.
+The installer excludes local configuration and personal data using the same rules
+as built-in installs, validates the service and installs dependencies before restarting.
+Existing services are never overwritten. ZIP installations have no automatic update
+source; set a Git or built-in source on the installed card to enable update checks.
+
+The store validates manifests and Python syntax, rejects conflicting IDs/CLI commands
+and existing destination directories, and stages the source before activation.
+If the service has `requirements.txt`, it runs pip with the same Python environment.
+Dependencies are installed from the service directory; bundled services may include
+`-r ../../requirements.txt`. Keep third-party requirement paths valid at that location.
+
+Installation shares a lock with workspace updates. Starting an installation immediately
+redirects to the HTTP 503 maintenance page, including while downloading and validating.
+Active requests finish before pip runs or source is activated. The maintenance page
+returns to the store after restart or a failed download/validation. A pip failure keeps maintenance active because the shared environment may
+be partly changed; repair `.venv` and restart from the terminal. A service that fails
+during its marked startup step is automatically disabled; repair it and enable it again in the store.
+Installation never replaces an existing service or removes its records.
+
+The store shows built-in services and every repository listed in
+`builtin/servicestore.json`. Put each URL and trusted GitHub account on its own line:
+
+```json
+{
+  "repositories": [
+    "https://github.com/YOUR_ACCOUNT/YOUR_SERVICE.git",
+    "https://codeberg.org/YOUR_ACCOUNT/ANOTHER_SERVICE.git"
+  ],
+  "trusted_github_accounts": [
+    "YOUR_ACCOUNT"
+  ]
+}
+```
+
+The shipped lists are empty until you select publishers and repositories. Catalog
+entries do not automatically become trusted. Trust matches the exact account on
+`github.com` (case-insensitive), with its standard HTTPS port and a root repository
+URL. Git redirects are disabled. Repositories from other accounts or Git hosts show
+a warning and require explicit acknowledgment before any download/install starts.
+The trusted badge expresses your configured publisher trust, not a security guarantee.
+
+Use **Disable** on an installed card to stop loading a service and hide its workspace
+card, search metadata, hostname, admin permission and CLI commands. **Enable** restores
+it. Both actions require an owner and CSRF, enter maintenance and restart. Service
+files and user data remain untouched. Activation settings live in
+`instance/service-settings.json`, so backups preserve them. Backups and cleanup still
+discover disabled services and retain their data.
+
+Service Store checks every installed service on startup and then hourly, including
+disabled services. Use **Check for updates** to check immediately. The cards show
+**Update available**, the installed/latest revision and check errors; the **Updates**
+filter lists services with changes. Use **Update** next to the installed service’s
+**Disable/Enable** button to apply the reviewed version. `DODO_SERVICE_UPDATE_CHECK_SECONDS` sets the
+interval (minimum 60 seconds). Checks run in the background without maintenance,
+dependency installation or changes to running service files.
+
+Built-in installs record a SHA-256 source fingerprint and compare it with the current
+`builtin/` copy. Git installs record their repository URL and installed commit, then
+compare it with the repository's default-branch HEAD. Changes to personal data,
+uploads, local configuration and caches are excluded from source comparisons.
+Checks share the workspace update/install lock and retry shortly if it is busy.
+
+For older Git installs without a saved repository URL, expand **Update source** on
+the installed card, choose **Git repository**, and save its HTTPS URL. Unknown
+installed commits are verified by comparing a temporary checkout with the installed
+source; the code is never imported and requirements are never run. A mismatch is
+shown as a source difference with the original commit unknown. Older built-in
+installs are compared directly with their matching built-in source, with the same
+warning if their original version was not recorded. Network failures are shown per
+service and do not prevent other checks.
+
+Installation sources/revisions live in `instance/service-installations.json`; check
+results and timestamps live in `instance/service-updates.json`. Both are included
+in the shared instance backup. Source selection and manual checks require an owner
+and CSRF. Run isolated local-Git update checks with
+`.venv/bin/python -m unittest checks.test_service_updates -v`.
+
+To author a service, start from [`DodoStack-service-template/`](../DodoStack-service-template/README.md). It includes a working
+account-isolated notebook, manifest, PNG, local styles, optional requirements and
+offline cleanup. Copy it into `services/<package>/` or the root of a Git repository.
+
+The [agent development guide](../DodoStack-service-template/foragentsdevelopingaservice.md)
+covers the host APIs and isolated verification. `dodo.storage.SQLiteStore` offers
+lazy SQLite initialization, ordered `user_version` migrations, foreign keys, and
+transactions that close their connections and roll back on failure. Append SQL
+migration versions rather than editing applied ones; reconcile existing schema
+histories before adopting the helper. `dodo.pagination.paginate` normalizes page
+parameters, caps page size, and supplies SQL limit/offset metadata. Both count
+and row queries must still filter by the shared account ID. Run helper and
+template checks with `.venv/bin/python -m unittest checks.test_service_helpers
+checks.test_service_template -v`.
+
+`services/` is Git-ignored. Cleanup and backups discover installed services only;
+install the required service IDs before restoring a service-data backup.
+Run the isolated Git/install/restart checks with
+`.venv/bin/python -m unittest discover -s checks -p test_servicestore.py -v`.
+
+## Updates
+
+Set `SOURCE=https://github.com/D0d0ka/DodoStack.git` in the root `.env`.
+The escaped spelling `https\://` is also accepted. DodoStack logs its current
+Git commit on startup, checks SOURCE's default branch immediately, and checks
+again every hour. `DODO_UPDATE_CHECK_SECONDS` changes this interval (minimum
+60 seconds). Checks fetch Git metadata without changing the running code;
+network failures do not prevent startup.
+
+Owners can open **Admin → Updates** (`/admin/updates`) to see the running
+commit, latest commit and last check, check again, or **Install update and
+restart**. Installation rechecks the selected commit and only permits a
+fast-forward from a clean Git checkout. Commit or move local code changes
+first; divergent histories require manual reconciliation. The updater protects
+ignored configuration, local data and `.venv`. `.env`, keys, databases and
+uploads remain local.
+
+Start with `.venv/bin/python server.py` to enable updates with automatic
+restart. The parent process retains the listening socket while the application
+restarts, including when TLS is enabled. During installation and startup,
+workspace and service requests receive a self-contained **Maintenance break**
+page with HTTP 503 and `Retry-After`; API requests receive JSON. Browser pages
+retry automatically. Existing requests are allowed up to five minutes to finish
+before installation; a timeout cancels the update. Changed `requirements.txt`
+is installed with the running Python environment before restart. Git, access
+to SOURCE and package downloads, and write access to the checkout and `.venv`
+are required.
+
+Failed installation attempts are logged without raw Git/pip output. Source
+changes are rolled back when possible. A failed dependency installation can
+still require repairing the Python environment. If the updated application
+cannot start, the parent keeps the maintenance page available and logs the
+failure; repair the installation from the terminal and restart DodoStack.
+Dependency installation failures also keep maintenance enabled because pip may
+have changed part of the environment before failing.
+Updates never publish changed terms automatically to an initialized account
+database; use **Admin → Terms and Conditions** for that.
+
+Run the isolated update and restart checks with
+`.venv/bin/python -m unittest discover -s checks -p test_updates.py -v`.
+They use temporary Git repositories and local HTTP listeners, without GitHub
+requests or personal databases.
+
+## Offline updates and service management
+
+Stop DodoStack and every standalone service before changing the installation
+through the CLI. These commands do not start a server. They use the same source
+validation, publisher trust rules, pinned revisions and data protections as the
+administration pages. DodoStack updates require `SOURCE` in `.env`, a clean Git
+checkout and a fast-forward history. Service updates preserve local data and
+reject unreviewed local source changes.
+
+```bash
+# Show general or command-specific help.
+.venv/bin/python data.py help
+.venv/bin/python data.py help services install
+.venv/bin/python data.py services help remove
+
+# Check or update DodoStack itself.
+.venv/bin/python data.py update --check
+.venv/bin/python data.py update
+
+# List installed services and available built-ins; check service updates.
+.venv/bin/python data.py services list
+.venv/bin/python data.py services check
+
+# Install a built-in ID or an HTTPS Git repository.
+.venv/bin/python data.py services install dodokey
+.venv/bin/python data.py services install https://github.com/owner/service.git
+
+# Update one service or all installed services, including disabled ones.
+.venv/bin/python data.py services update dodokey
+.venv/bin/python data.py services update
+
+# Change activation without deleting any data.
+.venv/bin/python data.py services disable dodokey
+.venv/bin/python data.py services enable dodokey
+
+# Permanently delete a service and all data inside its installation directory.
+.venv/bin/python data.py services remove dodokey --confirm-delete
+```
+
+`services install` also accepts `load` and `download`; `services remove` also
+accepts `delete`. Git install/update requires `--allow-untrusted` for publishers
+outside the configured trust list; this explicitly accepts the publisher and
+does not promise safety. Bind an older installation's update source with
+`data.py services source SERVICE builtin` or
+`data.py services source SERVICE https://github.com/owner/service.git`.
+Shared mail/accounts and externally configured data remain after removing a
+service. Back up needed data before removal. Failed operations return a nonzero
+status; repair any reported dependency or partial-removal failure before starting
+the workspace. To refresh built-in service source from upstream, update DodoStack
+first and then run `data.py services update`.
+
+## Local databases
+
+DodoStack creates databases from the current schema. The shared account, DodoBook, Doodle, and Dodo TV databases are initialized on startup. Todo, DodoKey, and Dodo Calender initialize their databases on first use. DodoMail shares the account database so registration and delivery of the welcome message commit together.
+
+To reset local data, stop the server and remove the application databases listed below along with any matching SQLite `-wal`, `-shm`, or `-journal` files. Check for a configured local Dodo TV database path if you set `DATABASE_URL`. Preserve `.env`, `instance/server.key`, the Dodo TV signing key, and other configuration. Restart the server and follow the first-account steps above.
+
+| Database | Path relative to the project root |
+| --- | --- |
+| Shared accounts and DodoMail | `instance/accounts.sqlite3` |
+| Todo | `services/todo/instance/todos.sqlite3` |
+| Doodle | `services/doodle/doodle.db` |
+| DodoBook | `services/dodobook/instance/dodobook.db` |
+| Dodo TV | `services/DodoTV/instance/dodotv.db` |
+| DodoKey | `services/dodokey/instance/vaults.sqlite3` |
+| Dodo Calender | `services/dodocalender/instance/calendar.sqlite3` |
+
+## Backup and restore
+
+Stop the workspace and every standalone service before backing up or restoring.
+Run these commands from the repository root using `.venv`:
+
+```bash
+# Create backup.bak with ZIP DEFLATE compression level 9 (the defaults).
+.venv/bin/python data.py create_backup
+
+# Choose another output file and compression level (0–9).
+.venv/bin/python data.py create_backup --ziplevel 5 --output /path/to/dodostack.bak
+
+# Restore backup.bak, or specify another backup file.
+.venv/bin/python data.py restore_backup
+.venv/bin/python data.py restore_backup /path/to/dodostack.bak
+```
+
+Both commands show progress on stderr. Packing and extraction display file
+counts and the active file's transferred MiB and percentage. Scanning and
+database checks show activity and elapsed time; SQLite snapshot copies show
+page progress when SQLite reports a total. Restore also shows data-root
+installation and rollback progress. Terminals update the current line;
+redirected output receives periodic progress lines.
+
+The `.bak` file is a ZIP archive containing the data declared in each service's
+`service.json`: databases, uploaded media and attachments, local configuration,
+and signing keys. Shared `instance/`, the root `.env`, and configured TLS
+certificate/key files are included centrally. DodoMail data is included through
+the shared account database. DodoTV backups also include incomplete upload
+staging files and honor `DATABASE_URL` and `UPLOAD_FOLDER`. Source code and the
+Python environment are not included; prepare the checkout and install its
+dependencies before restoring onto another installation.
+
+The ZIP's `__dodostack_backup__.json` index uses format version 2. Shared
+workspace paths stay in `roots`; service data is grouped under `services` by
+the manifest's stable `id`, with paths relative to that service. For example,
+the service portion of the index contains entries like:
+
+```json
+"services": {
+  "dodocalender": {
+    "/.env": {"kind": "file", "present": true},
+    "/instance": {"kind": "directory", "present": true}
+  }
+}
+```
+
+Service ZIP members use `services/<id>/...`, independently of the installation's
+directory layout. Restore maps each ID to the currently discovered service
+directory and checks its declared backup paths. Renaming a service package
+directory therefore does not change where its archived data belongs, provided
+its manifest ID stays the same. Legacy version 1 archives are also accepted
+when their workspace-relative paths match the current installation.
+
+SQLite databases are saved as standalone snapshots, including committed WAL
+data, without copying SQLite sidecars. Keep the output archive outside all
+backed-up data directories. A failed backup leaves the previous output archive
+unchanged. Backups contain secrets and are not encrypted; the output file is
+created with owner-only permissions (`0600`). Symbolic links and special files
+are rejected.
+
+Restore validates the archive and stages its contents before replacing data.
+Each data root present in the backup replaces its current contents, including
+removing files added there since the backup; absent roots remain unchanged.
+Stale SQLite sidecars are removed when replacing an individual database.
+Replacement errors trigger rollback. Use a trusted backup and restart the
+workspace after a successful restore.
+
+Restore uses the installation's configured destinations. When using custom
+DodoTV or TLS paths, configure those destinations before restoring. If the
+archived `.env` files would redirect the application elsewhere, restore stops;
+set the relevant environment variables explicitly and keep them configured
+when starting the workspace.
+
+Every discovered service must declare a `backup` object for the backup commands
+to run. Its `description` explains what is retained; `paths` lists files or
+directories relative to the **service directory**, with `kind` set to `file`,
+`directory`, or `sqlite`. An optional `env` names a path override; for `sqlite`,
+the override is a file-based SQLite URL. A single leading `/` denotes the service
+root: `/.env` in `services/doodle/service.json` means `services/doodle/.env`,
+not the operating system's `/.env`. Paths without the leading slash are also
+service-relative; `..` and empty path segments are rejected. Shared workspace
+data is included centrally and does not need a service-local path. For example:
+
+```json
+"backup": {
+  "description": "User records, local configuration and uploaded files.",
+  "paths": [
+    {"path": "/instance", "kind": "directory"},
+    {"path": "/uploads", "kind": "directory"},
+    {"path": "/.env", "kind": "file"}
+  ]
+}
+```
+
+## Cleanup
+
+Run `.venv/bin/python data.py cleanup` from the repository root to preview cleanup
+for all services. Stop the workspace and standalone services, then run
+`.venv/bin/python data.py cleanup --apply` to remove old unreferenced uploads and
+expired upload metadata, and reclaim unused SQLite space. Individual services
+also provide `cleanup.py`. Unreferenced files have a 48-hour grace period;
+database-referenced media and active DodoTV jobs are preserved.
+
+Each service displays progress bars for its cleanup phases, and the root
+runner displays the number of services completed. File checks show counts
+and percentages. SQLite `VACUUM` shows an animated activity bar and elapsed
+time, since SQLite does not provide a reliable completion percentage for it.
+Progress is written to stderr; redirected output receives periodic lines.
+
+Use `Ctrl+C` to interrupt cleanup. SQLite rolls back interrupted database
+operations; files already collected remain deleted. The root runner forwards
+the interruption to its child and stops before starting another service.
+An interrupted run returns exit code 130 and can be run again. Leave SQLite's
+`-journal`, `-wal` and `-shm` files alone so it can recover normally. Already
+running cleanup processes pick up these progress indicators on the next run.
+
+## Wipe data
+
+Stop the workspace and every standalone service before wiping. These commands
+permanently delete data; there is no undo. `.bak` files are preserved. If backups
+are inside a directory to be deleted, wipe first asks where to move them. A blank
+answer cancels the wipe before deletion. Use `--backup-dir DIRECTORY` to supply
+the destination without a prompt. It must be outside every deletion path; backups
+are moved into a private, unique subdirectory without overwriting existing files.
+If preservation fails, deletion does not start (already moved backups stay at the
+printed destination). `--dry-run` lists backups to preserve without prompting or
+moving files.
+
+```bash
+# Delete saved data, retaining the installation and installed service source.
+.venv/bin/python data.py wipe
+
+# Also delete the entire DodoStack installation directory, including .venv and Git.
+.venv/bin/python data.py wipe --dodostack
+
+# Reset only one installed service, preserving its source and all shared data.
+.venv/bin/python data.py wipe --service dodotv
+.venv/bin/python data.py wipe --service dodotv --dry-run
+
+# Preview either deletion plan without changing files.
+.venv/bin/python data.py wipe --dry-run
+.venv/bin/python data.py wipe --dodostack --dry-run
+```
+
+Wipe uses the backup manifest paths for all installed services, including disabled
+ones, plus shared `instance/`, `.env` and configured TLS files. Root `backup.bak`
+remains in place unless `--dodostack` requires moving it out of the installation.
+It removes accounts, databases, media, keys and configuration, including configured
+external database/upload paths and SQLite sidecars. Other backup archives and
+undeclared files outside those paths must be removed separately. With
+`--dodostack`, all files inside the installation except preserved `.bak` files
+are also removed. Declared path symlinks are rejected before deletion; links inside deleted directories are
+removed without following them. A failure or interruption may leave a partial
+wipe. Restarting a retained installation creates fresh stores and signing keys.
+
+`--service ID` selects only the named installed service's manifest backup paths,
+including its local `.env`, keys, media and configured external data paths. Disabled
+services are supported. The service remains installed with its activation state
+unchanged. Shared accounts, shared DodoMail messages, workspace configuration/TLS,
+other services and `backup.bak` remain. Thus wiping DodoMail's declared local data
+does not erase messages stored in the shared account database. Overlapping shared
+or other-service destinations are rejected before deletion. `--service` cannot be
+combined with `--dodostack`.
+
+## DodoMail and calendar invitations
+
+Owners can connect servers through **Administration → Server connections**
+(`/admin/connections`). Open this page through the configured public HTTPS
+workspace. On each server, add the other server's **workspace** hostname and
+optional HTTPS port. Exchange the receive keys privately, paste the other
+server's key and enable DodoMail on both sides. Each receive key is displayed
+only when created; saved send keys are never displayed. Disable a connection
+immediately to stop traffic, or revoke and replace a receive key if it leaks.
+Pairing is limited to 50 servers and does not enable other integrations.
+
+For local testing, use **two separate DodoStack directories with independent
+`instance/` data and signing keys**. Install DodoMail in both. In each root `.env`,
+set:
+
+```dotenv
+DODO_HOST=127.0.0.1
+DODO_HTTPS=false
+DODO_LOCALHOST_ENABLED=true
+DODO_FEDERATION_LOCAL_TEST=true
+DODO_PORT=8000
+```
+
+Use `DODO_PORT=8001` in the second directory. Start each instance from its own
+root with `.venv/bin/python server.py`. Open `http://localhost:8000` and
+`http://localhost:8001` in **separate browser profiles or different browsers**:
+cookies for the same hostname are shared across ports, so two ordinary tabs in
+one profile would overwrite each other's sign-in cookies.
+
+On the first owner's **Server connections** page add `localhost:8001`; on the
+second add `localhost:8000`. Exchange the receive keys and enable both sides.
+All contacts on the connected server are now allowed automatically. Compose
+messages to addresses such as `kaur@localhost:8001` or `mari@localhost:8000`,
+matching the actual users' local DodoMail names. `kaur@dmail` still refers
+only to the current instance.
+
+`DODO_FEDERATION_LOCAL_TEST` defaults to `false` and requires a restart after
+changes. It allows plain HTTP only for the exact `localhost` hostname, with
+outbound connections pinned directly to `127.0.0.1`. Incoming HTTP transport
+and local owner pairing require a loopback client and the matching workspace
+Host and port. Other private IPs/hostnames remain blocked; public peers still
+require verified HTTPS. Local and public peers cannot be paired together.
+Keys, server permissions, ownership, CSRF, quotas and replay protection remain
+active. The root setting is read before service dotenvs. Set it back to `false`
+and restart when finished; saved local connections then stop working.
+
+In DodoMail, **External servers** lists the connections enabled by the owner.
+All users on those connected servers can exchange mail automatically; individual
+contact approval is not required. Use a full address such as
+`kaur@anotherdodostack.duckdns.org:8000`. `kaur@dmail` remains local.
+Both owners must enable the connection. Disabling it blocks new external mail.
+Support and announcements remain local. The connection screen shows which
+address domain to use; use the workspace hostname rather than the DodoMail
+service subdomain. Existing saved contact approvals are retained as legacy data
+but no longer control delivery.
+
+External mail has persistent limits in each direction: 5 messages/minute and
+100/day per sender, 30/minute per peer, 100/day per recipient, and 120/minute or
+2,000/day server-wide. Windows use UTC minute/day boundaries. Each user can
+store 1,000 external messages, with subjects up to 200
+characters and bodies up to 12,000. Permanent deletion from Sent or Trash frees
+the storage allowance and clears the content; a small delivery receipt remains
+for up to seven days, until the next accepted external delivery. Failed or
+interrupted sends can be retried from Sent (wait 30 seconds for an interrupted
+send); retries retain the message ID to avoid duplicate delivery. Retry within
+seven days; older messages must be composed again. Sending is synchronous with
+four concurrent outbound slots and bounded network I/O; no background delivery
+worker runs. DNS resolution uses the operating system resolver.
+
+Outside the explicit localhost test mode, the versioned workspace endpoint
+`/_federation/v1/mail` uses HTTPS with certificate verification and separate directional bearer credentials. Connections use checked
+public IP addresses and do not follow redirects. Reverse proxies must forward
+Authorization and preserve Host. A custom port such as 8000 must itself provide
+HTTPS. This is server-to-server transport encryption; both server owners can
+access mail stored on their servers. A trusted remote server can assert its own
+users' identities. All users on a connected server may send mail within the
+limits. Disable the connection if that server sends unwanted messages.
+Backups of the shared account database include connection credentials and must
+remain private.
+
+The pairing tables and owner controls live in `dodo/federation.py` and
+`dodo/federation_ui.py`, separately from DodoMail's UI. Only the mail capability
+is implemented. Future integrations must add their own versioned endpoints,
+explicit capability permissions, validation and quotas; pairing alone must
+never grant access to accounts, source, files or administration.
+
+Use **Compose** to send plain-text mail to up to five recipients, separated by commas, semicolons or whitespace. Local and connected-server addresses can be mixed; repeated addresses receive one copy. Each recipient gets a private separate copy and each external delivery counts against the existing quotas. Invalid addresses or unavailable connections stop validation before sending. If a limit interrupts a batch, completed deliveries remain in Sent and only unsent addresses remain in the form. Unconfirmed external deliveries are retried individually from Sent rather than resubmitting the batch. **Sent** shows your outgoing mail. Open a personal message to reply or forward it. Send questions to `support@dmail`. Administrators can read and reply to those messages from the workspace’s **Support** tab.
+
+DodoMail also receives plain-text updates from DodoStack services. To deliver mail from an authenticated `WebApplication` handler, call `services.dodomail.delivery.deliver(request, recipient_id, subject, body)`. The sender comes from the server's service routing context and is authenticated with the shared service assertion. The delivery function accepts the DodoStack account ID of an approved recipient.
+
+To invite someone, open an event you own in Dodo Calender and enter their username or DodoMail address under **Sharing**. They can accept or decline from their inbox. Accepted events appear in their calendar alongside events added through sharing links.
+
+## Add a service and admin tab
+
+Create a Python app module in `services/<package>/` and add `service.json` in that directory. At each startup, DodoStack scans immediate subdirectories and starts every service with a manifest. Directories without a manifest are ignored. Invalid manifests and duplicate service IDs or CLI commands stop startup with the manifest path in the error. Restart after adding, removing or changing a service; no central service list needs editing.
+
+For `services/example/app.py`, use a manifest such as:
+
+```json
+{
+  "id": "example",
+  "name": "Example",
+  "description": "A short description for the workspace and Doodle.",
+  "entrypoint": "app:app",
+  "logo": "static/logo.png",
+  "search_aliases": ["example service"],
+  "admin_label": "Example",
+  "order": 100,
+  "backup": {
+    "description": "User records and local configuration.",
+    "paths": [
+      {"path": "/instance", "kind": "directory"},
+      {"path": "/.env", "kind": "file"}
+    ]
+  }
+}
+```
+
+`id` is the service's lowercase hostname label and permission key. `entrypoint` is `module:attribute` relative to the service package; for example, `server:app` loads `services.example.server.app`. The PNG logo path is relative to the service directory. Names, descriptions, logos, Doodle search aliases and admin permission labels are read from these files. `search_aliases` defaults to an empty list and `order` to 100; equal orders sort by ID. Omit `admin_label` for services without administration. Existing account permissions keep their service IDs.
+
+Use `Application` in `dodo/framework.py` for simple request handlers or `WebApplication` in `dodo/web.py` for templates, JSON, forms, and streaming.
+
+```python
+from dodo.web import WebApplication, admin_only, render_template
+
+app = WebApplication(__name__)
+
+@app.get("/management")
+@admin_only
+def management():
+    return render_template("management.html")
+
+app.admin_tab("Example", "/management", endpoints=("management",))
+```
+
+The tab and its routes appear automatically under `/admin/<service>` on the main server. Add admin actions to `endpoints` or use `prefixes=("admin.",)` for a whole admin blueprint. Use `assets` for explicitly allowed read-only dependencies such as stylesheets and media previews. Use `url_for()` for links and form actions, and include `{{ admin_navigation }}` in the service's admin template to show the shared tabs. Use `admin_only` to require the shared admin role. If a service explicitly exposes admin endpoints on its own hostname with `on_service=True`, its handlers must check the service roles.
+
+Public routes can use `require_login` and a service profile loader with the shared account. `Identity.issue_assertion()` and `verify_assertion()` are available for short-lived, service-scoped calls.
+
+Services can also declare local CLI commands in their manifest. For example, DodoTV declares `"commands": {"seed-tv-demo": {"handler": "app.demo:seed_demo_command", "help": "Generate the Dodo TV demo catalog"}}`. The server imports and calls the zero-argument handler inside the service's app context when available, and prints its return value if present. `set-admin` and `set-owner` remain reserved workspace commands.
+
+### Updating an installed service
+
+An owner can use **Update** on an installed card after **Check for updates** reports
+a changed version. The CSRF-protected update pins the reviewed built-in fingerprint
+or Git commit, stages and validates source, enters maintenance, drains requests,
+installs changed requirements and restarts. Git publishers outside the current trust
+list require the same explicit warning acknowledgment as a new installation.
+
+Updates preserve activation settings, configuration, databases, uploads and all
+declared data roots. Existing backup path/kind/environment mappings must remain
+compatible; location changes require a manual migration. Only previously managed
+source files can be removed. Legacy untracked extras stay in place, and conflicts
+with untracked files or detected local source edits stop the update for review.
+Source changes made after the version check also stop it.
+
+A source-write failure restores the files and version metadata already changed.
+A pip failure keeps maintenance active until the environment is repaired and the
+server restarted. An incomplete source rollback retains its `.service-install-update-*`
+recovery directory and logs its name for trusted local recovery. Application startup
+failures retain the supervisor maintenance page, as with workspace updates.
+
+All Service Store form actions use POST/redirect/GET. Opening an action URL such as
+`/admin/servicestore/toggle` with GET/HEAD returns to `/admin/servicestore` without
+changing services. Validation/busy messages and publisher confirmations use a
+short-lived signed HttpOnly cookie bound to the owner, so refresh never resubmits
+a mutation or leaves the browser on a POST-only action page.
+
+### Updating all ready services
+
+Use **Update all** next to **Check for updates** to apply every ready update,
+including disabled services. The ready count excludes services blocked by local
+edits or missing update information; those remain visible for individual review.
+The operation uses one maintenance pause, processes services in order and restarts
+once after successful changes. Versions, source URLs, installed fingerprints and
+publisher trust are bound to the reviewed batch; changed selections require review
+again. Untrusted Git sources are listed together and require explicit acknowledgment.
+
+Successful services immediately persist an **Up to date** result in memory and on
+disk, so they disappear from **Updates** without another network check. Startup
+also reconciles stale results left by older updaters with the installed version
+metadata. A source/check failure preserves that service and continues the rest;
+successful updates are retained. A dependency or rollback failure stops remaining
+work and keeps maintenance active for repair. The final message lists failures and
+services not attempted. Service data and activation settings are preserved.
+
+### Passkeys and security keys
+
+After installing `requirements.txt` and restarting DodoStack, open **Profile settings → Passkeys**. No API keys, OAuth application or external authentication server are needed. Choose a method, give it a name, enter your current password and confirm in your browser:
+
+- **Device or password manager:** a discoverable passkey with fingerprint, face recognition or device PIN verification. The browser offers compatible device and password-manager providers; no provider credentials are configured in DodoStack.
+- **Phone or tablet:** the browser is asked to offer another device, usually through its QR-code flow. Availability depends on browser, operating system and provider support; Bluetooth/proximity checks and internet access may be needed. DodoStack does not create its own QR authentication protocol.
+- **Physical security key:** USB/NFC FIDO authenticators, including older U2F keys. For Flipper Zero, close qFlipper, connect USB, open **U2F**, then confirm with **OK**. U2F keys use the account-first flow and are not discoverable passkeys. Modern FIDO2 security keys can also be chosen from the general passkey option if they support resident credentials and user verification.
+
+Use a WebAuthn-capable browser over HTTPS, or localhost for local development. Keep using the same workspace hostname; a key registered at localhost is separate from one registered at a public hostname. Provider availability and sync depend on your device/provider configuration.
+
+On the sign-in page choose **Sign in with passkey**. Discoverable passkeys can select the account in the browser without entering an identifier. For older U2F keys, first enter your username, email address or DodoMail address. With **2FA enabled**, use the password sign-in form first and then confirm with any registered passkey or security key. Neither key-only flow bypasses 2FA.
+
+The settings list lets you rename or remove credentials and shows their last recorded use. Old keys remain usable after the additive migration. Register a spare method before enabling 2FA: losing all registered methods prevents a fresh sign-in, and resetting the password does not disable 2FA. When removing the last credential for the current address with 2FA on, the button explicitly reads **Remove and turn off 2FA**; confirming with your current password removes the credential and disables 2FA atomically. Add another method first if you want to keep 2FA enabled.
+
+DodoStack stores public verification material and metadata in the shared account database; these are covered by normal offline backups. Biometrics are not sent to DodoStack. Private keys remain with the authenticator or chosen passkey provider. Synced passkeys use signed backup flags and user verification; their counters need not be shared between copies. Device-bound keys retain strict counter checks.
+
+Other possible additions without hosted API keys are TOTP authenticator codes and one-use recovery codes; these are not currently implemented. SMS/email OTP and social sign-in would need delivery infrastructure or an OAuth client setup.
