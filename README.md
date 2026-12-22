@@ -548,7 +548,14 @@ running cleanup processes pick up these progress indicators on the next run.
 ## Wipe data
 
 Stop the workspace and every standalone service before wiping. These commands
-permanently delete data immediately; there is no undo or interactive confirmation.
+permanently delete data; there is no undo. `.bak` files are preserved. If backups
+are inside a directory to be deleted, wipe first asks where to move them. A blank
+answer cancels the wipe before deletion. Use `--backup-dir DIRECTORY` to supply
+the destination without a prompt. It must be outside every deletion path; backups
+are moved into a private, unique subdirectory without overwriting existing files.
+If preservation fails, deletion does not start (already moved backups stay at the
+printed destination). `--dry-run` lists backups to preserve without prompting or
+moving files.
 
 ```bash
 # Delete saved data, retaining the installation and installed service source.
@@ -567,12 +574,13 @@ permanently delete data immediately; there is no undo or interactive confirmatio
 ```
 
 Wipe uses the backup manifest paths for all installed services, including disabled
-ones, plus shared `instance/`, `.env`, configured TLS files and root `backup.bak`.
+ones, plus shared `instance/`, `.env` and configured TLS files. Root `backup.bak`
+remains in place unless `--dodostack` requires moving it out of the installation.
 It removes accounts, databases, media, keys and configuration, including configured
 external database/upload paths and SQLite sidecars. Other backup archives and
 undeclared files outside those paths must be removed separately. With
-`--dodostack`, all files inside the installation are also removed. Declared path
-symlinks are rejected before deletion; links inside deleted directories are
+`--dodostack`, all files inside the installation except preserved `.bak` files
+are also removed. Declared path symlinks are rejected before deletion; links inside deleted directories are
 removed without following them. A failure or interruption may leave a partial
 wipe. Restarting a retained installation creates fresh stores and signing keys.
 

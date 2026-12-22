@@ -1,8 +1,10 @@
 """Explicit offline deletion of manifest-declared data and optionally the checkout."""
 import argparse
+import os
 from pathlib import Path
 import shutil
 import sys
+import tempfile
 
 from dodo.data_backup import (
     ROOT, absolute_path, configuration, specifications, resolved_paths, reject_symlinks, destination,
@@ -36,10 +38,7 @@ def wipe_paths(root, dodostack=False, *, service=None):
         if spec['kind'] == 'sqlite':
             paths.extend(path.with_name(path.name + suffix)
                          for suffix in ('-wal', '-shm', '-journal'))
-    # The default archive also contains personal data and secrets.
-    if service is None:
-        paths.append(root / 'backup.bak')
-    else:
+    if service is not None:
         # Include raw TLS destinations too: backup resolution deduplicates TLS
         # files covered by data directories, but a service wipe must preserve them.
         preserved = [absolute_path(path) for spec in specs.values()
@@ -74,11 +73,65 @@ def wipe_paths(root, dodostack=False, *, service=None):
         paths = [path for path in paths if not path.is_relative_to(root)] + [root]
     unique = list(dict.fromkeys(paths))
     return [path for path in unique
+            if not (path.suffix.lower() == '.bak' and not path.is_dir())
             if not any(path != other and path.is_relative_to(other) for other in unique)]
 
 
-def wipe(root, *, dodostack=False, dry_run=False, service=None):
+def backups_in(paths):
+    """Find backups before mutations; never follow directory symlinks."""
+    backups = []
+
+    def scan_error(error):
+        raise error
+
+    for path in paths:
+        if path.is_dir():
+            for directory, _, filenames in os.walk(path, onerror=scan_error, followlinks=False):
+                for name in sorted(filenames):
+                    if Path(name).suffix.lower() == '.bak':
+                        source = Path(directory) / name
+                        reject_symlinks(source)
+                        if not source.is_file():
+                            raise ValueError(f'Backup is not a regular file: {source}')
+                        backups.append(source)
+    return backups
+
+
+def preserve_backups(paths, *, backup_dir=None, dry_run=False):
+    backups = backups_in(paths)
+    if not backups:
+        return
+    for source in backups:
+        print(f'{"Would preserve" if dry_run else "Preserving backup"}: {source}', flush=True)
+    if dry_run:
+        return
+    if backup_dir is None:
+        try:
+            backup_dir = input('Move .bak files to directory (blank cancels wipe): ').strip()
+        except EOFError:
+            raise ValueError('Backup destination required; use --backup-dir') from None
+        if not backup_dir:
+            raise ValueError('Wipe cancelled; no files deleted')
+    directory = absolute_path(Path(backup_dir).expanduser())
+    reject_symlinks(directory)
+    if any(directory == path or directory.is_relative_to(path) for path in paths):
+        raise ValueError('Backup destination must be outside every deletion path')
+    directory.mkdir(parents=True, exist_ok=True)
+    # A private, unique directory prevents overwriting any existing backups.
+    saved = Path(tempfile.mkdtemp(prefix='dodo-wipe-backups-', dir=directory))
+    print(f'Backup destination: {saved}', flush=True)
+    for index, source in enumerate(backups, 1):
+        target = saved / str(index) / source.name
+        target.parent.mkdir()
+        reject_symlinks(source)
+        shutil.move(str(source), str(target))
+        print(f'Moved: {source} -> {target}', flush=True)
+
+
+def wipe(root, *, dodostack=False, dry_run=False, service=None, backup_dir=None):
     paths = wipe_paths(root, dodostack, service=service)
+    # Complete preservation before the first deletion, including external paths.
+    preserve_backups(paths, backup_dir=backup_dir, dry_run=dry_run)
     with Progress('Wiping data' if not dry_run else 'Previewing wipe', len(paths),
                   heartbeat=False) as progress:
         for path in paths:
@@ -98,9 +151,10 @@ def wipe(root, *, dodostack=False, dry_run=False, service=None):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=(
         'Permanently delete all declared workspace/service data, configuration, keys '
-        'and default backup.bak, including disabled services and configured external '
+        '(preserving .bak files), including disabled services and configured external '
         'data paths. STOP the workspace and every standalone service first. '
-        'Deletion starts immediately and cannot be rolled back.'))
+        'Backups inside deletion paths must be moved first; prompts for a destination '
+        'unless --backup-dir is supplied. Deletion cannot be rolled back.'))
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--dodostack', action='store_true',
                         help='Also delete the entire DodoStack installation directory.')
@@ -108,10 +162,13 @@ def main(argv=None):
                        help='Delete only this installed service’s declared data, configuration and keys; keep its source and shared data.')
     parser.add_argument('--dry-run', action='store_true',
                         help='Show the deletion plan without deleting anything.')
+    parser.add_argument('--backup-dir', metavar='DIRECTORY',
+                        help='Move .bak files out of deletion paths into a unique folder here before wiping.')
     args = parser.parse_args(argv)
     print('Offline wipe: the workspace and all services must be stopped.', flush=True)
     try:
-        wipe(ROOT, dodostack=args.dodostack, dry_run=args.dry_run, service=args.service)
+        wipe(ROOT, dodostack=args.dodostack, dry_run=args.dry_run, service=args.service,
+             backup_dir=args.backup_dir)
     except KeyboardInterrupt:
         print('\nWipe interrupted; completed deletions cannot be undone.', file=sys.stderr)
         return 130
