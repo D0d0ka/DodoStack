@@ -23,6 +23,16 @@ if __name__ == "__main__" and len(sys.argv) == 1 and "_DODO_WORKER_FD" not in os
     from dodo.runtime import supervise
     raise SystemExit(supervise(Path(__file__).resolve().parent))
 
+# Report progress before importing frameworks or services, so an import stall
+# does not leave the worker silent even when debug logging is disabled.
+if __name__ == '__main__':
+    from dodo.diagnostics import configure_logging
+    from dodo.runtime import workspace_environment
+    startup_environment = workspace_environment(Path(__file__).resolve().parent)
+    configure_logging(startup_environment.get('DODO_DEBUG', 'false').strip().lower()
+                      in {'true', '1', 'yes', 'on'}, root=Path(__file__).resolve().parent)
+    logging.getLogger('dodo.server').info('Loading DodoStack application modules')
+
 from dodo import federation, federation_ui
 from dodo import security_keys
 from dodo.auth import AccountStore, AuthRateLimit, Identity, can_admin, ADMIN_PERMISSIONS
@@ -34,7 +44,7 @@ from dodo.web import WebApplication, SharedProfile, Guest
 from dodo.websocket import ConnectionPool, WebSocket, WebSocketClosed, authenticate, prepare_handshake
 from dodo.updates import UpdateManager, UpdateError
 from dodo.servicestore import ServiceStore, StoreError, UntrustedService, UntrustedUpdates, repository_url
-from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content
+from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content, worker_listener, notify_ready
 from dodo.service_startup import ServiceStartup
 from dodo.environment import EnvironmentManager, EnvironmentError
 from dodo.setup_wizard import SetupWizard
@@ -48,7 +58,6 @@ load_dotenv(BASE_DIR / ".env")
 DEBUG = os.environ.get("DODO_DEBUG", "false").strip().lower() in {"true", "1", "yes", "on"}
 log = logging.getLogger("dodo.server")
 if __name__ == "__main__":
-    configure_logging(DEBUG, root=BASE_DIR)
     log.info("Starting DodoStack debug=%s", DEBUG)
 PORT = int(os.environ.get("DODO_PORT", "8000"))
 HTTPS = os.environ.get("DODO_HTTPS", "false").strip().lower()
@@ -129,6 +138,7 @@ service_startup = ServiceStartup(BASE_DIR)
 
 def initialize_service(definition, action, phase):
     service_startup.begin(definition, phase)
+    log.info('Starting service=%s phase=%s', definition.id, phase)
     try:
         result = action()
     except (Exception, SystemExit) as error:
@@ -1003,7 +1013,7 @@ class DodoServer(ThreadingHTTPServer):
         descriptor = os.environ.get("_DODO_WORKER_FD") if __name__ == "__main__" else None
         super().__init__(address, DodoHandler, bind_and_activate=descriptor is None)
         if descriptor is not None:
-            inherited_listener(self, int(descriptor))
+            inherited_listener(self, worker_listener())
 
     def process_request(self, request, address):
         if not self.slots.acquire(blocking=False):
@@ -1097,10 +1107,7 @@ def main():
             for name in identity.services:
                 print(f"  {name.title()}: {identity.service_url(name)}")
     try:
-        descriptor = os.environ.pop("_DODO_READY_FD", None)
-        if descriptor is not None:
-            os.write(int(descriptor), b"1")
-            os.close(int(descriptor))
+        notify_ready()
         server.serve_forever()
     except KeyboardInterrupt:
         print("\nStopping DodoStack...")

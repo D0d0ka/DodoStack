@@ -5,17 +5,17 @@ while dependencies are being installed or the new application is starting.
 """
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import errno
+import base64
 import json
 from io import StringIO
 import logging
 import os
-import select
 import signal
 import socket
 import ssl
 import subprocess
 import sys
-from threading import BoundedSemaphore, Thread
+from threading import BoundedSemaphore, Event, Thread
 import time
 
 from .service_startup import ServiceStartup
@@ -95,10 +95,85 @@ a{color:#365d39}.brand{font-weight:700;color:#537247}</style></head>
 
 def inherited_listener(server, descriptor):
     server.socket.close()
-    server.socket = socket.socket(fileno=descriptor)
+    server.socket = descriptor if isinstance(descriptor, socket.socket) else socket.socket(fileno=descriptor)
     server.server_address = server.socket.getsockname()
     host, server.server_port = server.server_address[:2]
-    server.server_name = socket.getfqdn(host)
+    # Reverse DNS can block startup, especially on Windows/offline networks.
+    server.server_name = host
+
+
+def worker_listener():
+    """Receive the parent's listener without treating Windows sockets as FDs."""
+    if os.environ.get('_DODO_SHARED_LISTENER') == '1':
+        payload = sys.stdin.buffer.readline(16384)
+        return socket.fromshare(base64.b64decode(payload.strip(), validate=True))
+    return int(os.environ['_DODO_WORKER_FD'])
+
+
+def notify_ready():
+    handle = os.environ.pop('_DODO_READY_HANDLE', None)
+    if handle is not None:
+        import msvcrt
+        descriptor = msvcrt.open_osfhandle(int(handle), os.O_WRONLY)
+    else:
+        value = os.environ.pop('_DODO_READY_FD', None)
+        if value is None:
+            return
+        descriptor = int(value)
+    try:
+        os.write(descriptor, b'1')
+    finally:
+        os.close(descriptor)
+
+
+def spawn_worker(root, listener, notify):
+    env = {**os.environ, '_DODO_WORKER_FD': str(listener.fileno()), 'PYTHONUNBUFFERED': '1'}
+    command = [sys.executable, '-u', str(root / 'server.py')]
+    if sys.platform != 'win32':
+        env['_DODO_READY_FD'] = str(notify)
+        return subprocess.Popen(command, cwd=root, env=env, pass_fds=(listener.fileno(), notify))
+    import msvcrt
+    handle = msvcrt.get_osfhandle(notify)
+    startup = subprocess.STARTUPINFO()
+    startup.lpAttributeList = {'handle_list': [handle]}
+    env.update(_DODO_READY_HANDLE=str(handle), _DODO_SHARED_LISTENER='1')
+    os.set_handle_inheritable(handle, True)
+    try:
+        worker = subprocess.Popen(command, cwd=root, env=env, stdin=subprocess.PIPE,
+                                  startupinfo=startup, close_fds=True)
+    finally:
+        os.set_handle_inheritable(handle, False)
+    try:
+        worker.stdin.write(base64.b64encode(listener.share(worker.pid)) + b'\n')
+        worker.stdin.close()
+    except BaseException:
+        worker.stdin.close()
+        worker.terminate()
+        worker.wait()
+        raise
+    return worker
+
+
+def wait_for_worker(worker, ready, timeout=180):
+    # Windows select() accepts sockets only, not the readiness pipe.
+    finished = Event()
+    result = []
+    def read_ready():
+        try:
+            result.append(os.read(ready, 1) == b'1')
+        finally:
+            os.close(ready)
+            finished.set()
+    Thread(target=read_ready, daemon=True).start()
+    deadline = time.monotonic() + timeout
+    next_report = time.monotonic() + 10
+    while worker.poll() is None and time.monotonic() < deadline:
+        if finished.wait(.2):
+            return bool(result and result[0])
+        if time.monotonic() >= next_report:
+            log.info('Waiting for application startup')
+            next_report = time.monotonic() + 10
+    return bool(finished.is_set() and result and result[0])
 
 
 class MaintenanceHandler(BaseHTTPRequestHandler):
@@ -173,10 +248,12 @@ def supervise(root):
     # Do not load .env into this long-lived parent's environment: deleted or
     # changed values must not be inherited by the next worker as shell overrides.
     effective = workspace_environment(root)
-    configure_logging(effective.get("DODO_DEBUG", "false").lower() in {"true", "1", "yes", "on"},
+    configure_logging(effective.get("DODO_DEBUG", "false").strip().lower() in {"true", "1", "yes", "on"},
                       root=root, supervisor=True)
+    log.info('Starting DodoStack supervisor')
     address, tls = listener_settings(root, effective)
     listener = open_listener(address)
+    log.info('Listener ready; preparing application worker')
     worker = None
     maintenance = None
     restarting = False
@@ -187,7 +264,7 @@ def supervise(root):
     try:
         while True:
             maintenance = MaintenanceServer(address, MaintenanceHandler, bind_and_activate=False)
-            inherited_listener(maintenance, os.dup(listener.fileno()))
+            inherited_listener(maintenance, listener.dup())
             maintenance.tls = tls
             thread = Thread(target=maintenance.serve_forever, daemon=True)
             thread.start()
@@ -212,7 +289,7 @@ def supervise(root):
                             except OSError:
                                 listener = open_listener(address)
                                 maintenance = MaintenanceServer(address, MaintenanceHandler, bind_and_activate=False)
-                                inherited_listener(maintenance, os.dup(listener.fileno()))
+                                inherited_listener(maintenance, listener.dup())
                                 maintenance.tls = tls
                                 thread = Thread(target=maintenance.serve_forever, daemon=True)
                                 thread.start()
@@ -225,7 +302,7 @@ def supervise(root):
                         listener = replacement
                         address = new_address
                         maintenance = MaintenanceServer(address, MaintenanceHandler, bind_and_activate=False)
-                        inherited_listener(maintenance, os.dup(listener.fileno()))
+                        inherited_listener(maintenance, listener.dup())
                         maintenance.tls = new_tls
                         thread = Thread(target=maintenance.serve_forever, daemon=True)
                         thread.start()
@@ -237,23 +314,18 @@ def supervise(root):
                     while True:
                         time.sleep(1)
             ready, notify = os.pipe()
-            env = {**os.environ, "_DODO_WORKER_FD": str(listener.fileno()), "_DODO_READY_FD": str(notify)}
             try:
                 service_startup.clear()
-                worker = subprocess.Popen([sys.executable, str(root / "server.py")], cwd=root, env=env,
-                                          pass_fds=(listener.fileno(), notify))
+                log.info('Starting application worker')
+                worker = spawn_worker(root, listener, notify)
+            except BaseException:
+                os.close(ready)
+                raise
             finally:
                 os.close(notify)
-            try:
-                deadline = time.monotonic() + 180
-                booted = False
-                while worker.poll() is None and time.monotonic() < deadline:
-                    if select.select([ready], [], [], .2)[0]:
-                        booted = os.read(ready, 1) == b"1"
-                        break
-            finally:
-                os.close(ready)
+            booted = wait_for_worker(worker, ready)
             if not booted:
+                log.error('Application worker did not report readiness; stopping failed worker')
                 if worker.poll() is None:
                     worker.terminate()
                 try:
@@ -279,6 +351,7 @@ def supervise(root):
                     while True:
                         time.sleep(1)
                 return worker.returncode or 1
+            log.info('Application worker ready')
             maintenance.shutdown()
             maintenance.server_close()
             maintenance = None
@@ -291,7 +364,10 @@ def supervise(root):
     except KeyboardInterrupt:
         if worker and worker.poll() is None:
             try:
-                worker.send_signal(signal.SIGINT)
+                if sys.platform == 'win32':
+                    worker.terminate()
+                else:
+                    worker.send_signal(signal.SIGINT)
             except ProcessLookupError:
                 pass
             try:

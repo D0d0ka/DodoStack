@@ -390,7 +390,7 @@ print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf
 import os, time, threading
 from pathlib import Path
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from dodo.runtime import inherited_listener, RESTART_EXIT
+from dodo.runtime import inherited_listener, RESTART_EXIT, worker_listener, notify_ready
 marker = Path('restarted')
 if marker.exists():
     time.sleep(1.5)
@@ -404,9 +404,8 @@ class Handler(BaseHTTPRequestHandler):
             threading.Thread(target=server.shutdown).start()
     def log_message(self, *args): pass
 server = ThreadingHTTPServer(('127.0.0.1', 0), Handler, bind_and_activate=False)
-inherited_listener(server, int(os.environ['_DODO_WORKER_FD']))
-os.write(int(os.environ['_DODO_READY_FD']), b'1')
-os.close(int(os.environ['_DODO_READY_FD']))
+inherited_listener(server, worker_listener())
+notify_ready()
 server.serve_forever()
 server.server_close()
 raise SystemExit(RESTART_EXIT)
