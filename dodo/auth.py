@@ -135,6 +135,9 @@ class AccountStore:
             db.execute("""CREATE TABLE IF NOT EXISTS redeemed_tickets (
                 nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL
             )""")
+            db.execute("""CREATE TABLE IF NOT EXISTS start_code (
+                id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL
+            )""")
 
             columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
             if "about" not in columns:
@@ -577,7 +580,26 @@ class AccountStore:
                 number += 1
         return candidate
 
-    def register(self, username, password, email, *, birth_date, first_name, last_name, dmail_local, approved, terms_version=None):
+    def needs_start_code(self):
+        with closing(self.connect()) as db:
+            return not db.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+
+    def new_start_code(self):
+        """Trusted local CLI only. Rotate the first-account code atomically."""
+        code = secrets.token_urlsafe(24)
+        with closing(self.connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+                raise ValueError("An account already exists; a start code is no longer needed.")
+            db.execute("INSERT OR REPLACE INTO start_code(id,digest) VALUES (1,?)",
+                       (hashlib.sha256(code.encode()).hexdigest(),))
+        return code
+
+    def register(self, username, password, email, *, birth_date, first_name, last_name, dmail_local, approved, terms_version=None, start_code=None):
+        """Create an account. Browser callers must pass start_code (even if empty).
+
+        None preserves trusted in-process provisioning, never a browser option.
+        """
         self.validate_password(password)
         email = normalized_email(email)
         real_name = f"{clean_name(first_name)} {clean_name(last_name)}"
@@ -593,6 +615,12 @@ class AccountStore:
         password_hash = self.hash_password(password)
         with closing(self.connect()) as db, db:
             db.execute("BEGIN IMMEDIATE")
+            empty = not db.execute("SELECT 1 FROM users LIMIT 1").fetchone()
+            if empty and start_code is not None:
+                saved = db.execute("SELECT digest FROM start_code WHERE id=1").fetchone()
+                supplied = hashlib.sha256(start_code.encode()).hexdigest()
+                if saved is None or not hmac.compare_digest(saved['digest'], supplied):
+                    raise ValueError("Enter the start code printed by setup/new_start_code.sh (Windows: setup/new_start_code.ps1).")
             if address in RESERVED_ADDRESSES or db.execute(
                 "SELECT 1 FROM users WHERE dmail_address=?", (address,),
             ).fetchone():
@@ -610,6 +638,8 @@ class AccountStore:
             if terms_version is not None:
                 self.record_acceptance(db, cursor.lastrowid, terms_version)
             welcome(db, cursor.lastrowid)
+            if empty:
+                db.execute("DELETE FROM start_code")
             return {"id": cursor.lastrowid, "username": username, "email": email, "approved": approved}
 
     def issue(self, payload: dict) -> str:
@@ -664,6 +694,11 @@ class Identity:
             tabs["servicestore"] = ("Service Store", "/admin/servicestore")
             tabs['environment'] = ('Environment', '/admin/environment')
             tabs['connections'] = ('Server connections', '/admin/connections')
+            wizard = getattr(self, 'setup_wizard', None)
+            if wizard:
+                state = wizard.snapshot()
+                if not state['complete']:
+                    tabs['setup-wizard'] = (f"Setup wizard ({state['count']}/{state['total']})", '/admin/setup-wizard')
         return tabs
 
     def form_token(self, request):
@@ -698,6 +733,10 @@ class Identity:
 
     def get_service_user(self, service: str, token: str | None):
         return self.session_user(token, service)
+
+    def can_access_service(self, service, user):
+        definition = SERVICES.get(service)
+        return not (definition and definition.admin_only) or can_admin(user, service)
 
     def account_destination(self, user):
         if not user["approved"]:
@@ -794,6 +833,8 @@ class Identity:
             user = self.accounts.account(int(ticket["sub"]))
             if not user or self.account_destination(user):
                 return redirect(f"{self.workspace_url}/")
+            if not self.can_access_service(service, user):
+                return Response.text('Administrator access required.', 403)
             lifetime = 12 * 3600
             session = self.accounts.issue({
                 "sub": ticket["sub"], "name": ticket["name"], "aud": service,
@@ -914,6 +955,7 @@ class Identity:
                                 birth_date=fields["birth_date"], first_name=fields["first_name"],
                                 last_name=fields["last_name"],
                                 dmail_local=fields["dmail_local"], terms_version=request.form.get("terms_version", [""])[0],
+                                start_code=request.form.get("start_code", [""])[0].strip(),
                             )
                             user = self.accounts.account(user["id"])
                             error = None
@@ -932,8 +974,12 @@ class Identity:
                     log.debug("Shared account %s accepted", mode)
                     if mode == "login" and security_keys.required(self.accounts, user["id"]):
                         return security_keys.pending(self, request, user, service, target, state, authenticated["ver"])
-                    return self.complete_login(request, user, service, target, state,
-                                               version=authenticated["ver"] if mode == "login" else None)
+                    response = self.complete_login(request, user, service, target, state,
+                                                   version=authenticated["ver"] if mode == "login" else None)
+                    wizard = getattr(self, 'setup_wizard', None)
+                    if mode == 'signup' and not service and user.get('is_owner') and wizard and not wizard.snapshot()['complete']:
+                        response = redirect('/admin/setup-wizard')
+                    return response
                 log.debug("Shared account %s rejected", mode)
                 return self.auth_form(mode, service, target, error=error, fields=fields, token=token, state=state)
             if user:
@@ -996,6 +1042,7 @@ class Identity:
         response = Response.html(pages.auth_page(
             mode, service=service, target=target, private=self.private,
             min_password_length=self.accounts.min_password_length, terms_version=self.accounts.current_terms()["id"], **values,
+            needs_start_code=mode == 'signup' and self.accounts.needs_start_code(),
         ))
         response.headers["Cache-Control"] = "no-store"
         return response
@@ -1017,6 +1064,8 @@ class Identity:
         return redirect("/")
 
     def _issue_ticket(self, service, user, target, state, *, version=None):
+        if not self.can_access_service(service, user):
+            return Response.text('Administrator access required.', 403)
         target = local_path(target)
         if not re.fullmatch(r"[a-f0-9]{64}", state):
             return redirect(self.service_url(service, target), 303)

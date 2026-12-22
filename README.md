@@ -2,6 +2,56 @@
 
 DodoStack starts the workspace and all registered services in one Python process. Users sign in with one DodoStack account. Each service keeps its own application data.
 
+## Guided setup (Linux, macOS and Windows)
+
+Save [setup/setup.sh](setup/setup.sh) anywhere and run `sh setup.sh` on Linux/macOS.
+On Windows, save [setup/setup.ps1](setup/setup.ps1) and run
+`powershell -ExecutionPolicy Bypass -File .\setup.ps1` in PowerShell. If you already
+have this checkout, use `sh setup/setup.sh` or
+`powershell -ExecutionPolicy Bypass -File .\setup\setup.ps1` from its root.
+The standalone script checks Python 3.11+ and Git, confirms the installation
+directory, clones DodoStack, creates `.venv` and installs the requirements.
+Each standalone script contains its own bundled setup helper and first-account
+code support; the cloned repository does not need to contain `setup/configure.py`.
+It also recognizes an existing checkout left by an interrupted setup. To update
+the embedded payload after editing installer sources, run
+`.venv/bin/python setup/build_installers.py`.
+It then offers a `.bak` restore or asks for network access, an available server
+port, a domain (for network access), optional HTTPS and minimum password length.
+It prints a first-account start code and runs the server in the foreground;
+Ctrl+C stops it. Existing configuration is never overwritten by fresh setup.
+The server port and enabling HTTPS are separate questions; selecting HTTPS never
+changes the chosen port.
+
+After the first owner signs up, **Admin → Setup wizard (0/6)** introduces the
+workspace, network access, domains, HTTPS, initial service installation and a
+skippable tour. Existing settings count automatically. You may defer recommendations
+and install services directly through the wizard using the normal Service Store.
+Progress survives restarts and is shared by owners. Once all six steps are completed
+or deferred, the tab disappears. Existing installations also get this optional tab.
+To add HTTPS later, stop DodoStack and run
+`.venv/bin/python setup/configure.py --configure-https` (Windows: use
+`.venv\Scripts\python.exe`). It keeps the existing server port.
+
+HTTPS can use **any chosen server port, including 8000**. The default certificate
+validation uses lego and a DNS TXT record, so only port 8000 needs to be reachable
+if that is your server port; no port 80/443 or forwarding is required. Add the TXT
+records shown by lego at your DNS provider, then continue. DNS validation can also
+issue a wildcard certificate for service subdomains. The alternative HTTP validation
+requires public port 80 during issuance and renewal. The installer downloads
+lego 4.26.0 and verifies the published checksum. See the
+[lego DNS manual provider](https://go-acme.github.io/lego/dns/manual/) for TXT-record details.
+
+Renew setup-managed certificates periodically with
+`.venv/bin/python setup/configure.py --renew-https` (Windows:
+`.\.venv\Scripts\python.exe setup\configure.py --renew-https`) and restart DodoStack.
+Manual DNS validation may require a new TXT record. No renewal scheduler is installed.
+
+Restoring skips fresh configuration and preserves accounts. Bundled service source
+is installed before data restoration. Backups contain no source for external services;
+install those from their trusted sources before restoring. Configured data/TLS paths
+are moved inside the new installation. Only restore trusted backups.
+
 ## Run locally
 
 From the DodoStack directory:
@@ -10,10 +60,12 @@ From the DodoStack directory:
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r requirements.txt
+sh setup/new_start_code.sh
 python server.py
 ```
 
-A fresh workspace starts with no active services. The first account automatically becomes
+A fresh workspace starts with no active services. The first browser signup requires the
+start code printed by setup and automatically becomes
 an approved owner. Create it and open **Admin → Service Store**
 to install the services you want. The service addresses below become available after installation.
 
@@ -138,7 +190,11 @@ Open DodoKey from **Your services** and set a separate vault password of at leas
 
 ## Administrators
 
-Start the workspace with `.venv/bin/python server.py` and select **Create account**.
+On an empty installation, run `sh setup/new_start_code.sh` (Windows:
+`powershell -ExecutionPolicy Bypass -File .\setup\new_start_code.ps1`) to print a start code.
+Running it again invalidates the previous code. Once an account exists, codes are no
+longer needed and cannot be generated. Start the workspace with
+`.venv/bin/python server.py`, select **Create account** and enter the code.
 The first successfully registered account automatically becomes an approved owner,
 including in private mode. Later accounts follow the normal approval rules and are
 members. This decision is atomic when people register simultaneously. An upgrade

@@ -133,7 +133,9 @@ def dashboard(user, services, *, private=False, token=""):
     cards = []
     for service, url in services.items():
         if service in SERVICES and SERVICES[service].admin_only:
-            continue
+            from .auth import can_admin
+            if not can_admin(user, service):
+                continue
         name = safe(service_name(service))
         content = f"""
   {brand_logo(service)}
@@ -190,7 +192,7 @@ def passkey_signin_choice():
 
 
 def auth_page(mode, error=None, service=None, target="/", *, private=False,
-              min_password_length=8, fields=None, token="", state="", terms_version=""):
+              min_password_length=8, fields=None, token="", state="", terms_version="", needs_start_code=False):
     fields = fields or {}
     signup = mode == "signup"
     title = "Create your account" if signup else "Sign in"
@@ -246,6 +248,7 @@ def auth_page(mode, error=None, service=None, target="/", *, private=False,
              value="{safe(fields.get('username', ''))}" required>
       {email}
       {profile}
+      {'<label for="start-code">Start code</label><input id="start-code" name="start_code" type="password" autocomplete="off" maxlength="128" required><p>Use the code printed by the local setup. It is required only for the first account.</p>' if signup and needs_start_code else ''}
       <label for="password">Password</label>
       <input id="password" name="password" type="password" autocomplete="{password_type}" {password_limits} required>
       {confirmation}
@@ -477,6 +480,14 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
           <input type="hidden" name="service" value="{safe(service.id)}">
           <input type="hidden" name="enabled" value="{'no' if enabled else 'yes'}">
           <button class="button {'store-secondary' if enabled else 'primary'}" type="submit"{inactive}>{'Disable' if enabled else 'Enable'}</button>
+        </form><form method="post" action="/admin/servicestore/access">{csrf}
+          <input type="hidden" name="service" value="{safe(service.id)}">
+          <label>Visibility<select name="admin_only">
+            <option value="no"{' selected' if not service.admin_only else ''}>All members</option>
+            <option value="yes"{' selected' if service.admin_only else ''}>Admins only</option>
+          </select></label>
+          <p>Admins only: owners and administrators with this service's permission.</p>
+          <button class="button store-secondary" type="submit"{inactive}>Save visibility</button>
         </form><details class="store-remove"><summary>Remove service</summary>
           <p>Deletes this service and all data inside its installation directory.
           Shared accounts, shared mail and configured external data remain.</p>

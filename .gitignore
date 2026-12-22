@@ -1,5 +1,7 @@
 # Python virtual environment and cache
 .venv/
+.setup-tools/
+.setup-tls/
 __pycache__/
 
 # sensitive files

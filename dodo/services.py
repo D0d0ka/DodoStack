@@ -1,5 +1,5 @@
 """Discover service manifests without importing or starting service applications."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib import import_module
 import json
 from pathlib import Path
@@ -67,7 +67,7 @@ def discover_services(root: Path) -> dict[str, Service]:
         service_id = data['id']
         if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', service_id) or service_id in {'stack', 'accounts', 'updates'}:
             fail('id must be a lowercase DNS label other than stack, accounts or updates')
-        if service_id in {'servicestore', 'environment', 'connections'}:
+        if service_id in {'servicestore', 'environment', 'connections', 'setup-wizard'}:
             fail(f'{service_id} is reserved for workspace administration')
         if service_id in services:
             fail(f'duplicate service id: {service_id}')
@@ -148,8 +148,29 @@ def disabled_services(workspace):
 
 def active_services(workspace):
     disabled = disabled_services(workspace)
-    return {key: value for key, value in discover_services(Path(workspace) / 'services').items()
+    return {key: value for key, value in configured_services(workspace).items()
             if key not in disabled}
+
+
+def service_access_settings(workspace):
+    try:
+        data = json.loads((Path(workspace) / 'instance' / 'service-access.json').read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError):
+        raise ServiceConfigError('Could not read service access settings') from None
+    if (not isinstance(data, dict) or any(
+            not isinstance(key, str) or not re.fullmatch(r'[a-z0-9][a-z0-9-]{0,62}', key)
+            or type(value) is not bool for key, value in data.items())):
+        raise ServiceConfigError('Invalid service access settings')
+    return data
+
+
+def configured_services(workspace):
+    overrides = service_access_settings(workspace)
+    return {key: replace(service, admin_only=overrides.get(key, service.admin_only),
+                         admin_label=service.admin_label or (service.name if overrides.get(key) else None))
+            for key, service in discover_services(Path(workspace) / 'services').items()}
 
 
 SERVICES = active_services(Path(__file__).resolve().parent.parent)

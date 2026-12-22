@@ -17,7 +17,8 @@ import zipfile
 from threading import Lock, Thread
 from urllib.parse import urlsplit
 
-from .services import discover_services, disabled_services, ServiceConfigError
+from .services import (discover_services, configured_services, service_access_settings,
+                       disabled_services, ServiceConfigError)
 from .updates import source_url, UpdateError
 
 log = logging.getLogger("dodo.servicestore")
@@ -379,7 +380,7 @@ class ServiceStore:
                     current=current, latest=latest, message=message if available else 'Up to date.')
 
     def catalog(self):
-        installed = discover_services(self.root / 'services')
+        installed = configured_services(self.root)
         builtins = discover_services(self.root / 'builtin')
         return installed, builtins
 
@@ -579,7 +580,9 @@ class ServiceStore:
                 raise
             raise StoreError('Local source publication could not start. Check the project and try again.') from None
 
-    def start_activation(self, service_id, enabled):
+    def start_activation(self, service_id, enabled, *, setting='enabled'):
+        if setting not in {'enabled', 'admin_only'} or type(enabled) is not bool:
+            raise StoreError('Choose a valid service setting.')
         if not self.updates.restart:
             raise StoreError('Start DodoStack with .venv/bin/python server.py to change active services.')
         installed, _ = self.catalog()
@@ -587,11 +590,12 @@ class ServiceStore:
             raise StoreError('Choose an installed service.')
         if not self.updates.operation.acquire(blocking=False):
             raise StoreError('An update or service installation is already in progress. Try again shortly.')
-        self.set_state(busy=True, message='Changing active services…')
+        self.set_state(busy=True, message='Changing service settings…')
         with self.updates.requests:
             self.updates.maintenance = True
         try:
-            self.launch(self.activate, (service_id, enabled), name='dodo-service-activation')
+            self.launch(lambda service, value: self.activate(service, value, setting=setting),
+                        (service_id, enabled), name='dodo-service-activation')
         except RuntimeError:
             self.set_state(busy=False)
             with self.updates.requests:
@@ -599,20 +603,26 @@ class ServiceStore:
             self.updates.operation.release()
             raise StoreError('The service change could not start. Try again shortly.') from None
 
-    def activate(self, service_id, enabled):
+    def activate(self, service_id, enabled, *, setting='enabled'):
         restarting = False
-        settings = self.root / 'instance' / 'service-settings.json'
+        settings = self.root / 'instance' / ('service-access.json' if setting == 'admin_only' else 'service-settings.json')
         previous = None
         changed = False
         try:
             previous = settings.read_bytes() if settings.exists() else None
             self.updates.drain()
-            disabled = self.disabled()
-            disabled.discard(service_id) if enabled else disabled.add(service_id)
+            if setting == 'admin_only':
+                data = service_access_settings(self.root)
+                data[service_id] = enabled
+            else:
+                disabled = self.disabled()
+                disabled.discard(service_id) if enabled else disabled.add(service_id)
+                data = {'disabled': sorted(disabled)}
             settings.parent.mkdir(exist_ok=True)
-            self.write_json(settings, {'disabled': sorted(disabled)})
+            self.write_json(settings, data)
             changed = True
-            self.save_result(f"{'Enabled' if enabled else 'Disabled'} {service_id}. Service files and data are preserved.")
+            self.save_result((f"{service_id}: {'Admins only' if enabled else 'All members'}." if setting == 'admin_only'
+                              else f"{'Enabled' if enabled else 'Disabled'} {service_id}. Service files and data are preserved."))
             self.updates.stopped.set()
             self.updates.restart()
             restarting = True
@@ -671,6 +681,7 @@ class ServiceStore:
         saved = {}
         previous_checks = self.snapshot()
         settings = self.root / 'instance' / 'service-settings.json'
+        access_settings = self.root / 'instance' / 'service-access.json'
         try:
             self.updates.drain()
             # Recheck the fixed manifest destination after active requests finish.
@@ -682,7 +693,7 @@ class ServiceStore:
             sources = self.installations()
             disabled = self.disabled()
             checks = self.snapshot()['checks']
-            for path in (self.installations_file, self.checks_file, settings):
+            for path in (self.installations_file, self.checks_file, settings, access_settings):
                 saved[path] = path.read_bytes() if path.exists() else None
             temporary = Path(tempfile.mkdtemp(prefix='.service-install-remove-', dir=self.root))
             service.directory.rename(temporary / 'service')
@@ -690,10 +701,14 @@ class ServiceStore:
             sources.pop(service.id, None)
             checks.pop(service.id, None)
             disabled.discard(service.id)
+            access = service_access_settings(self.root)
+            access.pop(service.id, None)
             self.status_file.parent.mkdir(exist_ok=True)
             self.write_json(self.installations_file, sources)
             self.write_checks(checks, self.checked)
             self.write_json(settings, {'disabled': sorted(disabled)})
+            if access_settings.exists():
+                self.write_json(access_settings, access)
             self.save_result(f'Removed {service.name} and its service-local data. Shared accounts/mail and external data are preserved.')
             # After this point, a failed deletion must not reactivate partial source.
             deleting = True

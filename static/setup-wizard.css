@@ -1,0 +1,12 @@
+.wizard-page { max-width: 1000px; }
+.wizard-page progress { width: 100%; height: 18px; margin: 0 0 24px; accent-color: #37624b; }
+.wizard-page > details { margin-bottom: 16px; }
+.wizard-page summary { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.wizard-page summary::before { content: "▸"; }
+.wizard-page details[open] > summary::before { content: "▾"; }
+.wizard-page p, .wizard-page li { line-height: 1.7; overflow-wrap: anywhere; }
+.wizard-page code { overflow-wrap: anywhere; }
+.wizard-page li + li { margin-top: 10px; }
+.wizard-services { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr)); gap: 12px; margin: 20px 0; }
+.wizard-services .settings-card { padding: 18px; }
+.wizard-page .settings-actions { margin-top: 20px; }

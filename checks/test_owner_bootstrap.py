@@ -44,6 +44,7 @@ class OwnerBootstrapTests(unittest.TestCase):
             'username': 'first', 'password': 'fixture-password', 'password_confirmation': 'fixture-password',
             'email': 'first@example.com', 'birth_date': '2000-01-01', 'first_name': 'Test',
             'last_name': 'User', 'dmail_local': 'first', 'accept_terms': 'yes',
+            'start_code': self.store.new_start_code(),
             'terms_version': str(self.store.current_terms()['id']), 'csrf': identity.form_token(request),
         }.items()}
         response = identity.handle_main(request)

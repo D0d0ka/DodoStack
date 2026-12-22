@@ -1,0 +1,186 @@
+diff --git a/dodo/auth.py b/dodo/auth.py
+index 40b5ceb..2b111dd 100644
+--- a/dodo/auth.py
++++ b/dodo/auth.py
+@@ -135,6 +135,9 @@ class AccountStore:
+             db.execute("""CREATE TABLE IF NOT EXISTS redeemed_tickets (
+                 nonce TEXT PRIMARY KEY, expires INTEGER NOT NULL
+             )""")
++            db.execute("""CREATE TABLE IF NOT EXISTS start_code (
++                id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL
++            )""")
+ 
+             columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
+             if "about" not in columns:
+@@ -577,7 +580,26 @@ class AccountStore:
+                 number += 1
+         return candidate
+ 
+-    def register(self, username, password, email, *, birth_date, first_name, last_name, dmail_local, approved, terms_version=None):
++    def needs_start_code(self):
++        with closing(self.connect()) as db:
++            return not db.execute("SELECT 1 FROM users LIMIT 1").fetchone()
++
++    def new_start_code(self):
++        """Trusted local CLI only. Rotate the first-account code atomically."""
++        code = secrets.token_urlsafe(24)
++        with closing(self.connect()) as db, db:
++            db.execute("BEGIN IMMEDIATE")
++            if db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
++                raise ValueError("An account already exists; a start code is no longer needed.")
++            db.execute("INSERT OR REPLACE INTO start_code(id,digest) VALUES (1,?)",
++                       (hashlib.sha256(code.encode()).hexdigest(),))
++        return code
++
++    def register(self, username, password, email, *, birth_date, first_name, last_name, dmail_local, approved, terms_version=None, start_code=None):
++        """Create an account. Browser callers must pass start_code (even if empty).
++
++        None preserves trusted in-process provisioning, never a browser option.
++        """
+         self.validate_password(password)
+         email = normalized_email(email)
+         real_name = f"{clean_name(first_name)} {clean_name(last_name)}"
+@@ -593,6 +615,12 @@ class AccountStore:
+         password_hash = self.hash_password(password)
+         with closing(self.connect()) as db, db:
+             db.execute("BEGIN IMMEDIATE")
++            empty = not db.execute("SELECT 1 FROM users LIMIT 1").fetchone()
++            if empty and start_code is not None:
++                saved = db.execute("SELECT digest FROM start_code WHERE id=1").fetchone()
++                supplied = hashlib.sha256(start_code.encode()).hexdigest()
++                if saved is None or not hmac.compare_digest(saved['digest'], supplied):
++                    raise ValueError("Enter the start code printed by setup/new_start_code.sh (Windows: setup/new_start_code.ps1).")
+             if address in RESERVED_ADDRESSES or db.execute(
+                 "SELECT 1 FROM users WHERE dmail_address=?", (address,),
+             ).fetchone():
+@@ -610,6 +638,8 @@ class AccountStore:
+             if terms_version is not None:
+                 self.record_acceptance(db, cursor.lastrowid, terms_version)
+             welcome(db, cursor.lastrowid)
++            if empty:
++                db.execute("DELETE FROM start_code")
+             return {"id": cursor.lastrowid, "username": username, "email": email, "approved": approved}
+ 
+     def issue(self, payload: dict) -> str:
+@@ -664,6 +694,11 @@ class Identity:
+             tabs["servicestore"] = ("Service Store", "/admin/servicestore")
+             tabs['environment'] = ('Environment', '/admin/environment')
+             tabs['connections'] = ('Server connections', '/admin/connections')
++            wizard = getattr(self, 'setup_wizard', None)
++            if wizard:
++                state = wizard.snapshot()
++                if not state['complete']:
++                    tabs['setup-wizard'] = (f"Setup wizard ({state['count']}/{state['total']})", '/admin/setup-wizard')
+         return tabs
+ 
+     def form_token(self, request):
+@@ -914,6 +949,7 @@ class Identity:
+                                 birth_date=fields["birth_date"], first_name=fields["first_name"],
+                                 last_name=fields["last_name"],
+                                 dmail_local=fields["dmail_local"], terms_version=request.form.get("terms_version", [""])[0],
++                                start_code=request.form.get("start_code", [""])[0].strip(),
+                             )
+                             user = self.accounts.account(user["id"])
+                             error = None
+@@ -932,8 +968,12 @@ class Identity:
+                     log.debug("Shared account %s accepted", mode)
+                     if mode == "login" and security_keys.required(self.accounts, user["id"]):
+                         return security_keys.pending(self, request, user, service, target, state, authenticated["ver"])
+-                    return self.complete_login(request, user, service, target, state,
+-                                               version=authenticated["ver"] if mode == "login" else None)
++                    response = self.complete_login(request, user, service, target, state,
++                                                   version=authenticated["ver"] if mode == "login" else None)
++                    wizard = getattr(self, 'setup_wizard', None)
++                    if mode == 'signup' and not service and user.get('is_owner') and wizard and not wizard.snapshot()['complete']:
++                        response = redirect('/admin/setup-wizard')
++                    return response
+                 log.debug("Shared account %s rejected", mode)
+                 return self.auth_form(mode, service, target, error=error, fields=fields, token=token, state=state)
+             if user:
+@@ -996,6 +1036,7 @@ class Identity:
+         response = Response.html(pages.auth_page(
+             mode, service=service, target=target, private=self.private,
+             min_password_length=self.accounts.min_password_length, terms_version=self.accounts.current_terms()["id"], **values,
++            needs_start_code=mode == 'signup' and self.accounts.needs_start_code(),
+         ))
+         response.headers["Cache-Control"] = "no-store"
+         return response
+diff --git a/dodo/pages.py b/dodo/pages.py
+index 13a8446..3f9723f 100644
+--- a/dodo/pages.py
++++ b/dodo/pages.py
+@@ -190,7 +190,7 @@ def passkey_signin_choice():
+ 
+ 
+ def auth_page(mode, error=None, service=None, target="/", *, private=False,
+-              min_password_length=8, fields=None, token="", state="", terms_version=""):
++              min_password_length=8, fields=None, token="", state="", terms_version="", needs_start_code=False):
+     fields = fields or {}
+     signup = mode == "signup"
+     title = "Create your account" if signup else "Sign in"
+@@ -246,6 +246,7 @@ def auth_page(mode, error=None, service=None, target="/", *, private=False,
+              value="{safe(fields.get('username', ''))}" required>
+       {email}
+       {profile}
++      {'<label for="start-code">Start code</label><input id="start-code" name="start_code" type="password" autocomplete="off" maxlength="128" required><p>Use the code printed by the local setup. It is required only for the first account.</p>' if signup and needs_start_code else ''}
+       <label for="password">Password</label>
+       <input id="password" name="password" type="password" autocomplete="{password_type}" {password_limits} required>
+       {confirmation}
+diff --git a/dodo/services.py b/dodo/services.py
+index 7a6ecf7..69d5d3a 100644
+--- a/dodo/services.py
++++ b/dodo/services.py
+@@ -67,7 +67,7 @@ def discover_services(root: Path) -> dict[str, Service]:
+         service_id = data['id']
+         if not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', service_id) or service_id in {'stack', 'accounts', 'updates'}:
+             fail('id must be a lowercase DNS label other than stack, accounts or updates')
+-        if service_id in {'servicestore', 'environment', 'connections'}:
++        if service_id in {'servicestore', 'environment', 'connections', 'setup-wizard'}:
+             fail(f'{service_id} is reserved for workspace administration')
+         if service_id in services:
+             fail(f'duplicate service id: {service_id}')
+diff --git a/server.py b/server.py
+index 881dbfa..ba0c810 100644
+--- a/server.py
++++ b/server.py
+@@ -37,6 +37,7 @@ from dodo.servicestore import ServiceStore, StoreError, UntrustedService, Untrus
+ from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content
+ from dodo.service_startup import ServiceStartup
+ from dodo.environment import EnvironmentManager, EnvironmentError
++from dodo.setup_wizard import SetupWizard
+ from dotenv import load_dotenv
+ from werkzeug.exceptions import BadRequest, HTTPException, Forbidden
+ from wsproto.events import AcceptConnection
+@@ -102,6 +103,7 @@ updates = UpdateManager(BASE_DIR, os.environ.get("SOURCE", ""),
+                         int(os.environ.get("DODO_UPDATE_CHECK_SECONDS", "3600")))
+ servicestore = ServiceStore(BASE_DIR, updates)
+ environment = EnvironmentManager(BASE_DIR, updates, inherited=LAUNCH_ENVIRONMENT)
++setup_wizard = SetupWizard(accounts, servicestore, os.environ)
+ workspace = Application("workspace", static_dir=BASE_DIR / "static")
+ BRAND_FILES = {"stack": BASE_DIR / "assets/server-icon.png",
+                **{key: service.logo for key, service in SERVICES.items()}}
+@@ -234,6 +236,7 @@ def host_routes(config, *, port=PORT, https=HTTPS, localhost_enabled=LOCALHOST_E
+         }
+         identity = Identity(accounts, services, port, private=PRIVATE, workspace_host=host, secure=secure)
+         identity.admin_tabs = admin_tabs
++        identity.setup_wizard = setup_wizard
+         routes[host] = (identity, None)
+         if host != domain:
+             continue
+@@ -261,6 +264,7 @@ environment.validate = lambda env: host_routes(env.get('DODO_WORKSPACE_HOSTS', '
+     port=int(env.get('DODO_PORT', '8000')), https=env.get('DODO_HTTPS', 'false').strip().lower() in {'true', '1', 'yes', 'on'},
+     localhost_enabled=env.get('DODO_LOCALHOST_ENABLED', 'true').strip().lower() in {'true', '1', 'yes', 'on'})
+ CONTROL_PATHS = {
++    '/admin/setup-wizard', '/admin/setup-wizard/step', '/admin/setup-wizard/install',
+     "/admin/connections",
+     "/admin", "/admin/role", "/admin/password", "/admin/approve", "/admin/pending",
+     "/admin/terms", "/admin/info", "/admin/review", "/admin/delete", "/account/password", "/account/email", "/account/profile",
+@@ -298,6 +302,8 @@ def control_panel(request, identity):
+         return Response.text("Administrator access required.", 403)
+     if path == '/admin/connections':
+         return federation_ui.controls(request, identity, user)
++    if path.startswith('/admin/setup-wizard'):
++        return setup_wizard.controls(request, identity, user)
+     if path.startswith('/admin/environment'):
+         if not user['is_owner']:
+             return Response.text('Owner access required.', 403)

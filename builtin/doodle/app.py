@@ -568,7 +568,7 @@ def search_catalogs(query):
     results = []
     identity = request.identity
     for service, provider in app.state.get('catalog_search', {}).items():
-        if service not in identity.services:
+        if service not in identity.services or not identity.can_access_service(service, request.shared_user):
             continue
         for item in provider(query, request.shared_user['id']):
             cover_kind = 'track' if service == 'dodomusic' else item['kind']
@@ -582,7 +582,8 @@ def search_catalogs(query):
 @require_login
 def catalog_cover(service, kind, content_id):
     provider = app.state.get('linked_media', {}).get(service)
-    if provider is None or service not in request.identity.services:
+    if (provider is None or service not in request.identity.services
+            or not request.identity.can_access_service(service, request.shared_user)):
         abort(404)
     response = provider(kind, content_id, request.shared_user['id'], action='cover')
     response.headers['Cache-Control'] = 'no-store'
@@ -1224,6 +1225,7 @@ def search_page():
             "url": identity.service_url(key),
         }
         for key in SERVICE_DESCRIPTIONS if key in identity.services
+        and identity.can_access_service(key, request.shared_user)
     ]
     return render_template('search.html', services=services)
 

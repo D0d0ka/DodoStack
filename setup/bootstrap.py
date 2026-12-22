@@ -1,0 +1,58 @@
+"""Embedded by build_installers.py; materialize setup before invoking it."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import zlib
+
+BUNDLE = ''  # Replaced only in generated standalone installers.
+
+
+def install(root, bundle):
+    root = Path(root).resolve()
+    pending = []
+    for name, entry in bundle['files'].items():
+        path = root / name
+        if not path.is_relative_to(root) or any(parent.is_symlink() for parent in (path, *path.parents)):
+            raise ValueError(f'Unsafe setup destination: {name}')
+        content = entry['content'].encode('utf-8')
+        if path.exists():
+            existing = path.read_bytes()
+            if existing == content:
+                continue
+            if hashlib.sha256(existing).hexdigest() != entry['previous_sha256']:
+                raise ValueError(f'Setup will not overwrite local changes in {name}.')
+        pending.append((path, content))
+    # Older upstream checkouts do not yet have first-account admission. Carry
+    # that reviewed patch with the installer, and refuse incompatible sources.
+    patch = bundle['start_code_patch'].encode('utf-8')
+    command = ['git', '-c', 'apply.whitespace=nowarn', 'apply']
+    reverse = subprocess.run([*command, '--reverse', '--check'], input=patch, cwd=root, capture_output=True)
+    if reverse.returncode:
+        check = subprocess.run([*command, '--check'], input=patch, cwd=root, capture_output=True)
+        if check.returncode:
+            raise ValueError('This checkout has incompatible signup changes. Use a fresh DodoStack checkout with this installer.')
+        subprocess.run(command, input=patch, cwd=root, check=True)
+    for path, content in pending:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        descriptor, temporary = tempfile.mkstemp(prefix='.setup-bootstrap-', dir=path.parent)
+        try:
+            with os.fdopen(descriptor, 'wb') as output:
+                output.write(content)
+            os.chmod(temporary, 0o755 if path.suffix == '.sh' else 0o644)
+            os.replace(temporary, path)
+        finally:
+            Path(temporary).unlink(missing_ok=True)
+    print('Bundled setup and first-account code support are ready.', flush=True)
+
+
+if __name__ == '__main__':
+    try:
+        install(sys.argv[1], json.loads(zlib.decompress(base64.b64decode(BUNDLE))))
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f'Could not prepare setup: {error}', file=sys.stderr)
+        raise SystemExit(1)

@@ -67,7 +67,9 @@ try:
         assert all(label in content for label in (b'OpenRouter', b'GroqCloud', b'OpenCode Zen'))
         csrf[account] = re.search(rb'name="csrf-token" content="([^"]+)"', content).group(1).decode()
         assert headers['Cache-Control'] == 'no-store'
-    assert b'service-card' not in call('/')[1]  # admin-only service has no public card
+    assert b'service-card' in call('/')[1]
+    assert b'service-card' not in call('/', user=2)[1]
+    assert b'service-card' not in call('/', user=None)[1]
     assert call('/api/state', user=2)[0] == 403
     assert call('/api/projects', data={'name': 'bad'}, token=False)[0] == 400
     assert call('/api/projects', data={'name': 'bad'}, origin='https://wrong.invalid')[0] == 403

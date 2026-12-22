@@ -37,6 +37,7 @@ from dodo.servicestore import ServiceStore, StoreError, UntrustedService, Untrus
 from dodo.runtime import RESTART_EXIT, inherited_listener, maintenance_content
 from dodo.service_startup import ServiceStartup
 from dodo.environment import EnvironmentManager, EnvironmentError
+from dodo.setup_wizard import SetupWizard
 from dotenv import load_dotenv
 from werkzeug.exceptions import BadRequest, HTTPException, Forbidden
 from wsproto.events import AcceptConnection
@@ -102,6 +103,7 @@ updates = UpdateManager(BASE_DIR, os.environ.get("SOURCE", ""),
                         int(os.environ.get("DODO_UPDATE_CHECK_SECONDS", "3600")))
 servicestore = ServiceStore(BASE_DIR, updates)
 environment = EnvironmentManager(BASE_DIR, updates, inherited=LAUNCH_ENVIRONMENT)
+setup_wizard = SetupWizard(accounts, servicestore, os.environ)
 workspace = Application("workspace", static_dir=BASE_DIR / "static")
 BRAND_FILES = {"stack": BASE_DIR / "assets/server-icon.png",
                **{key: service.logo for key, service in SERVICES.items()}}
@@ -230,10 +232,11 @@ def host_routes(config, *, port=PORT, https=HTTPS, localhost_enabled=LOCALHOST_E
     for host, (domain, port, secure) in workspace_addresses.items():
         quick_tunnel = domain.endswith(".trycloudflare.com")
         services = {} if quick_tunnel else {
-            name: f"{name}.{domain}" for name, definition in SERVICES.items() if not definition.admin_only
+            name: f"{name}.{domain}" for name in SERVICES
         }
         identity = Identity(accounts, services, port, private=PRIVATE, workspace_host=host, secure=secure)
         identity.admin_tabs = admin_tabs
+        identity.setup_wizard = setup_wizard
         routes[host] = (identity, None)
         if host != domain:
             continue
@@ -261,12 +264,14 @@ environment.validate = lambda env: host_routes(env.get('DODO_WORKSPACE_HOSTS', '
     port=int(env.get('DODO_PORT', '8000')), https=env.get('DODO_HTTPS', 'false').strip().lower() in {'true', '1', 'yes', 'on'},
     localhost_enabled=env.get('DODO_LOCALHOST_ENABLED', 'true').strip().lower() in {'true', '1', 'yes', 'on'})
 CONTROL_PATHS = {
+    '/admin/setup-wizard', '/admin/setup-wizard/step', '/admin/setup-wizard/install',
     "/admin/connections",
     "/admin", "/admin/role", "/admin/password", "/admin/approve", "/admin/pending",
     "/admin/terms", "/admin/info", "/admin/review", "/admin/delete", "/account/password", "/account/email", "/account/profile",
     "/admin/updates", "/admin/updates/check", "/admin/updates/install",
     "/admin/servicestore", "/admin/servicestore/install",
     "/admin/servicestore/toggle", "/admin/servicestore/maintenance",
+    "/admin/servicestore/access",
     "/admin/servicestore/remove",
     "/admin/servicestore/check", "/admin/servicestore/source",
     "/admin/servicestore/update",
@@ -298,6 +303,8 @@ def control_panel(request, identity):
         return Response.text("Administrator access required.", 403)
     if path == '/admin/connections':
         return federation_ui.controls(request, identity, user)
+    if path.startswith('/admin/setup-wizard'):
+        return setup_wizard.controls(request, identity, user)
     if path.startswith('/admin/environment'):
         if not user['is_owner']:
             return Response.text('Owner access required.', 403)
@@ -375,6 +382,11 @@ def control_panel(request, identity):
                     if request.value('enabled') not in {'yes', 'no'}:
                         raise StoreError('Choose enable or disable.')
                     servicestore.start_activation(request.value('service'), request.value('enabled') == 'yes')
+                elif path == '/admin/servicestore/access':
+                    if request.value('admin_only') not in {'yes', 'no'}:
+                        raise StoreError('Choose admins only or all members.')
+                    servicestore.start_activation(request.value('service'), request.value('admin_only') == 'yes',
+                                                  setting='admin_only')
                 elif path == '/admin/servicestore/remove':
                     servicestore.start_remove(request.value('service'),
                                               confirmed=request.value('confirm_delete') == 'yes')
@@ -770,6 +782,8 @@ class DodoHandler(BaseHTTPRequestHandler):
             session = cookies.get(identity.service_session)
             user = identity.get_service_user(service, session.value if session else None)
             log.debug("Service gate service=%s authenticated=%s", service, bool(user))
+            if user and not identity.can_access_service(service, user):
+                return self.send_failure(403, detail='Administrator access required.')
             auth_pages = {"/login", "/signup", "/register", "/forgot-password"}
             if not user and not (self.command in {"GET", "HEAD"} and target.path.rstrip("/") in auth_pages):
                 if self.command not in {"GET", "HEAD"} or self.api:
@@ -835,6 +849,7 @@ class DodoHandler(BaseHTTPRequestHandler):
                 if now - checked[0] >= 1:
                     refreshed = identity.session_user(session, 'server' if admin else service)
                     if (not refreshed or refreshed['id'] != user['id'] or identity.account_destination(refreshed)
+                            or not identity.can_access_service(service, refreshed)
                             or (app.is_admin_endpoint(incoming.endpoint) and not can_admin(refreshed, service))):
                         return 1008
                     incoming.shared_user = refreshed
