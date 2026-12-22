@@ -68,7 +68,7 @@ index 40b5ceb..2b111dd 100644
              tabs['connections'] = ('Server connections', '/admin/connections')
 +            wizard = getattr(self, 'setup_wizard', None)
 +            if wizard:
-+                state = wizard.snapshot()
++                state = wizard.snapshot(user['id'])
 +                if not state['complete']:
 +                    tabs['setup-wizard'] = (f"Setup wizard ({state['count']}/{state['total']})", '/admin/setup-wizard')
          return tabs
@@ -91,7 +91,7 @@ index 40b5ceb..2b111dd 100644
 +                    response = self.complete_login(request, user, service, target, state,
 +                                                   version=authenticated["ver"] if mode == "login" else None)
 +                    wizard = getattr(self, 'setup_wizard', None)
-+                    if mode == 'signup' and not service and user.get('is_owner') and wizard and not wizard.snapshot()['complete']:
++                    if mode == 'signup' and not service and user.get('is_owner') and wizard and not wizard.snapshot(user['id'])['complete']:
 +                        response = redirect('/admin/setup-wizard')
 +                    return response
                  log.debug("Shared account %s rejected", mode)

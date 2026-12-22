@@ -23,11 +23,11 @@ Ctrl+C stops it. Existing configuration is never overwritten by fresh setup.
 The server port and enabling HTTPS are separate questions; selecting HTTPS never
 changes the chosen port.
 
-After the first owner signs up, **Admin → Setup wizard (0/6)** introduces the
-workspace, network access, domains, HTTPS, initial service installation and a
+After the first owner signs up, **Admin → Setup wizard (0/7)** introduces the
+workspace, network access, domains, HTTPS, 2FA for your own owner account, initial service installation and a
 skippable tour. Existing settings count automatically. You may defer recommendations
 and install services directly through the wizard using the normal Service Store.
-Progress survives restarts and is shared by owners. Once all six steps are completed
+Progress survives restarts and is shared by owners. Once all seven steps are completed
 or deferred, the tab disappears. Existing installations also get this optional tab.
 To add HTTPS later, stop DodoStack and run
 `.venv/bin/python setup/configure.py --configure-https` (Windows: use

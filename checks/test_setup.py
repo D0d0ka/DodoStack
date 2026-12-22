@@ -387,6 +387,30 @@ python.chmod(0o700)
             bootstrap.install(self.root, bundle)
         self.assertEqual(helper.read_text(), 'local customization')
 
+    def test_bootstrap_upgrades_clean_tracked_helpers_and_previous_wizard(self):
+        import base64
+        import zlib
+        checkout = self.root / 'previous-checkout'
+        checkout.mkdir()
+        copy_workspace(REPO, checkout, activate=False)
+        subprocess.run(['git', 'init', '-q', str(checkout)], check=True)
+        subprocess.run(['git', 'apply', '--reverse'], cwd=checkout,
+                       input=(REPO / 'setup/wizard_account.patch').read_bytes(), check=True)
+        (checkout / 'setup/configure.py').write_text('# Previous published setup helper\n')
+        subprocess.run(['git', 'add', '.'], cwd=checkout, check=True)
+        subprocess.run(['git', '-c', 'user.name=Setup fixture', '-c', 'user.email=setup@example.com',
+                        '-c', 'commit.gpgsign=false', 'commit', '-qm', 'previous wizard'], cwd=checkout, check=True)
+        spec = importlib.util.spec_from_file_location('setup_builder', REPO / 'setup/build_installers.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        namespace = {'__name__': 'fixture_bootstrap'}
+        exec(compile(builder.bootstrap_source(), '<trusted setup bootstrap>', 'exec'), namespace)
+        bundle = json.loads(zlib.decompress(base64.b64decode(namespace['BUNDLE'])))
+        namespace['install'](checkout, bundle)
+        namespace['install'](checkout, bundle)
+        self.assertEqual((checkout / 'dodo/auth.py').read_bytes(), (REPO / 'dodo/auth.py').read_bytes())
+        self.assertEqual((checkout / 'setup/configure.py').read_bytes(), (REPO / 'setup/configure.py').read_bytes())
+
 
 if __name__ == '__main__':
     unittest.main()

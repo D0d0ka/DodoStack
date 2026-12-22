@@ -25,7 +25,9 @@ def install(root, bundle):
             if existing == content:
                 continue
             if hashlib.sha256(existing).hexdigest() != entry['previous_sha256']:
-                raise ValueError(f'Setup will not overwrite local changes in {name}.')
+                tracked = subprocess.run(['git', 'show', f'HEAD:{name}'], cwd=root, capture_output=True)
+                if tracked.returncode or tracked.stdout.replace(b'\r\n', b'\n') != existing.replace(b'\r\n', b'\n'):
+                    raise ValueError(f'Setup will not overwrite local changes in {name}.')
         pending.append((path, content))
     # Older upstream checkouts do not yet have first-account admission. Carry
     # that reviewed patch with the installer, and refuse incompatible sources.
@@ -35,8 +37,17 @@ def install(root, bundle):
     if reverse.returncode:
         check = subprocess.run([*command, '--check'], input=patch, cwd=root, capture_output=True)
         if check.returncode:
-            raise ValueError('This checkout has incompatible signup changes. Use a fresh DodoStack checkout with this installer.')
-        subprocess.run(command, input=patch, cwd=root, check=True)
+            upgrade = bundle.get('upgrade_patch', '').encode('utf-8')
+            check_upgrade = subprocess.run([*command, '--check'], input=upgrade, cwd=root, capture_output=True)
+            if not upgrade or check_upgrade.returncode:
+                raise ValueError('This checkout has incompatible signup changes. Use a fresh DodoStack checkout with this installer.')
+            subprocess.run(command, input=upgrade, cwd=root, check=True)
+            verify = subprocess.run([*command, '--reverse', '--check'], input=patch, cwd=root, capture_output=True)
+            if verify.returncode:
+                subprocess.run([*command, '--reverse'], input=upgrade, cwd=root, check=True)
+                raise ValueError('This checkout has incompatible signup changes; the compatibility update was rolled back.')
+        else:
+            subprocess.run(command, input=patch, cwd=root, check=True)
     for path, content in pending:
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(prefix='.setup-bootstrap-', dir=path.parent)

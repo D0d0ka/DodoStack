@@ -2,7 +2,7 @@
 from contextlib import closing
 from ipaddress import ip_address
 
-from . import pages
+from . import pages, security_keys
 from .framework import Response, redirect, safe
 from .servicestore import StoreError
 
@@ -11,6 +11,7 @@ STEPS = (
     ('network', 'Connect your other devices'),
     ('domain', 'Give your workspace a domain'),
     ('https', 'Protect connections with HTTPS'),
+    ('two-factor', 'Protect your owner account with 2FA'),
     ('services', 'Install your first services'),
     ('tour', 'Learn your way around'),
 )
@@ -21,10 +22,18 @@ class SetupWizard:
         self.accounts, self.store, self.config = accounts, store, dict(config)
         with closing(accounts.connect()) as db, db:
             db.execute('CREATE TABLE IF NOT EXISTS setup_wizard (step TEXT PRIMARY KEY, status TEXT NOT NULL)')
+            db.execute('''CREATE TABLE IF NOT EXISTS setup_wizard_accounts (
+                account_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                step TEXT NOT NULL, status TEXT NOT NULL, PRIMARY KEY(account_id,step))''')
 
-    def snapshot(self):
+    def snapshot(self, user_id=None):
         with closing(self.accounts.connect()) as db:
             statuses = dict(db.execute('SELECT step,status FROM setup_wizard').fetchall())
+            statuses.pop('two-factor', None)
+            if user_id is not None:
+                row = db.execute("SELECT status FROM setup_wizard_accounts WHERE account_id=? AND step='two-factor'", (user_id,)).fetchone()
+                if row and row[0] == 'skipped':
+                    statuses['two-factor'] = 'skipped'
         host = self.config.get('DODO_HOST', '127.0.0.1').strip().lower()
         network = host not in {'localhost', '127.0.0.1', '::1', ''}
         domain = False
@@ -39,7 +48,8 @@ class SetupWizard:
         detected = {'network': network, 'domain': domain,
                     'https': self.config.get('DODO_HTTPS', 'false').lower() in {'true', '1', 'yes', 'on'} or any(
                         entry.strip().startswith('https://') for entry in self.config.get('DODO_WORKSPACE_HOSTS', '').split(',')),
-                    'services': bool(active)}
+                    'services': bool(active),
+                    'two-factor': user_id is not None and security_keys.required(self.accounts, user_id)}
         for step, done in detected.items():
             if done:
                 statuses[step] = 'done'
@@ -47,15 +57,21 @@ class SetupWizard:
         return dict(statuses=statuses, count=count, total=len(STEPS), complete=count == len(STEPS),
                     installed=installed, builtins=builtins, active=active, detected=detected)
 
-    def record(self, step, status):
+    def record(self, step, status, user_id=None):
         if step not in dict(STEPS) or status not in {'done', 'skipped'}:
             raise ValueError('Choose a valid setup step.')
-        if step in {'network', 'domain', 'https', 'services'} and status == 'done' and not self.snapshot()['detected'][step]:
+        if step == 'two-factor' and user_id is None:
+            raise ValueError('Sign in with your own owner account.')
+        if step in {'network', 'domain', 'https', 'services', 'two-factor'} and status == 'done' and not self.snapshot(user_id)['detected'][step]:
             raise ValueError('This setting is not enabled yet. Follow the guide, or choose to do it later.')
         with closing(self.accounts.connect()) as db, db:
-            for detected_step, detected_status in self.snapshot()['statuses'].items():
-                db.execute('INSERT OR IGNORE INTO setup_wizard(step,status) VALUES (?,?)', (detected_step, detected_status))
-            db.execute('INSERT OR REPLACE INTO setup_wizard(step,status) VALUES (?,?)', (step, status))
+            for detected_step, detected_status in self.snapshot(user_id)['statuses'].items():
+                if detected_step != 'two-factor':
+                    db.execute('INSERT OR IGNORE INTO setup_wizard(step,status) VALUES (?,?)', (detected_step, detected_status))
+            if step == 'two-factor':
+                db.execute('INSERT OR REPLACE INTO setup_wizard_accounts(account_id,step,status) VALUES (?,?,?)', (user_id, step, status))
+            else:
+                db.execute('INSERT OR REPLACE INTO setup_wizard(step,status) VALUES (?,?)', (step, status))
 
     def controls(self, request, identity, user):
         if not user.get('approved') or not user.get('is_owner'):
@@ -66,7 +82,7 @@ class SetupWizard:
         token = identity.form_token(request)
         if request.method == 'POST' and not identity.valid_form(request, token):
             return Response.text('Invalid security token.', 403)
-        if self.snapshot()['complete']:
+        if self.snapshot(user['id'])['complete']:
             return redirect('/admin')
         message, status = '', 200
         if request.method == 'POST':
@@ -76,11 +92,11 @@ class SetupWizard:
                     return redirect('/admin/servicestore/maintenance')
                 if any(len(request.form.get(key, [])) != 1 for key in ('step', 'status')):
                     raise ValueError('Submit one setup step at a time.')
-                self.record(request.value('step'), request.value('status'))
+                self.record(request.value('step'), request.value('status'), user['id'])
                 return redirect('/admin/setup-wizard')
             except (ValueError, StoreError) as error:
                 message, status = str(error), 400
-        state = self.snapshot()
+        state = self.snapshot(user['id'])
         response = Response.html(render(state, identity.allowed_admin_tabs(user), token, user['username'], message), status)
         response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'strict-origin', 'X-Frame-Options': 'DENY'})
         return response
@@ -90,7 +106,7 @@ GUIDES = {
     'welcome': '''<p>DodoStack brings your services together with one shared account. You choose which services to install;
     each keeps its own data. This guide helps you connect devices, secure access and find your first services.</p>
     <p>Changes to network settings are optional. Keep this installation local if that suits you.
-    Progress is shared by the installation's owners and survives restarts.</p>''',
+    Installation progress is shared by owners and survives restarts. The 2FA step applies to your own account.</p>''',
     'network': '''<p>Recommended for use from a phone or another computer: allow connections on all network interfaces.</p>
     <details><summary>How to enable network access</summary><ol>
     <li>Open <a href="/admin/environment?target=stack">Environment → DodoStack</a>.</li>
@@ -121,6 +137,16 @@ GUIDES = {
     Manual DNS validation can ask for new TXT records; no renewal scheduler is installed.</li></ol>
     <p>Alternatively configure TLS at your reverse proxy and register its HTTPS browser address in Environment.
     A publicly trusted certificate cannot be issued for localhost.</p></details>''',
+    'two-factor': '''<p>Recommended: require your password and a passkey or security key for new sign-ins to your owner account.</p>
+    <p><a class="button primary" href="/account/profile#passkeys-heading">Set up 2FA for my account</a></p>
+    <details><summary>How to enable two-factor authentication</summary><ol>
+    <li>Open your profile using the button above, on HTTPS or localhost.</li>
+    <li>Under Passkeys, add a passkey on your device, phone or password manager, or register a physical security key.
+    Confirm using your current password and the browser prompt.</li>
+    <li>Add a spare method if possible. Then expand Enable 2FA, enter your current password and select Enable.</li>
+    <li>Return to this wizard. This step completes automatically when 2FA is enabled for your account.</li></ol>
+    <p>Adding a passkey alone does not enable 2FA. Keep a backup sign-in method: resetting your password does not remove 2FA.
+    Each owner sets up their own 2FA; another owner's setting does not complete this step for you.</p></details>''',
     'services': '''<p>Choose your first service below. Installation uses the Service Store and restarts DodoStack;
     return to this tab afterwards to install more. Existing services and their data are preserved.</p>
     <p>Examples: Todo for tasks, DodoMail for mail, Dodo TV for video, and DodoMusic for music.

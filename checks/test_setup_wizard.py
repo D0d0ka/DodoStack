@@ -21,16 +21,18 @@ class WizardTests(unittest.TestCase):
         self.identity = Identity(self.accounts, {}, 8000)
         self.identity.admin_tabs = {}
         self.identity.setup_wizard = self.wizard
-        self.owner = dict(is_owner=True, approved=True, username='owner')
+        account = self.accounts.register('owner', 'fixture-password', 'owner@example.com', birth_date='2000-01-01',
+                                         first_name='Test', last_name='Owner', dmail_local='owner', approved=True)
+        self.owner = dict(id=account['id'], is_owner=True, approved=True, username='owner')
 
     def test_progress_visible_only_to_owner_and_disappears_permanently(self):
         self.assertIn('setup-wizard', self.identity.allowed_admin_tabs(self.owner))
         self.assertNotIn('setup-wizard', self.identity.allowed_admin_tabs(dict(is_owner=False, approved=True)))
         for step, _ in STEPS:
-            self.wizard.record(step, 'done' if step == 'welcome' else 'skipped')
-        self.assertTrue(self.wizard.snapshot()['complete'])
+            self.wizard.record(step, 'done' if step == 'welcome' else 'skipped', self.owner['id'])
+        self.assertTrue(self.wizard.snapshot(self.owner['id'])['complete'])
         reopened = SetupWizard(self.accounts, self.store, {})
-        self.assertTrue(reopened.snapshot()['complete'])
+        self.assertTrue(reopened.snapshot(self.owner['id'])['complete'])
         self.assertNotIn('setup-wizard', self.identity.allowed_admin_tabs(self.owner))
 
     def test_configuration_detected_and_completed_progress_survives_changes(self):
@@ -39,9 +41,10 @@ class WizardTests(unittest.TestCase):
         self.assertEqual(self.wizard.snapshot()['count'], 4)
         self.wizard.record('welcome', 'done')
         self.wizard.record('tour', 'skipped')
+        self.wizard.record('two-factor', 'skipped', self.owner['id'])
         self.wizard.config = {}
         self.store.catalog.return_value = ({}, {})
-        self.assertTrue(self.wizard.snapshot()['complete'])
+        self.assertTrue(self.wizard.snapshot(self.owner['id'])['complete'])
 
     def test_cannot_claim_unconfigured_recommendation_is_done(self):
         for step in ('network', 'domain', 'https', 'services'):
@@ -74,6 +77,21 @@ class WizardTests(unittest.TestCase):
         self.assertIn('Skip tour', html)
         self.assertIn('name="csrf"', html)
         self.assertIn('<progress', html)
+
+    def test_2fa_detection_and_deferral_are_scoped_to_the_current_owner(self):
+        from contextlib import closing
+        other = self.accounts.register('other', 'fixture-password', 'other@example.com', birth_date='2000-01-01',
+                                       first_name='Other', last_name='Owner', dmail_local='other', approved=True)
+        with self.assertRaises(ValueError):
+            self.wizard.record('two-factor', 'done', self.owner['id'])
+        with closing(self.accounts.connect()) as db, db:
+            db.execute('INSERT INTO security_key_settings(user_id,required) VALUES (?,1)', (self.owner['id'],))
+        self.assertEqual(self.wizard.snapshot(self.owner['id'])['statuses']['two-factor'], 'done')
+        self.assertNotIn('two-factor', self.wizard.snapshot(other['id'])['statuses'])
+        self.wizard.record('two-factor', 'skipped', other['id'])
+        self.assertEqual(self.wizard.snapshot(other['id'])['statuses']['two-factor'], 'skipped')
+        self.assertEqual(self.wizard.snapshot(self.owner['id'])['statuses']['two-factor'], 'done')
+        self.assertIn('Set up 2FA for my account', render(self.wizard.snapshot(self.owner['id']), {}, 'csrf', 'owner'))
 
     def test_reverse_proxy_https_is_recognized(self):
         self.wizard.config = dict(DODO_WORKSPACE_HOSTS='https://dodo.example.com:8000')

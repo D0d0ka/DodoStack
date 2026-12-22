@@ -16,7 +16,8 @@ def bootstrap_source():
     for name in FILES:
         files[name] = dict(content=(ROOT / name).read_text(encoding='utf-8'),
                            previous_sha256=hashlib.sha256(b'').hexdigest())
-    bundle = dict(files=files, start_code_patch=(ROOT / 'setup/start_code.patch').read_text(encoding='utf-8'))
+    bundle = dict(files=files, start_code_patch=(ROOT / 'setup/start_code.patch').read_text(encoding='utf-8'),
+                  upgrade_patch=(ROOT / 'setup/wizard_account.patch').read_text(encoding='utf-8'))
     encoded = base64.b64encode(zlib.compress(json.dumps(bundle, sort_keys=True).encode(), 9)).decode('ascii')
     source = (ROOT / 'setup/bootstrap.py').read_text(encoding='utf-8')
     return source.replace("BUNDLE = ''", f"BUNDLE = {encoded!r}")

@@ -1,0 +1,22 @@
+diff --git a/dodo/auth.py b/dodo/auth.py
+index b86dce8..037b2b3 100644
+--- a/dodo/auth.py
++++ b/dodo/auth.py
+@@ -696,7 +696,7 @@ class Identity:
+             tabs['connections'] = ('Server connections', '/admin/connections')
+             wizard = getattr(self, 'setup_wizard', None)
+             if wizard:
+-                state = wizard.snapshot()
++                state = wizard.snapshot(user['id'])
+                 if not state['complete']:
+                     tabs['setup-wizard'] = (f"Setup wizard ({state['count']}/{state['total']})", '/admin/setup-wizard')
+         return tabs
+@@ -977,7 +977,7 @@ class Identity:
+                     response = self.complete_login(request, user, service, target, state,
+                                                    version=authenticated["ver"] if mode == "login" else None)
+                     wizard = getattr(self, 'setup_wizard', None)
+-                    if mode == 'signup' and not service and user.get('is_owner') and wizard and not wizard.snapshot()['complete']:
++                    if mode == 'signup' and not service and user.get('is_owner') and wizard and not wizard.snapshot(user['id'])['complete']:
+                         response = redirect('/admin/setup-wizard')
+                     return response
+                 log.debug("Shared account %s rejected", mode)

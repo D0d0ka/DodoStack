@@ -49,13 +49,13 @@ try:
     assert status == 303 and headers['Location'] == '/admin/setup-wizard'
     assert call('/admin')[0] == 200
     status, page, _ = call('/admin/setup-wizard')
-    assert status == 200 and 'Setup wizard (0/6)' in page
+    assert status == 200 and 'Setup wizard (0/7)' in page
     wizard_csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
     assert call('/admin/setup-wizard/step', dict(step='welcome', status='done'))[0] == 403
     assert call('/admin/setup-wizard/install', dict(csrf=wizard_csrf, service='todo'))[0] == 400  # No restart in fixture.
     assert call('/admin/setup-wizard/step', dict(csrf=wizard_csrf, step='welcome', status='done'))[0] == 303
-    assert 'Setup wizard (1/6)' in call('/admin')[1]
-    for step in ('network', 'domain', 'https', 'services', 'tour'):
+    assert 'Setup wizard (1/7)' in call('/admin')[1]
+    for step in ('network', 'domain', 'https', 'two-factor', 'services', 'tour'):
         assert call('/admin/setup-wizard/step', dict(csrf=wizard_csrf, step=step, status='skipped'))[0] == 303
     assert 'Setup wizard (' not in call('/admin')[1]
     assert call('/admin/setup-wizard')[2]['Location'] == '/admin'
