@@ -113,32 +113,21 @@ def inherited_listener(server, descriptor):
 def worker_listener():
     """Receive the parent's listener without treating Windows sockets as FDs."""
     if os.environ.get('_DODO_SHARED_LISTENER') == '1':
-        descriptor = _ready_descriptor()
-        if descriptor is None:
-            raise RuntimeError('Windows worker readiness pipe is unavailable')
-        # WSADuplicateSocket must not run while the target interpreter is still
-        # initializing Winsock/its handle table. Request it from the live worker.
-        os.write(descriptor, b'S')
         payload = sys.stdin.buffer.readline(16384)
         return socket.fromshare(base64.b64decode(payload.strip(), validate=True))
     return int(os.environ['_DODO_WORKER_FD'])
 
 
-def _ready_descriptor():
+def notify_ready():
     handle = os.environ.pop('_DODO_READY_HANDLE', None)
     if handle is not None:
         import msvcrt
         descriptor = msvcrt.open_osfhandle(int(handle), os.O_WRONLY)
-        os.environ['_DODO_READY_FD'] = str(descriptor)
-    value = os.environ.get('_DODO_READY_FD')
-    return int(value) if value is not None else None
-
-
-def notify_ready():
-    descriptor = _ready_descriptor()
-    if descriptor is None:
-        return
-    os.environ.pop('_DODO_READY_FD', None)
+    else:
+        value = os.environ.pop('_DODO_READY_FD', None)
+        if value is None:
+            return
+        descriptor = int(value)
     try:
         os.write(descriptor, b'1')
     finally:
@@ -152,6 +141,12 @@ def spawn_worker(root, listener, notify):
         env['_DODO_READY_FD'] = str(notify)
         return subprocess.Popen(command, cwd=root, env=env, pass_fds=(listener.fileno(), notify))
     import msvcrt
+    if sys.prefix != sys.base_prefix:
+        # Match multiprocessing.popen_spawn_win32: the Windows venv executable
+        # redirects to another process. Its Popen.pid cannot receive sockets for
+        # that interpreter. Bypass the redirector while retaining venv identity.
+        command[0] = sys._base_executable
+        env['__PYVENV_LAUNCHER__'] = sys.executable
     handle = msvcrt.get_osfhandle(notify)
     startup = subprocess.STARTUPINFO()
     startup.lpAttributeList = {'handle_list': [handle]}
@@ -165,6 +160,8 @@ def spawn_worker(root, listener, notify):
     try:
         from .windows_process import contain_worker
         contain_worker(worker)
+        worker.stdin.write(base64.b64encode(listener.share(worker.pid)) + b'\n')
+        worker.stdin.close()
     except BaseException:
         try:
             worker.stdin.close()
@@ -175,30 +172,18 @@ def spawn_worker(root, listener, notify):
     return worker
 
 
-def wait_for_worker(worker, ready, timeout=180, *, listener=None):
+def wait_for_worker(worker, ready, timeout=180):
     # Windows select() accepts sockets only, not the readiness pipe.
     finished = Event()
     result = []
     def read_ready():
         try:
-            message = os.read(ready, 1)
-            if message == b'S' and listener is not None and worker.stdin is not None:
-                # The worker now owns a live Winsock context. Only duplicate
-                # for its PID after this explicit request, not after Popen.
-                worker.stdin.write(base64.b64encode(listener.share(worker.pid)) + b'\n')
-                worker.stdin.close()
-                message = os.read(ready, 1)
-            result.append(message == b'1')
+            result.append(os.read(ready, 1) == b'1')
         except (OSError, ValueError):
             log.exception('Could not complete application listener handoff')
             result.append(False)
         finally:
             os.close(ready)
-            if listener is not None and worker.stdin is not None:
-                try:
-                    worker.stdin.close()
-                except (OSError, ValueError):
-                    pass
             finished.set()
     Thread(target=read_ready, daemon=True).start()
     deadline = time.monotonic() + timeout
@@ -359,7 +344,7 @@ def supervise(root):
                 raise
             finally:
                 os.close(notify)
-            booted = wait_for_worker(worker, ready, listener=listener)
+            booted = wait_for_worker(worker, ready)
             if not booted:
                 log.error('Application worker did not report readiness; stopping failed worker')
                 if worker.poll() is None:

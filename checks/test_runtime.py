@@ -1,10 +1,12 @@
 """Portable supervisor handoff and bounded startup, without personal stores."""
 import base64
+import json
 from io import BytesIO
 import os
 from pathlib import Path
 import socket
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -96,10 +98,13 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(startup.lpAttributeList, {'handle_list': [789]})
         self.assertEqual(kwargs['env']['_DODO_READY_HANDLE'], '789')
         self.assertEqual(kwargs['env']['PYTHONUNBUFFERED'], '1')
-        listener.share.assert_not_called()
+        listener.share.assert_called_once_with(123)
         contain.assert_called_once_with(worker)
-        worker.stdin.write.assert_not_called()
-        worker.stdin.close.assert_not_called()
+        worker.stdin.write.assert_called_once_with(base64.b64encode(b'shared-socket') + b'\n')
+        worker.stdin.close.assert_called_once()
+        if sys.prefix != sys.base_prefix:
+            self.assertEqual(popen.call_args.args[0][0], sys._base_executable)
+            self.assertEqual(kwargs['env']['__PYVENV_LAUNCHER__'], sys.executable)
         self.assertEqual(inherit.call_args_list[0].args, (789, True))
         self.assertEqual(inherit.call_args_list[1].args, (789, False))
 
@@ -112,23 +117,47 @@ class RuntimeTests(unittest.TestCase):
                  patch.object(sys, 'stdin', stream), \
                  patch.object(socket, 'fromshare', return_value='listener', create=True) as receive:
                 self.assertEqual(runtime.worker_listener(), 'listener')
-                self.assertEqual(os.read(ready, 1), b'S')
                 receive.assert_called_once_with(b'shared-socket')
                 runtime.notify_ready()
             self.assertEqual(os.read(ready, 1), b'1')
         finally:
             os.close(ready)
 
-    def test_listener_is_shared_only_after_the_worker_requests_it(self):
-        ready, notify = os.pipe()
-        worker = Mock(pid=123, poll=lambda: None)
-        listener = Mock()
-        listener.share.return_value = b'shared-socket'
-        os.write(notify, b'S1')
-        os.close(notify)
-        self.assertTrue(runtime.wait_for_worker(worker, ready, timeout=1, listener=listener))
-        listener.share.assert_called_once_with(123)
-        worker.stdin.write.assert_called_once_with(base64.b64encode(b'shared-socket') + b'\n')
+    @unittest.skipUnless(sys.platform == 'win32', 'Requires native Windows process identity')
+    def test_windows_worker_pid_is_the_interpreter_and_keeps_venv(self):
+        with tempfile.TemporaryDirectory() as temporary, runtime.open_listener(('127.0.0.1', 0)) as listener:
+            root = Path(temporary)
+            (root / 'server.py').write_text('''
+import json, os, sys, time
+from pathlib import Path
+from dodo.runtime import worker_listener, notify_ready
+listener = worker_listener()
+listener.getsockname()
+Path('identity.json').write_text(json.dumps(dict(pid=os.getpid(), prefix=sys.prefix, executable=sys.executable)))
+notify_ready()
+time.sleep(.5)
+listener.close()
+''', encoding='utf-8')
+            ready, notify = os.pipe()
+            try:
+                with patch.dict(os.environ, {'PYTHONPATH': str(Path(__file__).resolve().parents[1])}):
+                    worker = runtime.spawn_worker(root, listener, notify)
+            except BaseException:
+                os.close(ready)
+                raise
+            finally:
+                os.close(notify)
+            try:
+                self.assertTrue(runtime.wait_for_worker(worker, ready, timeout=10))
+                self.assertEqual(worker.wait(timeout=10), 0)
+                identity = json.loads((root / 'identity.json').read_text())
+                self.assertEqual(identity['pid'], worker.pid)
+                self.assertEqual(os.path.normcase(identity['prefix']), os.path.normcase(sys.prefix))
+                self.assertEqual(os.path.normcase(identity['executable']), os.path.normcase(sys.executable))
+            finally:
+                if worker.poll() is None:
+                    worker.kill()
+                    worker.wait()
 
     def test_readiness_and_eof_work_without_select_on_pipes(self):
         for content, expected in ((b'1', True), (b'', False)):
