@@ -21,7 +21,7 @@
     <aside>
       <p class="address">{{ address }}</p>
       <a class="button primary compose" href="{{ url_for('compose') }}">Compose</a>
-      <a class="button" href="{{ url_for('contacts') }}">External contacts</a>
+      <a class="button" href="{{ url_for('contacts') }}">External servers</a>
       <nav aria-label="Mail folders">
         {% for key, label in folders.items() %}
           <a href="{{ url_for('inbox', folder=key) }}"{% if key == folder %} aria-current="page"{% endif %}>

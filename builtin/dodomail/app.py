@@ -296,23 +296,9 @@ def respond_to_invitation(accounts, message_id, action):
             WHERE id=? AND recipient_id=?""", (status, message_id, current_user.id))
 
 
-@app.route("/contacts", methods=("GET", "POST"))
+@app.get("/contacts")
 @require_login
 def contacts():
-    error = ""
-    with closing(request.identity.accounts.connect()) as db, db:
-        if request.method == "POST":
-            verify_form_token()
-            db.execute("BEGIN IMMEDIATE")
-            try:
-                action = request.form.get("action")
-                if action not in {"allow", "remove"}:
-                    abort(400)
-                federation.contact(db, current_user.id, request.form.get("address", ""), action == "allow")
-            except federation.FederationError as exc:
-                error = str(exc)
-            else:
-                return redirect(url_for("contacts"), 303)
-        rows = db.execute("SELECT address FROM federation_contacts WHERE account_id=? ORDER BY address", (current_user.id,)).fetchall()
+    with closing(request.identity.accounts.connect()) as db:
         peers = db.execute("SELECT authority,local_authority FROM federation_peers WHERE enabled=1 AND mail_enabled=1 ORDER BY authority").fetchall()
-        return render_template("contacts.html", contacts=rows, peers=peers, error=error), 400 if error else 200
+        return render_template("contacts.html", peers=peers)

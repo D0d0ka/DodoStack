@@ -40,8 +40,6 @@ class FederationTests(unittest.TestCase):
         for store, remote, token in ((self.a,'b.example.org',self.keyb),(self.b,'a.example.org',self.keya)):
             with closing(store.connect()) as db, db:
                 db.execute('UPDATE federation_peers SET outgoing_token=?,enabled=1 WHERE authority=?',(token,remote))
-        self.allow(self.a,self.alice,'bob@b.example.org')
-        self.allow(self.b,self.bob,'alice@a.example.org')
 
     def register(self, store, name):
         return store.register(name,'fixture-password',name+'@example.com',birth_date='2000-01-01',
@@ -50,10 +48,6 @@ class FederationTests(unittest.TestCase):
     def pair(self,store,remote,local):
         with closing(store.connect()) as db,db:
             return f.pair(db,remote,local)
-
-    def allow(self,store,who,addr,allow=True):
-        with closing(store.connect()) as db,db:
-            f.contact(db,who,addr,allow)
 
     def payload(self,**kwargs):
         return dict(id='a'*32,sender='alice@a.example.org',recipient='bob@b.example.org',subject='Hello',body='Private text',created=str(int(time.time()))) | kwargs
@@ -81,15 +75,14 @@ class FederationTests(unittest.TestCase):
         with self.assertRaises(f.FederationError):
             f.send(self.a,self.alice,retry_id=row['id'])
 
-    def test_identity_consent_revocation_and_destination(self):
+    def test_identity_connection_revocation_and_destination(self):
         self.assertEqual(self.receive(key='x'*43),403)
         self.assertEqual(self.receive(self.payload(sender='owner@evil.example.org')),403)
         self.assertEqual(self.receive(self.payload(recipient='bob@evil.example.org')),403)
-        self.assertEqual(self.receive(self.payload(recipient='other@b.example.org')),403)
+        self.assertEqual(self.receive(self.payload(recipient='other@b.example.org', id='b'*32)),200)
+        self.assertEqual(self.receive(self.payload(recipient='missing@b.example.org')),403)
         self.assertEqual(self.receive(self.payload(recipient='support@b.example.org')),429)
-        self.allow(self.b,self.bob,'alice@a.example.org',False)
-        self.assertEqual(self.receive(),403)
-        self.allow(self.b,self.bob,'alice@a.example.org')
+        self.assertEqual(self.receive(),200)
         with closing(self.b.connect()) as db,db:
             db.execute('UPDATE federation_peers SET enabled=0')
         self.assertEqual(self.receive(),403)
@@ -115,9 +108,11 @@ class FederationTests(unittest.TestCase):
             db.execute("UPDATE user_mail SET delivery_status='discarded',body='' WHERE id=1")
             f.storage(db,self.bob)
 
-    def test_contacts_and_sender_isolation(self):
+    def test_connected_servers_and_sender_isolation(self):
+        with patch.object(f,'transmit',return_value=True):
+            self.assertTrue(f.send(self.a,self.alice,'newcontact@b.example.org','hi','body'))
         with self.assertRaises(f.FederationError):
-            f.send(self.a,self.alice,'unknown@b.example.org','hi','body')
+            f.send(self.a,self.alice,'unknown@unconnected.example.org','hi','body')
         with closing(self.b.connect()) as db:
             self.assertFalse(db.execute('SELECT 1 FROM federation_contacts WHERE account_id=?',(self.other,)).fetchone())
         with closing(self.a.connect()) as db,db:
@@ -305,11 +300,10 @@ class FederationTests(unittest.TestCase):
                 self.assertEqual(status, 200, body)
                 status, body = call(here, '/contacts', user='member', service=True)
                 self.assertEqual(status, 200, body)
-                csrf = re.search(rb'name="csrf_token" value="([^"]+)"', body)[1].decode()
-                here['csrf'] = csrf
-                status, body = call(here, '/contacts', user='member', service=True, data=dict(
-                    csrf_token=csrf, action='allow', address='member@localhost:'+str(there['port'])))
-                self.assertEqual(status, 303, body)
+                self.assertNotIn(b'Allow contact', body)
+                status, body = call(here, '/compose', user='member', service=True)
+                self.assertEqual(status, 200, body)
+                here['csrf'] = re.search(rb'name="csrf_token" value="([^"]+)"', body)[1].decode()
 
             for i in range(6):
                 status, body = call(first, '/compose', user='member', service=True, data=dict(

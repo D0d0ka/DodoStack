@@ -17,13 +17,16 @@ sessions=[server.accounts.issue(dict(sub=u['id'],name=u['username'],aud='server'
 httpd=server.DodoServer(('127.0.0.1',0),None)
 thread=threading.Thread(target=httpd.serve_forever,daemon=True);thread.start()
 jars=[SimpleCookie() for _ in users]
+tickets = {(i, audience): server.accounts.issue(dict(sub=u['id'], name=u['username'],
+    aud=audience, ver=server.accounts.session_version(u['id']), exp=int(time.time())+600))
+    for i, u in enumerate(users) for audience in ('server', 'dodomail')}
 
 def call(path,who=None,data=None,headers=None,host='a.example.org'):
     h={'Host':host}
     if who is not None:
         audience='dodomail' if host.startswith('dodomail.') else 'server'
         u=users[who]
-        ticket=server.accounts.issue(dict(sub=u['id'],name=u['username'],aud=audience,ver=server.accounts.session_version(u['id']),exp=int(time.time())+600))
+        ticket=tickets[(who, audience)]
         cookie_name=identity.service_session if audience=='dodomail' else identity.main_session
         h['Cookie']=cookie_name+'='+ticket+'; '+'; '.join(f'{k}={v.value}' for k,v in jars[who].items())
         h['Origin']='https://'+host
@@ -59,15 +62,13 @@ try:
     assert call(f.PATH,data={})[0]==401
     payload=dict(id='a'*32,created=str(int(time.time())),sender='bob@b.example.org',recipient='member@a.example.org',subject='Remote subject',body='Remote body')
     auth={'Authorization':'Bearer '+key}
-    assert call(f.PATH,data=payload,headers=auth)[0]==403
+    assert call(f.PATH,data=payload,headers=auth)[0]==200
     host='dodomail.a.example.org'
     assert call('/contacts',host=host)[0]==303
-    assert call('/contacts',1,data={},host=host)[0]==400
+    assert call('/contacts',1,data={},host=host)[0]==405
     status,body,_=call('/contacts',1,host=host)
     assert status==200,(status,body)
-    contact_csrf=re.search(rb'name="csrf_token" value="([^"]+)"',body)[1].decode()
-    assert call('/contacts',1,dict(csrf_token=contact_csrf,action='allow',address='bob@b.example.org'),host=host)[0]==303
-    assert b'bob@b.example.org' not in call('/contacts',2,host=host)[1]
+    assert b'Allow contact' not in body
     assert call(f.PATH,data=payload,headers=auth)[0]==200
     assert call(f.PATH,data=payload,headers=auth)[0]==200
     status,body,_=call('/',1,host=host)
@@ -78,11 +79,10 @@ try:
     assert call('/mail/'+str(msg),2,host=host)[0]==404
     status,body,_=call('/mail/'+str(msg),1,host=host)
     assert status==200 and b'Remote body' in body
-    assert call('/contacts',1,dict(csrf_token=contact_csrf,action='remove',address='bob@b.example.org'),host=host)[0]==303
     payload['id']='b'*32
-    assert call(f.PATH,data=payload,headers=auth)[0]==403
-    # Sending through normal composer, with identity fixed by the shared session.
-    assert call('/contacts',1,dict(csrf_token=contact_csrf,action='allow',address='bob@b.example.org'),host=host)[0]==303
+    assert call(f.PATH,data=payload,headers=auth)[0]==200
+    payload['id']='c'*32
+    # Sending needs only the owner-enabled connection.
     _,body,_=call('/compose',1,host=host)
     compose_csrf=re.search(rb'name="csrf_token" value="([^"]+)"',body)[1].decode()
     captured=[]
@@ -102,6 +102,6 @@ try:
     assert call('/admin/connections',0,{'csrf':csrf,'remote':'b.example.org','action':'enable','outgoing':'x'*43})[0]==200
     assert call(f.PATH,data=payload,headers=auth)[0]==403
     assert call(f.PATH,data=payload,headers={'Authorization':'Bearer '+replacement})[0]==200
-    print('HTTP owner, CSRF, pairing, contacts, mail isolation, compose, revocation and key rotation checks passed')
+    print('HTTP owner, CSRF, pairing, automatic contacts, mail isolation, compose, revocation and key rotation checks passed')
 finally:
     httpd.shutdown();httpd.server_close();thread.join()

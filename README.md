@@ -616,9 +616,9 @@ one profile would overwrite each other's sign-in cookies.
 
 On the first owner's **Server connections** page add `localhost:8001`; on the
 second add `localhost:8000`. Exchange the receive keys and enable both sides.
-Then allow contacts such as `kaur@localhost:8001` on the first instance and
-`mari@localhost:8000` on the second, matching the actual users' local DodoMail
-names. Compose messages using these full addresses. `kaur@dmail` still refers
+All contacts on the connected server are now allowed automatically. Compose
+messages to addresses such as `kaur@localhost:8001` or `mari@localhost:8000`,
+matching the actual users' local DodoMail names. `kaur@dmail` still refers
 only to the current instance.
 
 `DODO_FEDERATION_LOCAL_TEST` defaults to `false` and requires a restart after
@@ -627,22 +627,24 @@ outbound connections pinned directly to `127.0.0.1`. Incoming HTTP transport
 and local owner pairing require a loopback client and the matching workspace
 Host and port. Other private IPs/hostnames remain blocked; public peers still
 require verified HTTPS. Local and public peers cannot be paired together.
-Keys, contact permissions, ownership, CSRF, quotas and replay protection remain
+Keys, server permissions, ownership, CSRF, quotas and replay protection remain
 active. The root setting is read before service dotenvs. Set it back to `false`
 and restart when finished; saved local connections then stop working.
 
-In DodoMail, open **External contacts** and allow the exact remote address,
-for example `kaur@anotherdodostack.duckdns.org:8000`. Both users must allow each
-other before exchanging mail. `kaur@dmail` remains local. The remote owner must
-also have enabled the server connection. Removing a contact blocks new mail;
-there are no unsolicited contact invitations. Support and announcements remain
-local. The connection screen shows which public address domain your contacts
-must use; do not use the DodoMail service subdomain as the workspace endpoint.
+In DodoMail, **External servers** lists the connections enabled by the owner.
+All users on those connected servers can exchange mail automatically; individual
+contact approval is not required. Use a full address such as
+`kaur@anotherdodostack.duckdns.org:8000`. `kaur@dmail` remains local.
+Both owners must enable the connection. Disabling it blocks new external mail.
+Support and announcements remain local. The connection screen shows which
+address domain to use; use the workspace hostname rather than the DodoMail
+service subdomain. Existing saved contact approvals are retained as legacy data
+but no longer control delivery.
 
 External mail has persistent limits in each direction: 5 messages/minute and
 100/day per sender, 30/minute per peer, 100/day per recipient, and 120/minute or
 2,000/day server-wide. Windows use UTC minute/day boundaries. Each user can
-allow 100 contacts and store 1,000 external messages, with subjects up to 200
+store 1,000 external messages, with subjects up to 200
 characters and bodies up to 12,000. Permanent deletion from Sent or Trash frees
 the storage allowance and clears the content; a small delivery receipt remains
 for up to seven days, until the next accepted external delivery. Failed or
@@ -658,8 +660,8 @@ public IP addresses and do not follow redirects. Reverse proxies must forward
 Authorization and preserve Host. A custom port such as 8000 must itself provide
 HTTPS. This is server-to-server transport encryption; both server owners can
 access mail stored on their servers. A trusted remote server can assert its own
-users' identities, so contact permission does not guarantee that its owner will
-never send unwanted messages. Revoke contacts or the connection when needed.
+users' identities. All users on a connected server may send mail within the
+limits. Disable the connection if that server sends unwanted messages.
 Backups of the shared account database include connection credentials and must
 remain private.
 

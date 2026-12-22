@@ -88,6 +88,7 @@ def initialize(db):
         authority TEXT PRIMARY KEY, local_authority TEXT NOT NULL,
         incoming_hash TEXT NOT NULL UNIQUE, outgoing_token TEXT NOT NULL DEFAULT '',
         enabled INTEGER NOT NULL DEFAULT 0, mail_enabled INTEGER NOT NULL DEFAULT 1)''')
+    # Legacy contact approvals are retained for existing installations, but no longer gate mail.
     db.execute('''CREATE TABLE IF NOT EXISTS federation_contacts (
         account_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
         address TEXT NOT NULL, PRIMARY KEY(account_id,address))''')
@@ -113,19 +114,6 @@ def pair(db, remote, local):
     db.execute('INSERT INTO federation_peers(authority,local_authority,incoming_hash) VALUES (?,?,?)',
                (remote, local, hashlib.sha256(token.encode()).hexdigest()))
     return token
-
-
-def contact(db, account_id, value, allow):
-    value = address(value)
-    if not allow:
-        db.execute('DELETE FROM federation_contacts WHERE account_id=? AND address=?', (account_id,value))
-        return
-    peer = value.split('@')[1]
-    if not db.execute('SELECT 1 FROM federation_peers WHERE authority=? AND enabled=1 AND mail_enabled=1', (peer,)).fetchone():
-        raise FederationError('The owner must first enable this server connection.')
-    if db.execute('SELECT count(*) FROM federation_contacts WHERE account_id=?', (account_id,)).fetchone()[0] >= 100:
-        raise FederationError('The 100-contact limit has been reached.')
-    db.execute('INSERT OR IGNORE INTO federation_contacts VALUES (?,?)', (account_id,value))
 
 
 def quota(db, scopes):
@@ -187,7 +175,7 @@ def receive(accounts, form, authorization, destination):
             if db.execute('SELECT 1 FROM user_mail WHERE external_peer=? AND external_id=?', (peer['authority'],data['id'])).fetchone():
                 return 200
             user = db.execute('SELECT id FROM users WHERE dmail_address=? AND approved=1', (recipient.split('@')[0]+'@dmail',)).fetchone()
-            if not user or not db.execute('SELECT 1 FROM federation_contacts WHERE account_id=? AND address=?', (user['id'],sender)).fetchone():
+            if not user:
                 return 403
             db.execute("DELETE FROM user_mail WHERE delivery_status='discarded' AND CAST(external_created AS INTEGER) < ?", (int(time.time())-604800,))
             storage(db,user['id'])
@@ -293,8 +281,6 @@ def send(accounts, account_id, recipient=None, subject=None, body=None, *, retry
         peer = db.execute('SELECT * FROM federation_peers WHERE authority=? AND enabled=1 AND mail_enabled=1', (recipient.split('@')[1],)).fetchone()
         if not peer or not TOKEN.fullmatch(peer['outgoing_token']):
             raise FederationError('This server connection is unavailable.')
-        if not db.execute('SELECT 1 FROM federation_contacts WHERE account_id=? AND address=?', (account_id,recipient)).fetchone():
-            raise FederationError('Allow this external contact before sending mail.')
         sender = user['dmail_address'].split('@')[0]+'@'+peer['local_authority']
         if retry_id is not None and row['external_sender'] != sender:
             raise FederationError('The server address has changed; compose a new message.')

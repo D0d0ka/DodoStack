@@ -1,12 +1,8 @@
 <!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>External contacts · DodoMail</title><link rel="stylesheet" href="{{ url_for('static', filename='mail.css') }}"></head>
-<body><main class="support"><a href="{{ url_for('inbox') }}">← DodoMail</a><h1>External contacts</h1>
-<p>External mail is blocked by default. Allow an exact address to receive messages from that contact and send messages to them. They must also allow your address. Removing a contact blocks new messages immediately.</p>
-{% if error %}<p role="alert">{{ error }}</p>{% endif %}
+<title>External servers · DodoMail</title><link rel="stylesheet" href="{{ url_for('static', filename='mail.css') }}"></head>
+<body><main class="support"><a href="{{ url_for('inbox') }}">← DodoMail</a><h1>External servers</h1>
+<p>All users on owner-enabled server connections can exchange external mail without individual contact approval. Both owners must enable the connection. Existing mail and storage limits apply. The owner can disable a server connection to stop new mail.</p>
 <h2>Connected servers</h2>{% for peer in peers %}<p>{{ peer.authority }} — your address there uses @{{ peer.local_authority }}</p>{% else %}<p>The owner has not enabled any server connections.</p>{% endfor %}
-<form method="post" class="draft"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="action" value="allow">
-<label>External address <input name="address" maxlength="324" placeholder="name@anotherdodostack.duckdns.org:8000" required></label><button>Allow contact</button></form>
-{% for contact in contacts %}<form method="post"><input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><input type="hidden" name="address" value="{{ contact.address }}">{{ contact.address }} <button name="action" value="remove">Remove and block</button></form>{% endfor %}
-<p>Limits: 5 messages/minute and 100/day per sender; 30/minute per server; 100/day per recipient; 120/minute and 2,000/day across this server. Each account can store 1,000 external messages and allow 100 contacts. Limits apply in each direction.</p>
+<p>Limits: 5 messages/minute and 100/day per sender; 30/minute per server; 100/day per recipient; 120/minute and 2,000/day across this server. Each account can store 1,000 external messages. Limits apply in each direction.</p>
 </main></body></html>

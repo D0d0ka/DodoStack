@@ -64,7 +64,7 @@ def controls(request, identity, user):
     local_notice = ('<p role="status">Local testing is enabled: localhost connections use HTTP over loopback. Use separate browser profiles for the two instances because cookies are shared across ports.</p>' if f.LOCAL_TEST else '')
     body = f'''{pages.header(pages.account_menu(user['username'],token))}
 {pages.admin_navigation(identity.allowed_admin_tabs(user),'connections',owner=True)}
-<main class="terms-page"><h1>Server connections</h1><p>Connect only servers whose owners you trust. Public workspaces must support HTTPS. Local HTTP requires the explicit localhost test setting. DodoMail is the only enabled capability; other integrations require separate implementation and permission.</p>
+<main class="terms-page"><h1>Server connections</h1><p>Connect only servers whose owners you trust. Public workspaces must support HTTPS. Local HTTP requires the explicit localhost test setting. Enabling DodoMail allows all users on both connected servers to exchange mail within the existing limits. DodoMail is the only enabled capability; other integrations require separate implementation and permission.</p>
 {local_notice}<p role="status">{safe(message)}</p><form method="post">{csrf}<input type="hidden" name="action" value="pair">
 <label>Other workspace hostname and optional HTTPS port <input name="remote" maxlength="259" placeholder="anotherdodostack.duckdns.org:8000" required></label>
 <button>Add server and create receive key</button></form>{rows}</main>'''
