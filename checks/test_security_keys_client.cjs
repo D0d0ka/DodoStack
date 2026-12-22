@@ -65,12 +65,13 @@ test('400 displays the server explanation without starting the authenticator', a
   assert.equal(ui.timers.length, 0);
 });
 
-async function successfulFlow(kind, samePage = false) {
+async function successfulFlow(kind, samePage = false, {device = 'any', identified = false, pending = false} = {}) {
   const registration = kind !== null;
-  const fields = {csrf: 'csrf-token', username: '', current: 'private-password', name: 'My passkey', kind};
+  const fields = {csrf: 'csrf-token', username: identified ? 'alice' : '', current: 'private-password', name: 'My passkey', kind,
+    passkey_device: device, pending: pending ? 'password-proof' : ''};
   const listeners = {};
   const button = {dataset: {}, disabled: false, addEventListener: (name, handler) => {listeners[name] = handler;}};
-  const form = {elements: {username: {value: '', reportValidity: () => assert.fail('Discoverable passkey must allow an empty identifier')}},
+  const form = {elements: {username: {value: fields.username, reportValidity: () => true}},
     addEventListener: (name, handler) => {listeners[name] = handler;}};
   button.form = form;
   const status = {textContent: ''};
@@ -80,6 +81,9 @@ async function successfulFlow(kind, samePage = false) {
   let prompted = false;
   const selection = {residentKey: 'required', userVerification: 'required'};
   const options = {challenge: 'AQID', userVerification: 'required'};
+  if (!registration && (identified || pending)) {
+    options.allowCredentials = [{id: 'BAUG', type: 'public-key'}, {id: 'BwgJ', type: 'public-key'}];
+  }
   if (registration) {
     options.user = {id: 'MQ', name: 'alice', displayName: 'alice'};
     options.authenticatorSelection = selection;
@@ -97,12 +101,26 @@ async function successfulFlow(kind, samePage = false) {
       assert.deepEqual([...publicKey.user.id], [49]);
       assert.deepEqual([...publicKey.excludeCredentials[0].id], [4, 5, 6]);
       assert.equal(publicKey.authenticatorSelection.userVerification, 'required');
+      assert.equal(publicKey.excludeCredentials[0].transports, undefined);
+      assert.equal(publicKey.hints, undefined);
+    } else {
+      assert.equal(publicKey.userVerification, 'required');
+      if (device === 'internal') assert.deepEqual([...publicKey.hints], ['client-device']);
+      else assert.equal(publicKey.hints, undefined);
+      if (identified || pending) {
+        assert.deepEqual(publicKey.allowCredentials.map(item => [...item.id]), [[4, 5, 6], [7, 8, 9]]);
+        for (const item of publicKey.allowCredentials) {
+          if (device === 'internal') assert.deepEqual([...item.transports], ['internal']);
+          else assert.equal(item.transports, undefined);
+        }
+      } else assert.equal(publicKey.allowCredentials, undefined);
     }
     return credential;
   };
   vm.runInNewContext(source, {
     document: {querySelectorAll: () => [], getElementById: id => ({'security-key-status': status,
-      'security-key-register': registration ? form : null, 'security-key-signin': registration ? null : button}[id] || null)},
+      'security-key-register': registration ? form : null, 'security-key-login': pending ? form : null,
+      'security-key-signin': registration || pending ? null : button}[id] || null)},
     window: {isSecureContext: true, PublicKeyCredential: class {}, location: {href: samePage ? 'http://localhost/account/profile#passkeys-heading' : 'http://localhost/login',
       hash: '', reload: () => {reloaded = true;}, assign: url => {redirected = url;}}},
     navigator: {credentials: {create: prompt, get: prompt}},
@@ -114,7 +132,7 @@ async function successfulFlow(kind, samePage = false) {
         json: async () => requests.length === 1 ? {options: {publicKey: options}, ceremony: 'proof'} : {redirect: '/account/profile#passkeys-heading'}};
     }
   });
-  if (registration) listeners.submit({preventDefault() {}, submitter: button});
+  if (registration || pending) listeners.submit({preventDefault() {}, submitter: button});
   else listeners.click();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(prompted, true);
@@ -133,5 +151,10 @@ for (const kind of ['passkey', 'phone', 'security-key']) {
   test(`${kind} registration sends the chosen type and converts WebAuthn binary data`, () => successfulFlow(kind));
 }
 test('discoverable sign-in leaves account selection to the browser and sends the user handle', () => successfulFlow(null));
+test('this device directs discoverable sign-in to the local authenticator', () => successfulFlow(null, false, {device: 'internal'}));
+test('this device limits both saved credentials to internal transport', () => successfulFlow(null, false, {device: 'internal', identified: true}));
+test('any device keeps both credentials available for USB or fingerprint sign-in', () => successfulFlow(null, false, {identified: true}));
+test('password-step 2FA supports the same local device choice', () => successfulFlow(null, false, {device: 'internal', pending: true}));
+test('sign-in device preference does not alter registration', () => successfulFlow('passkey', false, {device: 'internal'}));
 
 test('a successful update on the same profile URL reloads the credential list', () => successfulFlow('passkey', true));

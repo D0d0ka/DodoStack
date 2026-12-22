@@ -14,8 +14,8 @@
 * { box-sizing: border-box; }
 body { margin: 0; }
 a { color: var(--green); }
-button, input { font: inherit; }
-a:focus-visible, button:focus-visible, input:focus-visible {
+button, input, select { font: inherit; }
+a:focus-visible, button:focus-visible, input:focus-visible, select:focus-visible {
   outline: 3px solid #62874c;
   outline-offset: 3px;
 }
@@ -86,7 +86,7 @@ a.service-card:hover { border-color: #779665; }
 .auth-card h1 { font-size: clamp(2rem, 4vw, 3.2rem); }
 .auth-card form { display: grid; gap: 7px; margin-top: 18px; }
 .auth-card label { font-size: .9rem; font-weight: 650; margin-top: 9px; }
-.auth-card input { width: 100%; min-height: 44px; border: 1px solid var(--line); background: var(--paper); border-radius: 9px; padding: 10px; color: var(--ink); }
+.auth-card input, .auth-card select { width: 100%; min-height: 44px; border: 1px solid var(--line); background: var(--paper); border-radius: 9px; padding: 10px; color: var(--ink); }
 .terms-agreement,
 .auth-card label.terms-agreement {
   display: flex;
@@ -130,7 +130,7 @@ a.service-card:hover { border-color: #779665; }
   .hero img { width: 96px; }
   .auth-layout { grid-template-columns: 1fr; }
   .auth-art { display: none; }
-  .auth-card input, .account-row input { font-size: 16px; }
+  .auth-card input, .auth-card select, .account-row input { font-size: 16px; }
   .account-row input { min-width: 0; max-width: 100%; }
 }
 .accounts-workspace h1 { font-size: clamp(2rem, 5vw, 3rem); }

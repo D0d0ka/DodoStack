@@ -84,6 +84,7 @@ def pending(identity, request, user, service, target, state, version):
 <h1>Verify your passkey</h1><p>Use your device, password manager or security key to finish signing in.</p>
 <form id="security-key-login" method="post" action="{PREFIX}begin"><input type="hidden" name="csrf" value="{safe(token)}">
 <input type="hidden" name="pending" value="{safe(proof)}">
+{pages.passkey_signin_choice()}
 <button class="button primary">Continue with passkey</button></form>
 <p id="security-key-status" role="status"></p><a href="/login">Start again</a>
 </section></main><script src="/static/security-keys.js" defer></script>'''))

@@ -203,6 +203,26 @@ class SecurityKeyTests(unittest.TestCase):
         self.assertEqual(self.finish(begin, counter=3, verified=True,
             user_handle=str(self.users[0]['id']).encode()).status, 400)
 
+    def test_mixed_security_key_and_device_passkey_remain_usable(self):
+        self.register()
+        physical_id = self.credential_id
+        self.credential_id = b'isolated-device-passkey'
+        self.register_passkey()
+        self.cookies.pop(self.identity.main_session)
+        begin = self.begin()
+        self.assertEqual({item['id'] for item in begin['options']['publicKey']['allowCredentials']},
+                         {websafe_encode(physical_id), websafe_encode(self.credential_id)})
+        self.assertEqual(self.finish(begin, verified=True, counter=2).status, 200)
+        self.cookies.pop(self.identity.main_session)
+        self.credential_id = physical_id
+        self.assertEqual(self.finish(self.begin(), counter=2).status, 200)
+
+    def test_device_choice_is_available_on_signed_out_login_only(self):
+        login = self.call('/login').body.decode()
+        self.assertIn('name="passkey_device"', login)
+        self.assertIn('value="internal"', login)
+        self.assertNotIn('name="passkey_device"', self.call('/signup').body.decode())
+
     def test_discoverable_passkey_cannot_bypass_two_factor(self):
         self.register_passkey()
         self.assertEqual(self.call(security_keys.MANAGE + 'mode',
@@ -280,6 +300,8 @@ class SecurityKeyTests(unittest.TestCase):
         result = self.login()
         self.assertEqual(result.status, 200)
         self.assertNotIn(self.identity.main_session, self.cookies)
+        self.assertIn('name="passkey_device"', result.body.decode())
+        self.assertIn('value="internal"', result.body.decode())
         import re
         pending = re.search(r'name="pending" value="([^"]+)"', result.body.decode()).group(1)
         self.assertEqual(self.call(security_keys.PREFIX + 'begin', dict(username='alice')).status, 400)

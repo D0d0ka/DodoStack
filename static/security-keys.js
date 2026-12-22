@@ -62,6 +62,13 @@
       for (const list of ['allowCredentials', 'excludeCredentials']) {
         for (const credential of publicKey[list] || []) credential.id = decode(credential.id);
       }
+      if (!registration && fields.get('passkey_device') === 'internal') {
+        // Hints alone may be ignored. For a known account, also limit each
+        // credential to local transport so an attached U2F key is not offered.
+        publicKey.hints = ['client-device'];
+        for (const credential of publicKey.allowCredentials || []) credential.transports = ['internal'];
+        status.textContent = 'Use this device’s fingerprint, face or PIN. The passkey must be available on this device and workspace address.';
+      }
       const key = await navigator.credentials[registration ? 'create' : 'get']({publicKey});
       const response = {clientDataJSON: encode(key.response.clientDataJSON)};
       for (const name of ['attestationObject', 'authenticatorData', 'signature', 'userHandle']) {

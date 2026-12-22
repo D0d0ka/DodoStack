@@ -181,6 +181,14 @@ def nav_link(label, url, current):
     return f'<a href="{safe(url)}"{active}>{label}</a>'
 
 
+def passkey_signin_choice():
+    return '''<label for="passkey-device">Use passkey from</label>
+<select id="passkey-device" name="passkey_device">
+<option value="any">Any device or security key</option>
+<option value="internal">This device (fingerprint, face or PIN)</option>
+</select>'''
+
+
 def auth_page(mode, error=None, service=None, target="/", *, private=False,
               min_password_length=8, fields=None, token="", state="", terms_version=""):
     fields = fields or {}
@@ -243,7 +251,7 @@ def auth_page(mode, error=None, service=None, target="/", *, private=False,
       {confirmation}
       {terms_agreement(terms_version) if signup else ''}
       <button class="button primary" type="submit">{title}</button>
-      {'' if signup else '<button class="button" type="button" id="security-key-signin">Sign in with passkey</button><p id="security-key-status" role="status"></p><p>Passkey: choose your account in the browser, or enter your email first. Security key or 2FA: enter your account details first.</p>'}
+      {'' if signup else passkey_signin_choice() + '<button class="button" type="button" id="security-key-signin">Sign in with passkey</button><p id="security-key-status" role="status"></p><p>Passkey: choose your account in the browser, or enter your email first. To use a fingerprint instead of a USB key, select This device. Security key or 2FA: enter your account details first.</p>'}
     </form>
     <p class="auth-switch">{'Already have an account?' if signup else 'New to Dodo?'}
       <a href="{safe(other_url)}">{'Sign in' if signup else 'Create an account'}</a>
