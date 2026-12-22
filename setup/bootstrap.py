@@ -37,15 +37,22 @@ def install(root, bundle):
     if reverse.returncode:
         check = subprocess.run([*command, '--check'], input=patch, cwd=root, capture_output=True)
         if check.returncode:
-            upgrade = bundle.get('upgrade_patch', '').encode('utf-8')
-            check_upgrade = subprocess.run([*command, '--check'], input=upgrade, cwd=root, capture_output=True)
-            if not upgrade or check_upgrade.returncode:
-                raise ValueError('This checkout has incompatible signup changes. Use a fresh DodoStack checkout with this installer.')
-            subprocess.run(command, input=upgrade, cwd=root, check=True)
-            verify = subprocess.run([*command, '--reverse', '--check'], input=patch, cwd=root, capture_output=True)
-            if verify.returncode:
+            legacy = bundle.get('upgrade_patch', '')
+            windows = bundle.get('windows_patch', '')
+            for candidate in (windows, legacy + windows, legacy):
+                upgrade = candidate.encode('utf-8')
+                if not upgrade:
+                    continue
+                check_upgrade = subprocess.run([*command, '--check'], input=upgrade, cwd=root, capture_output=True)
+                if check_upgrade.returncode:
+                    continue
+                subprocess.run(command, input=upgrade, cwd=root, check=True)
+                verify = subprocess.run([*command, '--reverse', '--check'], input=patch, cwd=root, capture_output=True)
+                if not verify.returncode:
+                    break
                 subprocess.run([*command, '--reverse'], input=upgrade, cwd=root, check=True)
-                raise ValueError('This checkout has incompatible signup changes; the compatibility update was rolled back.')
+            else:
+                raise ValueError('This checkout has incompatible signup changes. Use a fresh DodoStack checkout with this installer.')
         else:
             subprocess.run(command, input=patch, cwd=root, check=True)
     for path, content in pending:

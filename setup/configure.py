@@ -1,4 +1,4 @@
-"""Shared interactive installer for the standalone POSIX/PowerShell launchers."""
+"""Shared interactive installer for the standalone POSIX/Windows batch launchers."""
 from __future__ import annotations
 
 import argparse

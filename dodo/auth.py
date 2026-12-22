@@ -620,7 +620,7 @@ class AccountStore:
                 saved = db.execute("SELECT digest FROM start_code WHERE id=1").fetchone()
                 supplied = hashlib.sha256(start_code.encode()).hexdigest()
                 if saved is None or not hmac.compare_digest(saved['digest'], supplied):
-                    raise ValueError("Enter the start code printed by setup/new_start_code.sh (Windows: setup/new_start_code.ps1).")
+                    raise ValueError("Enter the start code printed by setup/new_start_code.sh (Windows: setup/new_start_code.bat).")
             if address in RESERVED_ADDRESSES or db.execute(
                 "SELECT 1 FROM users WHERE dmail_address=?", (address,),
             ).fetchone():

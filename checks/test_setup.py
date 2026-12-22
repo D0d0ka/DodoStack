@@ -14,7 +14,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import zipfile
 
 from dotenv import dotenv_values
@@ -323,7 +323,7 @@ def run(*arguments):
             assert db.execute('SELECT digest FROM start_code').fetchone()
         assert dotenv_values(root / '.env')['DODO_PORT'] == '8000'
         assert (root / 'setup/new_start_code.sh').is_file()
-        assert (root / 'setup/new_start_code.ps1').is_file()
+        assert (root / 'setup/new_start_code.bat').is_file()
         (root / 'setup-ran').write_text('yes')
         return  # Never leave a server running in the test.
     original_run(*arguments)
@@ -367,12 +367,31 @@ python.chmod(0o700)
                 if existing:
                     self.assertIn('Using the existing DodoStack checkout', result.stdout)
 
-    def test_generated_shell_and_powershell_bundles_are_current(self):
+    def test_generated_shell_and_batch_bundles_are_current(self):
         spec = importlib.util.spec_from_file_location('setup_builder', REPO / 'setup/build_installers.py')
         builder = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(builder)
         for name, content in builder.rendered_installers().items():
             self.assertEqual((REPO / name).read_text(encoding='utf-8'), content, name)
+
+    def test_batch_payload_is_self_contained_and_preserves_interactive_input(self):
+        source = (REPO / 'setup/setup.bat').read_text(encoding='utf-8').split('# DODO_PYTHON_PAYLOAD\n', 1)[1]
+        namespace = {'__name__': 'fixture_windows_setup'}
+        exec(compile(source, '<trusted batch payload>', 'exec'), namespace)
+        with patch('builtins.input', return_value='no'), patch('subprocess.run') as run:
+            self.assertEqual(namespace['windows_main'](), 0)
+        run.assert_not_called()
+        destination = self.root / 'Windows installation with spaces'
+        with patch('builtins.input', side_effect=['yes', str(destination), 'yes']), \
+                patch('subprocess.run') as run, patch('subprocess.call', return_value=0) as call, \
+                patch('shutil.which', return_value='git'):
+            installer = Mock()
+            namespace['install'] = installer
+            self.assertEqual(namespace['windows_main'](), 0)
+        installer.assert_called_once()
+        self.assertEqual(installer.call_args.args[0], destination)
+        self.assertEqual(run.call_args.args[0][-1], str(destination))
+        call.assert_called_once_with([sys.executable, 'setup/configure.py'], cwd=destination)
 
     def test_bootstrap_refuses_to_overwrite_local_helper_changes(self):
         spec = importlib.util.spec_from_file_location('setup_bootstrap', REPO / 'setup/bootstrap.py')

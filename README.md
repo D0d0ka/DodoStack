@@ -5,10 +5,10 @@ DodoStack starts the workspace and all registered services in one Python process
 ## Guided setup (Linux, macOS and Windows)
 
 Save [setup/setup.sh](setup/setup.sh) anywhere and run `sh setup.sh` on Linux/macOS.
-On Windows, save [setup/setup.ps1](setup/setup.ps1) and run
-`powershell -ExecutionPolicy Bypass -File .\setup.ps1` in PowerShell. If you already
+On Windows, save [setup/setup.bat](setup/setup.bat) and run
+`setup.bat` in Command Prompt. If you already
 have this checkout, use `sh setup/setup.sh` or
-`powershell -ExecutionPolicy Bypass -File .\setup\setup.ps1` from its root.
+`setup\setup.bat` from its root.
 The standalone script checks Python 3.11+ and Git, confirms the installation
 directory, clones DodoStack, creates `.venv` and installs the requirements.
 Each standalone script contains its own bundled setup helper and first-account
@@ -191,7 +191,7 @@ Open DodoKey from **Your services** and set a separate vault password of at leas
 ## Administrators
 
 On an empty installation, run `sh setup/new_start_code.sh` (Windows:
-`powershell -ExecutionPolicy Bypass -File .\setup\new_start_code.ps1`) to print a start code.
+`setup\new_start_code.bat`) to print a start code.
 Running it again invalidates the previous code. Once an account exists, codes are no
 longer needed and cannot be generated. Start the workspace with
 `.venv/bin/python server.py`, select **Create account** and enter the code.
