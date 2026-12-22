@@ -4,6 +4,16 @@ An administrator-only DodoStack workshop for creating service projects with a
 supervised AI agent. Each private project has a shared source tree, project
 instructions, multiple conversations, attachments and durable job history.
 
+## Service Store guide
+
+Install this bundled service through **Admin → Service Store** as a workspace owner, then open it from the workspace or its administration tab. Use **Read guide** on its store card to view this README before installation. After installation, the guide shows the installed version, including while the service is disabled.
+
+Owners can expand **Visibility** to choose **All members** or **Admins only**. The latter permits owners and administrators explicitly granted this service's permission. Save to apply the choice through a workspace restart. Service visibility and permissions for individual records or administrative actions are separate checks.
+
+Configuration and personal data belong in the installed `services/` copy. Install updates through Service Store so declared data paths are preserved; editing bundled source alone does not update a running installation.
+
+## Using the service
+
 Providers: OpenAI, Anthropic, Google Gemini, OpenRouter, GroqCloud, OpenCode Zen
 (Console), local/cloud Ollama and GitHub Copilot. Configure and test each
 connection in **AI connections**; see [provider setup](docs/providers.md).

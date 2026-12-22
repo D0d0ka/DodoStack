@@ -5,6 +5,16 @@ player, channels, artwork and public/private tracks and playlists. All listeners
 sign in with their shared DodoStack account. “Public” means signed-in members of
 this workspace. Private tracks stay private even inside public playlists.
 
+## Service Store guide
+
+Install this bundled service through **Admin → Service Store** as a workspace owner, then open it from the workspace or its administration tab. Use **Read guide** on its store card to view this README before installation. After installation, the guide shows the installed version, including while the service is disabled.
+
+Owners can expand **Visibility** to choose **All members** or **Admins only**. The latter permits owners and administrators explicitly granted this service's permission. Save to apply the choice through a workspace restart. Service visibility and permissions for individual records or administrative actions are separate checks.
+
+Configuration and personal data belong in the installed `services/` copy. Install updates through Service Store so declared data paths are preserved; editing bundled source alone does not update a running installation.
+
+## Using the service
+
 Install **Dodo Music** from the owner's Service Store, then open its workspace
 card (`dodomusic.localhost` with the default host configuration). This directory
 is bundled source, not an active installation; no personal database is created

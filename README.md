@@ -48,9 +48,9 @@ Install only what you need. A fresh workspace starts with no active services.
 Owners install services, choose who can access them and manage workspace updates.
 Service administration appears alongside the shared account and server settings.
 
-| Service Store · Activation, visibility & updates | Dodo TV Studio · Catalog, activity & storage |
+| Service Store · Guides, visibility & activation | Dodo TV Studio · Catalog, activity & storage |
 | :---: | :---: |
-| [![Service Store administration cards showing installed versions, activation and visibility controls](.github/screenshots/admin-store.png)](.github/screenshots/admin-store.png) | [![Dodo TV administration showing catalog totals, viewing activity and media storage](.github/screenshots/admin-dodotv.png)](.github/screenshots/admin-dodotv.png) |
+| [![Service Store cards showing service guides, activation and visibility choices](.github/screenshots/admin-store.png)](.github/screenshots/admin-store.png) | [![Dodo TV administration showing catalog totals, viewing activity and media storage](.github/screenshots/admin-dodotv.png)](.github/screenshots/admin-dodotv.png) |
 
 ## Get started
 

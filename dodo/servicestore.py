@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 from .services import (discover_services, configured_services, service_access_settings,
                        disabled_services, ServiceConfigError)
 from .updates import source_url, UpdateError
-from .file_access import remove_tree, is_link
+from .file_access import remove_tree, is_link, directory
 
 log = logging.getLogger("dodo.servicestore")
 MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
@@ -386,6 +386,29 @@ class ServiceStore:
         installed = configured_services(self.root)
         builtins = discover_services(self.root / 'builtin')
         return installed, builtins
+
+    def readme(self, service_id):
+        """Read only a catalog service's top-level, bounded UTF-8 documentation."""
+        installed, builtins = self.catalog()
+        service = installed.get(service_id) or builtins.get(service_id)
+        if service is None:
+            raise StoreError('Service not found.')
+        body = ''
+        message = 'This service does not include a README.md yet.'
+        try:
+            with directory(service.directory) as folder:
+                with os.fdopen(folder.open('README.md', os.O_RDONLY), 'rb') as stream:
+                    content = stream.read(256 * 1024 + 1)
+            if len(content) > 256 * 1024:
+                raise ValueError('README too large')
+            body = content.decode('utf-8-sig')
+            if body.strip():
+                message = ''
+        except FileNotFoundError:
+            pass
+        except (OSError, UnicodeError, ValueError):
+            message = 'This README could not be displayed. It must be a regular UTF-8 file under 256 KiB.'
+        return service, body, message, service_id in installed
 
     def repository_catalog(self):
         path = self.root / 'builtin' / 'servicestore.json'

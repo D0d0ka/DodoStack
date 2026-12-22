@@ -2,9 +2,21 @@
 
 Doodle runs inside [DodoStack](../../README.md). Open [Doodle](http://doodle.localhost:8000) for search, media and source filters, and optional local AI answers.
 
+## Service Store guide
+
+Install this bundled service through **Admin → Service Store** as a workspace owner, then open it from the workspace or its administration tab. Use **Read guide** on its store card to view this README before installation. After installation, the guide shows the installed version, including while the service is disabled.
+
+Owners can expand **Visibility** to choose **All members** or **Admins only**. The latter permits owners and administrators explicitly granted this service's permission. Save to apply the choice through a workspace restart. Service visibility and permissions for individual records or administrative actions are separate checks.
+
+Configuration and personal data belong in the installed `services/` copy. Install updates through Service Store so declared data paths are preserved; editing bundled source alone does not update a running installation.
+
+## Using the service
+
 Use **Admin → Doodle** on the main server to manage the crawler, search history, recommendations, hidden domains, domain exports, and the AI model. Existing search data and settings live in `doodle.db` and `settings.json` in this directory. Local AI answers require Ollama at `http://localhost:11434`.
 
 ## API Endpoints
+
+Service routes require the shared sign-in. State-changing browser requests also require a valid CSRF token; crawler and settings administration require the Doodle permission.
 
 | Method | Path | Description |
 |--------|------|-------------|

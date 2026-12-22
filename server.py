@@ -282,6 +282,7 @@ CONTROL_PATHS = {
     "/admin/servicestore", "/admin/servicestore/install",
     "/admin/servicestore/toggle", "/admin/servicestore/maintenance",
     "/admin/servicestore/access",
+    "/admin/servicestore/readme",
     "/admin/servicestore/remove",
     "/admin/servicestore/check", "/admin/servicestore/source",
     "/admin/servicestore/update",
@@ -355,6 +356,18 @@ def control_panel(request, identity):
     if path.startswith("/admin/servicestore"):
         if not user["is_owner"]:
             return Response.text("Owner access required.", 403)
+        if path == '/admin/servicestore/readme':
+            if request.method not in {'GET', 'HEAD'}:
+                return Response(b'', 405, {'Allow': 'GET, HEAD'})
+            try:
+                service, body, notice, installed = servicestore.readme(request.value('service'))
+            except StoreError:
+                return Response.text('Service not found.', 404)
+            response = Response.html(pages.admin_service_readme(service, body, notice, installed,
+                identity.allowed_admin_tabs(user), identity.form_token(request), username=user['username']))
+            response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'strict-origin',
+                                     'X-Frame-Options': 'DENY'})
+            return response
         if path != '/admin/servicestore' and request.method in {'GET', 'HEAD'}:
             return redirect('/admin/servicestore')
         if path == '/admin/servicestore/maintenance':

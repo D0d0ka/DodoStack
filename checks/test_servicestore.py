@@ -52,6 +52,54 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(self.updates.operation.acquire(False))
         self.store.install(kind, value)
 
+    def test_readme_uses_catalog_and_installed_version_without_importing(self):
+        bundled = self.service()
+        (bundled / 'README.md').write_text('# Bundled guide')
+        self.assertEqual(self.store.readme('example')[1:], ('# Bundled guide', '', False))
+        installed = self.service('services')
+        (installed / 'README.md').write_text('# Installed guide')
+        self.assertEqual(self.store.readme('example')[1:], ('# Installed guide', '', True))
+        (installed / 'README.md').unlink()
+        self.assertIn('does not include', self.store.readme('example')[2])
+        for value in ('../example', '/etc/passwd', 'unknown'):
+            with self.assertRaises(StoreError):
+                self.store.readme(value)
+
+    def test_readme_rejects_links_special_files_encoding_and_oversize(self):
+        package = self.service()
+        readme = package / 'README.md'
+        secret = self.root / 'private.txt'
+        secret.write_text('private fixture')
+        readme.symlink_to(secret)
+        self.assertEqual(self.store.readme('example')[1], '')
+        readme.unlink()
+        os.link(secret, readme)
+        self.assertEqual(self.store.readme('example')[1], '')
+        readme.unlink()
+        for body in (b'\xff', b'x' * (256 * 1024 + 1)):
+            readme.write_bytes(body)
+            self.assertEqual(self.store.readme('example')[1], '')
+            self.assertIn('could not be displayed', self.store.readme('example')[2])
+        readme.unlink()
+        readme.mkdir()
+        self.assertEqual(self.store.readme('example')[1], '')
+
+    def test_readme_markdown_escapes_html_and_does_not_load_media(self):
+        from dodo.pages import admin_service_readme
+        service = discover_services(self.service().parent)['example']
+        html = admin_service_readme(service,
+            '# Guide\n\n<script>alert(1)</script>\n\n![Tracker](https://tracker.example/pixel)\n\n'
+            '[Unsafe](javascript:alert%281%29) [Relative](../../secret) '
+            '[Website](https://example.com)\n\n| A | B |\n|---|---|\n| 1 | 2 |',
+            '', False, {}, 'fixture-token', username='owner')
+        self.assertNotIn('<script>', html)
+        self.assertNotIn('https://tracker.example', html)
+        self.assertNotIn('href="../../secret"', html)
+        self.assertNotIn('href="javascript:', html)
+        self.assertIn('href="https://example.com"', html)
+        self.assertIn('<table>', html)
+        self.assertIn('Built-in version', html)
+
     def zip_upload(self, prefix=''):
         package = self.service()
         (package / '.env').write_text('PRIVATE=fixture')

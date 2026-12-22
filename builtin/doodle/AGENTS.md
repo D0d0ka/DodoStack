@@ -1,0 +1,14 @@
+# Doodle
+
+- Read the workspace root AGENTS.md for shared identity, CSRF, administration, storage, lifecycle and isolated-verification rules. Paths in this file are relative to the workspace root unless stated otherwise.
+- The bundled source is `builtin/doodle/`; the activated copy, when installed, is `services/doodle/`. Run the commands below from the workspace root with `.venv/bin/python`.
+- Read `builtin/DodoTV/AGENTS.md` and `builtin/dodomusic/AGENTS.md` when changing catalog providers. Focused isolated coverage: `.venv/bin/python -m unittest checks.test_doodle_security_performance checks.test_remaining_services -v`.
+- Doodle connects to the public IP address it verified for each crawl request and redirect. HTTPS certificate verification and the Host header still use the original hostname.
+- Doodle builds direct links from discovered services using manifest names, descriptions and `search_aliases`.
+- Doodle hidden domains include their subdomains and are visible to owners and administrators with the Doodle permission on both service and workspace admin search routes. Filter media by both its page and asset domains. Never expose the hidden-domain filter list in ordinary search responses.
+- Doodle deduplicates identical page content, so use distinct content when seeding multiple search-result fixtures.
+- Doodle ranks substring candidates with SQL and Python; its search does not use the optional FTS table. Do not try loading SQLite extensions on each connection. Snippet window scoring must avoid quadratic scans and preserve first-window tie selection. Media results reuse each source page's score and snippet within a search.
+- Doodle's crawler and search share YouTube validation in `services/doodle/urls.py`. Always generate iframe URLs from a validated video ID on `www.youtube-nocookie.com`, including for previously indexed assets; never trust a stored iframe URL or a hostname substring.
+- Doodle search arguments are limited to 512 characters; social search uses a shared six-worker pool with at most four admitted searches.
+- Doodle All search includes bounded `catalog_results` from loaded services exposing `app.catalog_search(query, account_id, limit=12)`. After startup the host publishes callbacks in WebApplication `state["catalog_search"]`; no optional service imports or databases are opened by Doodle. DodoTV projects only published movie/show metadata; DodoMusic scopes tracks to public or the shared account owner. Results link through the current identity service URLs.
+- Doodle catalog search returns optional same-origin `cover_url` values. Signed-in `/catalog-cover/<service>/<kind>/<id>` uses loaded linked-media providers and rechecks publication/track ownership on each image request, with no-store. DodoTV linked-media supports show metadata/artwork but never show streaming. Search cards lazy-load bounded images and hide unavailable artwork.

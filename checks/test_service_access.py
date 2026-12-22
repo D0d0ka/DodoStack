@@ -63,6 +63,7 @@ class AccessHTTPTests(unittest.TestCase):
                 folder = root / 'services' / name
                 folder.mkdir(parents=True)
                 (folder / 'logo.png').write_bytes(b'fixture')
+                (folder / 'README.md').write_text('# Fixture guide\n\nSigned-in owner documentation.')
                 (folder / 'service.json').write_text(json.dumps(dict(
                     id=name, name=name.title(), description='Restricted fixture',
                     entrypoint='app:app', logo='logo.png')))
@@ -157,6 +158,15 @@ try:
         assert call(path, cookie=owner_cookie, form={'csrf':csrf,'service':'example','admin_only':'no'})[0] == 303
         change.assert_called_once_with('example', False, setting='admin_only')
     assert b'Save visibility' in call('/admin/servicestore', index=0)[1]
+    guide = '/admin/servicestore/readme?service=example'
+    assert call(guide)[0] == 303
+    for index in (1, 2, 3):
+        assert call(guide, index=index)[0] == 403
+    status, body, headers = call(guide, index=0)
+    assert status == 200 and b'<h1>Fixture guide</h1>' in body
+    assert headers['Cache-Control'] == 'no-store'
+    assert call(guide, index=0, form={})[0] == 405
+    assert call('/admin/servicestore/readme?service=../private', index=0)[0] == 404
     # Permission changes apply to existing service sessions immediately.
     server.accounts.set_role(users[0]['id'], 'scoped', 'admin', ['accounts'])
     assert call(service='example', index=1)[0] == 403

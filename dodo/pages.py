@@ -423,6 +423,46 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
 </main>''')
 
 
+class ServiceReadmeRenderer(mistune.HTMLRenderer):
+    """Treat service documentation as untrusted text; never load embedded media."""
+
+    def image(self, text, url, title=None):
+        return f'<span class="store-image-alt">{text or "Image"}</span>'
+
+    def link(self, text, url, title=None):
+        from urllib.parse import urlsplit
+        try:
+            parts = urlsplit(url)
+            allowed = (parts.scheme in {'http', 'https'} and parts.hostname
+                       and not parts.username and not parts.password)
+        except ValueError:
+            allowed = False
+        if not allowed:
+            return text
+        return f'<a href="{safe(url)}" target="_blank" rel="noopener noreferrer">{text}</a>'
+
+
+def admin_service_readme(service, body, notice, installed, tabs, token, *, username):
+    markdown = mistune.create_markdown(renderer=ServiceReadmeRenderer(escape=True),
+                                      plugins=['table', 'strikethrough'])
+    content = (f'<p class="store-readme-empty">{safe(notice)}</p>' if notice else markdown(body))
+    html = document(service.name + ' guide', f'''
+{header(account_menu(username, token))}{admin_navigation(tabs, "servicestore", owner=True)}
+<main class="workspace store-reader">
+  <a class="store-back" href="/admin/servicestore">← Service Store</a>
+  <section class="store-reader-heading">
+    <img class="store-logo" src="/static/servicestore/{safe(service.id)}.png" alt="" width="56" height="56">
+    <div><span class="store-eyebrow">Service guide</span><h1>{safe(service.name)}</h1>
+      <p>{safe(service.description)}</p></div>
+    <span class="store-badge">{'Installed version' if installed else 'Built-in version'}</span>
+  </section>
+  <div class="store-reader-meta"><span>README.md</span><span>Images and relative links are shown as text.</span></div>
+  <article class="store-readme">{content}</article>
+  <a class="store-back" href="/admin/servicestore">← Back to services</a>
+</main>''')
+    return html.replace('</head>', '<link rel="stylesheet" href="/static/servicestore.css"></head>')
+
+
 def admin_servicestore(state, installed, builtins, tabs, token, *, username, message="",
                        repositories=None, disabled=None, confirmation=None, confirmation_update=None, sources=None,
                        update_all=None, confirmation_all=False):
@@ -480,15 +520,24 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
           <input type="hidden" name="service" value="{safe(service.id)}">
           <input type="hidden" name="enabled" value="{'no' if enabled else 'yes'}">
           <button class="button {'store-secondary' if enabled else 'primary'}" type="submit"{inactive}>{'Disable' if enabled else 'Enable'}</button>
-        </form><form method="post" action="/admin/servicestore/access">{csrf}
-          <input type="hidden" name="service" value="{safe(service.id)}">
-          <label>Visibility<select name="admin_only">
-            <option value="no"{' selected' if not service.admin_only else ''}>All members</option>
-            <option value="yes"{' selected' if service.admin_only else ''}>Admins only</option>
-          </select></label>
-          <p>Admins only: owners and administrators with this service's permission.</p>
-          <button class="button store-secondary" type="submit"{inactive}>Save visibility</button>
-        </form><details class="store-remove"><summary>Remove service</summary>
+        </form></div>'''
+
+    def visibility(service):
+        return f'''<details class="store-visibility"><summary><span>Visibility</span>
+          <strong>{'Admins only' if service.admin_only else 'All members'}</strong></summary>
+          <form method="post" action="/admin/servicestore/access">{csrf}
+            <input type="hidden" name="service" value="{safe(service.id)}">
+            <fieldset{inactive}><legend>Who can access {safe(service.name)}?</legend>
+              <label class="store-audience"><input type="radio" name="admin_only" value="no"{' checked' if not service.admin_only else ''}>
+                <span><strong>All members</strong><small>Everyone signed in to this workspace.</small></span></label>
+              <label class="store-audience"><input type="radio" name="admin_only" value="yes"{' checked' if service.admin_only else ''}>
+                <span><strong>Admins only</strong><small>Owners and administrators with this service's permission.</small></span></label>
+            </fieldset><p class="store-access-note">Saving restarts the workspace to apply access changes.</p>
+            <button class="button store-secondary" type="submit"{inactive}>Save visibility</button>
+          </form></details>'''
+
+    def remove_action(service):
+        return f'''<details class="store-remove"><summary>Remove service</summary>
           <p>Deletes this service and all data inside its installation directory.
           Shared accounts, shared mail and configured external data remain.</p>
           <form method="post" action="/admin/servicestore/remove">{csrf}
@@ -496,7 +545,7 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
             <label><input type="checkbox" name="confirm_delete" value="yes" required>
               I confirm permanent deletion of {safe(service.name)} and its local data.</label>
             <button class="button store-danger" type="submit"{inactive}>Delete service</button>
-          </form></details></div>'''
+          </form></details>'''
 
     def local_card(service, builtin):
         present = service.id in installed
@@ -510,9 +559,12 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
           <div class="store-card-top"><img class="store-logo" src="/static/servicestore/{safe(service.id)}.png" alt="" width="56" height="56">
           <span class="store-badge {'store-badge-muted' if status == 'Disabled' else ''}">{status}</span></div>
           <h3>{safe(service.name)}</h3><p>{safe(service.description)}</p>
+          <a class="store-readme-link" href="/admin/servicestore/readme?{safe(urlencode({'service': service.id}))}">Read guide <span aria-hidden="true">↗</span><span class="sr-only"> for {safe(service.name)}</span></a>
           {'<span class="store-update-badge">Update available</span>' if has_update else ''}
           {update_details(service) if present else ''}
-          <footer><span>{'By DodoStack' if builtin else 'Installed service'}</span>{action}</footer></article>'''
+          {visibility(service) if present else ''}
+          <footer><span>{'By DodoStack' if builtin else 'Installed service'}</span>{action}</footer>
+          {remove_action(service) if present else ''}</article>'''
 
     for service in builtins.values():
         cards.append(local_card(installed.get(service.id, service), True))
