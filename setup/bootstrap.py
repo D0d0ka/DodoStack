@@ -39,7 +39,8 @@ def install(root, bundle):
         if check.returncode:
             legacy = bundle.get('upgrade_patch', '')
             windows = bundle.get('windows_patch', '')
-            for candidate in (windows, legacy + windows, legacy):
+            signup = bundle.get('redirect_patch', '')
+            for candidate in (signup, windows + signup, legacy + windows + signup, legacy + signup, windows, legacy + windows, legacy):
                 upgrade = candidate.encode('utf-8')
                 if not upgrade:
                     continue

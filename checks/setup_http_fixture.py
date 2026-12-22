@@ -13,12 +13,12 @@ thread.start()
 cookies = SimpleCookie()
 
 
-def call(path='/signup', form=None):
+def call(path='/signup', form=None, *, host='localhost', method=None):
     client = http.client.HTTPConnection('127.0.0.1', httpd.server_address[1], timeout=5)
     try:
-        client.request('GET' if form is None else 'POST', path,
+        client.request(method or ('GET' if form is None else 'POST'), path,
                        body=None if form is None else urlencode(form),
-                       headers={'Host': 'localhost', 'Origin': 'http://localhost',
+                       headers={'Host': host, 'Origin': 'http://' + host,
                                 'Content-Type': 'application/x-www-form-urlencoded',
                                 'Cookie': '; '.join(f'{key}={value.value}' for key, value in cookies.items())})
         response = client.getresponse()
@@ -32,8 +32,22 @@ def call(path='/signup', form=None):
 
 
 try:
+    for path in ('/', '/login', '/admin', '/account/profile', '/forgot-password', '/api/anything', '/missing'):
+        assert call(path)[2]['Location'] == '/signup'
+    assert call('/login', method='HEAD')[2]['Location'] == '/signup'
+    assert call('/login', dict(username='nobody', password='wrong'))[2]['Location'] == '/signup'
+    identity = server.HOST_ROUTES['localhost'][0]
+    server.HOST_ROUTES['todo.localhost'] = (identity, 'todo')
+    try:
+        assert call('/', host='todo.localhost')[2]['Location'] == identity.workspace_url + '/signup'
+        assert call('/signup', host='todo.localhost')[2]['Location'] == identity.workspace_url + '/signup'
+    finally:
+        del server.HOST_ROUTES['todo.localhost']
+    assert call('/static/signup.js')[0] == 200
+    assert call('/terms')[0] == 200
     status, page, headers = call()
     assert status == 200 and 'name="start_code"' in page
+    assert 'Already have an account?' not in page and 'href="/login' not in page
     assert headers['Cache-Control'] == 'no-store'
     csrf = re.search(r'name="csrf" value="([^"]+)"', page).group(1)
     form = dict(username='owner', password='fixture-password', password_confirmation='fixture-password',
@@ -67,6 +81,7 @@ try:
     assert call('/admin/setup-wizard')[2]['Location'] == '/login'
     status, page, _ = call()
     assert status == 200 and 'name="start_code"' not in page
+    assert 'Already have an account?' in page and 'href="/login' in page
     form.update(username='member', email='member@example.com', dmail_local='member',
                 csrf=re.search(r'name="csrf" value="([^"]+)"', page).group(1))
     assert call(form=form)[0] == 303

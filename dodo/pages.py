@@ -256,9 +256,9 @@ def auth_page(mode, error=None, service=None, target="/", *, private=False,
       <button class="button primary" type="submit">{title}</button>
       {'' if signup else passkey_signin_choice() + '<button class="button" type="button" id="security-key-signin">Sign in with passkey</button><p id="security-key-status" role="status"></p><p>Passkey: choose your account in the browser, or enter your email first. To use a fingerprint instead of a USB key, select This device. Security key or 2FA: enter your account details first.</p>'}
     </form>
-    <p class="auth-switch">{'Already have an account?' if signup else 'New to Dodo?'}
+    {'' if signup and needs_start_code else f'''<p class="auth-switch">{'Already have an account?' if signup else 'New to Dodo?'}
       <a href="{safe(other_url)}">{'Sign in' if signup else 'Create an account'}</a>
-    </p>
+    </p>'''}
     {'' if signup else '<p><a href="/forgot-password">Request a password reset</a></p>'}
   </section>
 </main>{signup_script}{'' if signup else '<script src="/static/security-keys.js" defer></script>'}""")

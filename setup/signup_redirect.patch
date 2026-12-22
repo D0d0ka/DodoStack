@@ -1,0 +1,36 @@
+diff --git a/dodo/pages.py b/dodo/pages.py
+index 6de14a9..66f5d6f 100644
+--- a/dodo/pages.py
++++ b/dodo/pages.py
+@@ -256,9 +256,9 @@ def auth_page(mode, error=None, service=None, target="/", *, private=False,
+       <button class="button primary" type="submit">{title}</button>
+       {'' if signup else passkey_signin_choice() + '<button class="button" type="button" id="security-key-signin">Sign in with passkey</button><p id="security-key-status" role="status"></p><p>Passkey: choose your account in the browser, or enter your email first. To use a fingerprint instead of a USB key, select This device. Security key or 2FA: enter your account details first.</p>'}
+     </form>
+-    <p class="auth-switch">{'Already have an account?' if signup else 'New to Dodo?'}
++    {'' if signup and needs_start_code else f'''<p class="auth-switch">{'Already have an account?' if signup else 'New to Dodo?'}
+       <a href="{safe(other_url)}">{'Sign in' if signup else 'Create an account'}</a>
+-    </p>
++    </p>'''}
+     {'' if signup else '<p><a href="/forgot-password">Request a password reset</a></p>'}
+   </section>
+ </main>{signup_script}{'' if signup else '<script src="/static/security-keys.js" defer></script>'}""")
+diff --git a/server.py b/server.py
+index 163b2df..5330afa 100644
+--- a/server.py
++++ b/server.py
+@@ -709,6 +709,15 @@ class DodoHandler(BaseHTTPRequestHandler):
+             return self.send_failure(403, detail="This form must be submitted from the configured DodoStack address.")
+         log.debug("Routed request service=%s content_length=%s", self.route_name, length)
+         main = service is None
++        if accounts.needs_start_code():
++            signup_request = main and target.path in {'/signup', '/signup/address'}
++            signup_resource = main and self.command in {'GET', 'HEAD'} and (
++                target.path.startswith('/static/') or target.path == '/terms')
++            if not signup_request and not signup_resource:
++                # The body has not been consumed. Do not reuse this connection
++                # for a redirected POST or an attempted upgraded connection.
++                self.close_connection = True
++                return self.send_result(redirect(identity.workspace_url + '/signup' if service else '/signup'))
+         if self.command in {"GET", "HEAD"} and target.path == "/static/account-menu.css":
+             return self.send_result(workspace_static(request_from_handler(self)))
+         key_endpoint = target.path in {

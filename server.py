@@ -709,6 +709,15 @@ class DodoHandler(BaseHTTPRequestHandler):
             return self.send_failure(403, detail="This form must be submitted from the configured DodoStack address.")
         log.debug("Routed request service=%s content_length=%s", self.route_name, length)
         main = service is None
+        if accounts.needs_start_code():
+            signup_request = main and target.path in {'/signup', '/signup/address'}
+            signup_resource = main and self.command in {'GET', 'HEAD'} and (
+                target.path.startswith('/static/') or target.path == '/terms')
+            if not signup_request and not signup_resource:
+                # The body has not been consumed. Do not reuse this connection
+                # for a redirected POST or an attempted upgraded connection.
+                self.close_connection = True
+                return self.send_result(redirect(identity.workspace_url + '/signup' if service else '/signup'))
         if self.command in {"GET", "HEAD"} and target.path == "/static/account-menu.css":
             return self.send_result(workspace_static(request_from_handler(self)))
         key_endpoint = target.path in {

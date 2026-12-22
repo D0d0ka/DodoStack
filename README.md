@@ -64,8 +64,9 @@ sh setup/new_start_code.sh
 python server.py
 ```
 
-A fresh workspace starts with no active services. The first browser signup requires the
-start code printed by setup and automatically becomes
+A fresh workspace starts with no active services. While no accounts exist, workspace
+and service pages redirect to signup, which hides the sign-in link. After registration,
+normal navigation returns. The first account requires the start code printed by setup and automatically becomes
 an approved owner. Create it and open **Admin → Service Store**
 to install the services you want. The service addresses below become available after installation.
 
