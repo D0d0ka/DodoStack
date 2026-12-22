@@ -604,36 +604,37 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
 def admin_environment(editor, tabs, token, *, username, message='', can_save=False):
     options = ''.join(f'<option value="{safe(key)}"{" selected" if key == editor["target"] else ""}>{safe(name)}</option>'
                       for key, name in editor['targets'])
-    example = (f'<details><summary>Example configuration</summary><pre>{safe(editor["example"])}</pre></details>'
+    example = (f'<details class="settings-card"><summary>Example configuration</summary><pre>{safe(editor["example"])}</pre></details>'
                if editor['example'] else '')
     disabled = '' if can_save else ' disabled'
-    unavailable = '' if can_save else '<p>Start DodoStack with .venv/bin/python server.py to enable saving and automatic restart.</p>'
-    notice = f'<p role="alert">{safe(message)}</p>' if message else ''
+    unavailable = '' if can_save else '<p class="settings-notice">Start DodoStack with .venv/bin/python server.py to enable saving and automatic restart.</p>'
+    notice = f'<p class="settings-notice" role="alert">{safe(message)}</p>' if message else ''
     html = document('Environment settings', f'''
 {header(account_menu(username, token))}{admin_navigation(tabs, 'environment', owner=True)}
-<main class="terms-page environment-page"><h1>Environment settings</h1>
-<p>Manage DodoStack and installed services, including disabled services. Only owners can view or change these files.</p>
-{notice}<form method="get" action="/admin/environment">
-  <label for="environment-target">Configuration</label>
+<main class="settings-page environment-page"><header class="settings-heading"><p class="settings-eyebrow">Workspace administration</p><h1>Environment settings</h1>
+<p>Edit workspace and service configuration. Only approved owners can access these files.</p></header>
+{notice}<div class="environment-layout"><aside class="settings-sidebar"><section class="settings-card"><h2>Choose configuration</h2>
+<form method="get" action="/admin/environment">
+  <label for="environment-target">Workspace or service</label>
   <select id="environment-target" name="target">{options}</select>
   <button class="button" type="submit">Open configuration</button>
-</form><h2>{safe(editor['name'])} · .env</h2>
-<p>{'Editing the existing file.' if editor['exists'] else 'No .env file exists yet. Saving creates it.'}
-Values may contain passwords and keys. Keep them private.</p>
-<p>Changed files are saved before an automatic DodoStack restart. All services briefly show the maintenance page.
-Unchanged files do not trigger a restart. Launch and workspace variables take priority over service files.
-Services share an environment; the first loaded value wins when service variable names overlap.</p>
-<p>If you change the address, port or HTTPS settings, reopen DodoStack at its new address after saving.
-Changing data paths selects a different store; existing files are not moved.</p>
-{example}{unavailable}<form method="post" action="/admin/environment/save" autocomplete="off">
+</form><p class="settings-hint">Save your changes before opening another configuration. Disabled services are included.</p></section>
+{example}<details class="settings-card"><summary>How settings are applied</summary>
+<p>Changed files are saved before an automatic DodoStack restart. All services briefly show the maintenance page. Unchanged files do not trigger a restart.</p>
+<p>Launch and workspace variables take priority over service files. Services share an environment; the first loaded value wins when service variable names overlap.</p>
+<p>If you change the address, port or HTTPS settings, reopen DodoStack at its new address after saving. Changing data paths selects a different store; existing files are not moved.</p></details></aside>
+<section class="settings-card environment-editor" aria-labelledby="editor-title"><div class="settings-card-heading"><div><h2 id="editor-title">{safe(editor['name'])}</h2><p class="settings-hint">.env · {'Existing configuration' if editor['exists'] else 'New file — created on save'}</p></div><span class="settings-badge">Owner only</span></div>
+<p class="settings-hint">Values may contain passwords and keys. Keep them private.</p>
+{unavailable}<form method="post" action="/admin/environment/save" autocomplete="off">
   <input type="hidden" name="csrf" value="{safe(token)}">
   <input type="hidden" name="target" value="{safe(editor['target'])}">
   <input type="hidden" name="revision" value="{safe(editor['revision'])}">
   <label for="environment-content">.env contents (KEY=value)</label>
-  <textarea id="environment-content" name="content" rows="22" spellcheck="false" autocomplete="off" autocapitalize="off">\n{safe(editor['content'])}</textarea>
-  <button class="button primary" type="submit"{disabled}>Save and restart</button>
+  <textarea id="environment-content" name="content" rows="22" spellcheck="false" autocomplete="off" autocapitalize="off" autocorrect="off" wrap="off">\n{safe(editor['content'])}</textarea>
+  <div class="settings-actions environment-actions"><button class="button primary" type="submit"{disabled}>Save and restart</button>
   <a class="button" href="/admin/environment?{safe(urlencode({'target': editor['target']}))}">Reload saved file</a>
-</form></main>''')
+  <span class="settings-hint">Saving changed values restarts all services.</span></div>
+</form></section></div></main>''')
     return html.replace('</head>', '<link rel="stylesheet" href="/static/environment.css"></head>')
 
 
@@ -643,14 +644,16 @@ def admin_updates(state, tabs, token, *, username, message=""):
                         or not state["can_update"] else '')
     alert = f'<p role="alert">{safe(message)}</p>' if message else ''
     blocked = f'<p role="alert">{safe(state["blocked"])}</p>' if state["blocked"] else ''
+    history = ''.join(f'<li><strong>{safe(row["subject"])}</strong><br><code>{safe(row["hash"][:12])}</code></li>' for row in state.get('commits', []))
+    history = f'<section><h2>Incoming commits</h2><p>Up to 20 newest commits in this update.</p><ol class="update-commits">{history}</ol></section>' if history else ''
     return document("Updates", f"""
 {header(account_menu(username, token))} {admin_navigation(tabs, "updates", owner=True)}
 <main class="workspace">
   <h1>DodoStack updates</h1>
   <section class="service-detail">
     {alert}<p role="status">{safe(state["message"])}</p>{blocked}
-    <dl class="update-versions"><dt>Current version</dt><dd><code>{safe(state["current"])}</code></dd>
-    <dt>Latest version</dt><dd><code>{safe(state["latest"] or 'Not checked')}</code></dd>
+    <dl class="update-versions"><dt>Current version</dt><dd><strong>{safe(state.get("current_subject") or "Commit title unavailable")}</strong><br><code>{safe(state["current"])}</code></dd>
+    <dt>Latest version</dt><dd><strong>{safe(state.get("latest_subject") or "Not checked")}</strong><br><code>{safe(state["latest"] or 'Not checked')}</code></dd>
     <dt>Last check (UTC)</dt><dd>{safe(state["checked"])}</dd>
     <dt>Automatic check interval</dt><dd>{state["interval"]} seconds</dd></dl>
     <form method="post" action="/admin/updates/check">
@@ -664,8 +667,9 @@ def admin_updates(state, tabs, token, *, username, message=""):
       <input type="hidden" name="version" value="{safe(state["latest"])}">
       <button class="button primary" type="submit"{install_disabled}>Install update and restart</button>
     </form>
+    {history}
   </section>
-</main>""")
+</main>""").replace('</head>', '<link rel="stylesheet" href="/static/environment.css"></head>')
 
 
 def profile_page(token, profile, message="", *, min_password_length=8, security_keys_html=""):

@@ -32,12 +32,14 @@
       <a class="support-link" href="{{ url_for('compose', to='support') }}">Contact support</a>
     </aside>
     <section class="mail">
+      {% for notice in get_flashed_messages() %}<p role="status">{{ notice }}</p>{% endfor %}
       {% if error %}<p role="alert">{{ error }}</p>{% endif %}
       {% if draft is not none %}
         <h1>New message</h1>
         <form class="draft" method="post" action="{{ url_for('compose') }}">
           <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-          <label>To <input name="recipient" value="{{ draft.recipient }}" placeholder="name@dmail" maxlength="324" required></label>
+          <label>To <input name="recipient" value="{{ draft.recipient }}" placeholder="alice@dmail, bob@localhost:8001" maxlength="2000" aria-describedby="recipient-help" required></label>
+          <p id="recipient-help">Up to 5 recipients, separated by commas, semicolons or spaces. Each person receives a separate copy; other recipients are private. External limits count each delivery separately.</p>
           <label>Subject <input name="subject" value="{{ draft.subject }}" maxlength="200" required></label>
           <label>Message <textarea name="body" maxlength="12000" rows="10" required>{{ draft.body }}</textarea></label>
           <button class="primary">Send</button>

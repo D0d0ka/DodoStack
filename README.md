@@ -671,7 +671,7 @@ is implemented. Future integrations must add their own versioned endpoints,
 explicit capability permissions, validation and quotas; pairing alone must
 never grant access to accounts, source, files or administration.
 
-Use **Compose** to send plain-text mail to another DodoMail address. **Sent** shows your outgoing mail. Open a personal message to reply or forward it. Send questions to `support@dmail`. Administrators can read and reply to those messages from the workspace’s **Support** tab.
+Use **Compose** to send plain-text mail to up to five recipients, separated by commas, semicolons or whitespace. Local and connected-server addresses can be mixed; repeated addresses receive one copy. Each recipient gets a private separate copy and each external delivery counts against the existing quotas. Invalid addresses or unavailable connections stop validation before sending. If a limit interrupts a batch, completed deliveries remain in Sent and only unsent addresses remain in the form. Unconfirmed external deliveries are retried individually from Sent rather than resubmitting the batch. **Sent** shows your outgoing mail. Open a personal message to reply or forward it. Send questions to `support@dmail`. Administrators can read and reply to those messages from the workspace’s **Support** tab.
 
 DodoMail also receives plain-text updates from DodoStack services. To deliver mail from an authenticated `WebApplication` handler, call `services.dodomail.delivery.deliver(request, recipient_id, subject, body)`. The sender comes from the server's service routing context and is authenticated with the shared service assertion. The delivery function accepts the DodoStack account ID of an approved recipient.
 

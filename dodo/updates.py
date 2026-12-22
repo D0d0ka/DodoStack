@@ -50,7 +50,7 @@ class UpdateManager:
         self.restart = None
         self.thread = None
         self.offline = False
-        self.state = dict(current="Unknown", latest="", checked="Never", available=False,
+        self.state = dict(current="Unknown", current_subject="", latest="", latest_subject="", commits=[], checked="Never", available=False,
                           busy=False, message="No update check has run yet.", blocked="")
 
     def snapshot(self):
@@ -78,18 +78,25 @@ class UpdateManager:
     def git(self, *args, **kwargs):
         return self.run(["git", "-c", "core.hooksPath=/dev/null", *args], **kwargs).stdout.strip()
 
+    def commit_subject(self, commit):
+        try:
+            return self.git("show", "--no-patch", "--no-show-signature", "--format=%s", commit)[:200]
+        except UpdateError:
+            # Display metadata must never change update/rollback decisions.
+            return ""
+
     def local_version(self):
         if Path(self.git("rev-parse", "--show-toplevel")).resolve() != self.root:
             raise UpdateError("Updates require DodoStack to be the root of its own Git checkout.")
         commit = self.git("rev-parse", "HEAD")
         dirty = bool(self.git("status", "--porcelain", "--untracked-files=normal"))
-        self.set_state(current=commit, blocked="Local changes must be committed or moved before updating." if dirty else "")
+        self.set_state(current=commit, current_subject=self.commit_subject(commit), blocked="Local changes must be committed or moved before updating." if dirty else "")
         return commit, dirty
 
     def check_locked(self):
         current, dirty = self.local_version()
         if not self.source:
-            self.set_state(message="Set SOURCE in .env to enable update checks.", available=False, latest="")
+            self.set_state(message="Set SOURCE in .env to enable update checks.", available=False, latest="", latest_subject="", commits=[])
             log.info("DodoStack version=%s dirty=%s update_checks=disabled", current, dirty)
             return
         source = source_url(self.source)
@@ -101,7 +108,14 @@ class UpdateManager:
         if not ancestor:
             blocked = "This checkout is ahead of SOURCE or has diverged. Reconcile its history manually."
         message = "An update is available." if available else "DodoStack is up to date." if latest == current else blocked
-        self.set_state(latest=latest, available=available, blocked=blocked, message=message,
+        commits = []
+        if available:
+            for line in self.git("log", "--no-show-signature", "--format=%H%x09%s", "-20", f"{current}..{latest}").splitlines():
+                sha, separator, subject = line.partition('\t')
+                if separator and re.fullmatch(r'[0-9a-f]{40,64}', sha):
+                    commits.append(dict(hash=sha, subject=subject[:200]))
+        self.set_state(latest=latest, latest_subject=self.commit_subject(latest), commits=commits,
+                       available=available, blocked=blocked, message=message,
                        checked=datetime.now(timezone.utc).isoformat(timespec="seconds"))
         log.info("DodoStack version=%s latest=%s update_available=%s dirty=%s", current, latest, available, dirty)
 
@@ -112,7 +126,7 @@ class UpdateManager:
         try:
             self.check_locked()
         except UpdateError as error:
-            self.set_state(message=str(error), available=False, latest="",
+            self.set_state(message=str(error), available=False, latest="", latest_subject="", commits=[],
                            checked=datetime.now(timezone.utc).isoformat(timespec="seconds"))
             log.warning("Version check failed: %s", error)
         finally:
@@ -129,7 +143,7 @@ class UpdateManager:
             try:
                 self.check_locked()
             except UpdateError as error:
-                self.set_state(message=str(error), available=False, latest="",
+                self.set_state(message=str(error), available=False, latest="", latest_subject="", commits=[],
                                checked=datetime.now(timezone.utc).isoformat(timespec="seconds"))
                 log.warning("Version check failed: %s", error)
             finally:
@@ -264,7 +278,7 @@ class UpdateManager:
                 dependencies_started = True
                 self.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-r", "requirements.txt"],
                          timeout=900)
-            self.set_state(current=expected, available=False,
+            self.set_state(current=expected, current_subject=self.commit_subject(expected), commits=[], available=False,
                            message="DodoStack updated." if self.offline else "Restarting DodoStack…")
             log.info("Installed DodoStack version=%s; restarting", expected)
             self.stopped.set()

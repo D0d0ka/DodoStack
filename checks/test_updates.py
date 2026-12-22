@@ -65,10 +65,28 @@ class UpdateTests(unittest.TestCase):
         self.assertEqual(state["current"], self.old)
         self.assertEqual(state["latest"], target)
         self.assertTrue(state["available"])
+        self.assertEqual(state["current_subject"], "initial")
+        self.assertEqual(state["latest_subject"], "new version")
+        self.assertEqual(state["commits"], [dict(hash=target, subject="new version")])
         self.assertNotEqual(state["checked"], "Never")
         self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), self.old)
         self.assertIn(self.old, " ".join(logs.output))
         self.assertIn(target, " ".join(logs.output))
+
+    def test_commit_titles_are_escaped_and_cleared_on_failed_check(self):
+        from dodo.pages import admin_updates
+        (self.remote / 'version.py').write_text('VERSION = 3')
+        self.commit('<script>commit title</script>')
+        self.manager.check()
+        html = admin_updates(self.manager.snapshot(), {}, 'csrf', username='owner')
+        self.assertNotIn('<script>', html)
+        self.assertIn('&lt;script&gt;commit title&lt;/script&gt;', html)
+        self.assertIn('Incoming commits', html)
+        with patch.object(self.manager, 'local_version', side_effect=UpdateError('Unavailable')):
+            self.manager.check()
+        state = self.manager.snapshot()
+        self.assertEqual(state['latest_subject'], '')
+        self.assertEqual(state['commits'], [])
 
     def test_clean_update_preserves_local_data_and_restarts_in_maintenance(self):
         target = self.advance()

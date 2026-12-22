@@ -2,6 +2,7 @@
 
 from contextlib import closing
 from pathlib import Path
+import re
 
 from dodo import federation
 from dodo.pages import service_name
@@ -172,6 +173,30 @@ def validate_message(draft):
         raise ValueError("Enter a subject of up to 200 characters and a message of up to 12,000 characters.")
 
 
+def resolve_recipients(db, value):
+    if len(value) > 2000:
+        raise ValueError("Enter up to five recipients, separated by commas, semicolons or spaces.")
+    recipients = {}
+    for raw in re.split(r"[,;\s]+", value.strip().lower()):
+        if not raw:
+            continue
+        if "@" in raw and raw.split("@", 1)[1] != "dmail":
+            recipient = federation.address(raw)
+            peer = db.execute("SELECT outgoing_token FROM federation_peers WHERE authority=? AND enabled=1 AND mail_enabled=1",
+                              (recipient.split("@", 1)[1],)).fetchone()
+            if not peer or not federation.TOKEN.fullmatch(peer["outgoing_token"]):
+                raise ValueError("A recipient's server connection is unavailable.")
+            recipients[recipient] = (recipient, None, True)
+        else:
+            account = db.execute("SELECT id FROM users WHERE dmail_address=? AND approved=1", (raw,)).fetchone()
+            if raw != SUPPORT_ADDRESS and not account:
+                raise ValueError("Enter active DodoMail addresses. No messages were sent.")
+            recipients[raw] = (raw, account["id"] if account and raw != SUPPORT_ADDRESS else None, False)
+    if not 1 <= len(recipients) <= 5:
+        raise ValueError("Enter between one and five different recipients.")
+    return list(recipients.values())
+
+
 @app.route("/compose", methods=("GET", "POST"))
 @require_login
 def compose():
@@ -181,17 +206,33 @@ def compose():
             draft = message_fields()
             try:
                 validate_message(draft)
-                recipient = draft["recipient"].lower()
-                if "@" in recipient and recipient.split("@",1)[1] != "dmail":
-                    federation.send(request.identity.accounts, current_user.id, recipient, draft["subject"], draft["body"])
-                    return redirect(url_for("inbox", folder="sent"), 303)
-                account = db.execute("SELECT id FROM users WHERE dmail_address=? AND approved=1",
-                                     (recipient,)).fetchone()
-                if recipient != SUPPORT_ADDRESS and not account:
-                    raise ValueError("Enter an active DodoMail address.")
-                db.execute("INSERT INTO user_mail(sender_id, recipient_id, subject, body) VALUES (?, ?, ?, ?)",
-                           (current_user.id, account["id"] if account and recipient != SUPPORT_ADDRESS else None,
-                            draft["subject"], draft["body"]))
+                recipients = resolve_recipients(db, draft["recipient"])
+                # Local deliveries commit together before any network I/O.
+                for recipient, account_id, external in recipients:
+                    if not external:
+                        db.execute("INSERT INTO user_mail(sender_id, recipient_id, subject, body) VALUES (?, ?, ?, ?)",
+                                   (current_user.id, account_id, draft["subject"], draft["body"]))
+                db.commit()
+                unsent, saved, failed = [], sum(not row[2] for row in recipients), 0
+                for recipient, _, external in recipients:
+                    if not external:
+                        continue
+                    try:
+                        delivered = federation.send(request.identity.accounts, current_user.id, recipient,
+                                                    draft["subject"], draft["body"])
+                    except federation.FederationError as exc:
+                        unsent.append(recipient)
+                        delivery_error = str(exc)
+                    else:
+                        saved += 1
+                        failed += not delivered
+                if unsent:
+                    draft["recipient"] = ", ".join(unsent)
+                    return mailbox(db, "inbox", draft=draft, error=(
+                        f"{saved} deliveries saved in Sent ({failed} awaiting retry). "
+                        f"Only unsent recipients remain below. {delivery_error}")), 400
+                flash(f"{saved} deliveries saved in Sent. " +
+                      (f"{failed} could not be confirmed; retry those messages from Sent." if failed else ""))
             except ValueError as error:
                 return mailbox(db, "inbox", draft=draft, error=str(error)), 400
             return redirect(url_for("inbox", folder="sent"), 303)

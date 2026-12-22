@@ -94,8 +94,47 @@ try:
     assert status==200 and b'Outbound' in body and b'sent' in body,(status,body)
     status,body,_=call('/admin/dodomail/support',3)
     assert status==200 and b'Outbound' not in body and b'Reply text' not in body,(status,body)
+    # Mixed recipients are deduplicated and receive private, individually owned copies.
+    with patch.object(f,'transmit',return_value=True) as transport:
+        status,body,_=call('/compose',1,dict(csrf_token=compose_csrf,
+            recipient='OTHER@dmail; owner@dmail bob@b.example.org, other@dmail',
+            subject='Batch delivery',body='Shared batch body'),host=host)
+    assert status==303,(status,body)
+    assert transport.call_count==1
+    with closing(server.accounts.connect()) as db:
+        batch=db.execute("SELECT id,recipient_id FROM user_mail WHERE subject='Batch delivery'").fetchall()
+        assert len(batch)==3
+        other_id=next(row['id'] for row in batch if row['recipient_id']==users[2]['id'])
+    status,body,_=call('/mail/'+str(other_id),2,host=host)
+    assert status==200 and b'Shared batch body' in body
+    assert b'bob@b.example.org' not in body and b'owner@dmail' not in body
+    assert call('/mail/'+str(other_id),3,host=host)[0]==404
+    for addresses in ('other@dmail, missing@dmail', 'other@dmail, x@unconnected.example.org',
+                      'a@b.example.org,b@b.example.org,c@b.example.org,d@b.example.org,e@b.example.org,f@b.example.org'):
+        with patch.object(f,'transmit') as transport:
+            status,body,_=call('/compose',1,dict(csrf_token=compose_csrf,recipient=addresses,
+                subject='Invalid batch',body='No delivery'),host=host)
+        assert status==400,(status,body)
+        transport.assert_not_called()
+    with closing(server.accounts.connect()) as db:
+        assert not db.execute("SELECT 1 FROM user_mail WHERE subject='Invalid batch'").fetchone()
+    original_send=f.send
+    def limited_send(accounts,account_id,recipient,*args,**kwargs):
+        if recipient=='blocked@b.example.org':
+            raise f.FederationError('Mail limit reached. Try again later.')
+        return original_send(accounts,account_id,recipient,*args,**kwargs)
+    with patch.object(f,'transmit',return_value=True), patch.object(f,'send',side_effect=limited_send):
+        status,body,_=call('/compose',1,dict(csrf_token=compose_csrf,
+            recipient='other@dmail,bob@b.example.org,blocked@b.example.org',
+            subject='Partial batch',body='Keep successful deliveries'),host=host)
+    assert status==400,(status,body)
+    assert re.search(rb'name="recipient" value="([^"]*)"',body)[1]==b'blocked@b.example.org'
+    with closing(server.accounts.connect()) as db:
+        assert db.execute("SELECT count(*) FROM user_mail WHERE subject='Partial batch'").fetchone()[0]==2
     assert call('/admin/connections',0,{'csrf':csrf,'remote':'b.example.org','action':'disable'})[0]==200
     assert call(f.PATH,data=payload,headers=auth)[0]==403
+    assert call('/admin/connections',0,{'csrf':csrf,'remote':'b.example.org','action':'enable','outgoing':''})[0]==200
+    assert call('/admin/connections',0,{'csrf':csrf,'remote':'b.example.org','action':'disable'})[0]==200
     status,body,_=call('/admin/connections',0,{'csrf':csrf,'remote':'b.example.org','action':'rotate'})
     replacement=re.search(rb'once\): ([A-Za-z0-9_-]{43})',body)[1].decode()
     assert replacement!=key
