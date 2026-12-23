@@ -18,7 +18,6 @@
   background: #e6efd1; color: #355229; font-size: .75rem; font-weight: 700; }
 .store-update-status { font-size: .8rem !important; }
 .store-update-status span { display: block; margin-top: 6px; overflow-wrap: anywhere; font-size: .7rem; }
-.store-card .store-update-blocked { padding: 10px 12px; border: 1px solid #dfbf7d; border-radius: 10px; background: #fff3da; color: #704b16; font-size: .76rem; line-height: 1.5; }
 .store-update-source { margin-top: 14px; font-size: .8rem; }
 .store-update-source summary { cursor: pointer; color: var(--green); }
 .store-update-source form, .store-update-source label { display: grid; gap: 7px; }

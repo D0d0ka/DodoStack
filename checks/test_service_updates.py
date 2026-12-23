@@ -327,9 +327,10 @@ class ServiceUpdateTests(unittest.TestCase):
         self.assertEqual(installed.read_text(), 'LOCAL = True\n')
         self.assertIn('source changed', self.store.snapshot()['message'])
         self.store.check()
-        self.assertIn('blocked', self.store.snapshot()['checks']['example'])
-        with self.assertRaisesRegex(StoreError, 'Local service source'):
+        self.assertNotIn('blocked', self.store.snapshot()['checks']['example'])
+        with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
             self.store.start_update('example', self.store.snapshot()['checks']['example']['latest'])
+        self.assertEqual(installed.read_text(), 'NEW = 2\n')
 
     def test_update_refuses_data_root_changes(self):
         source = self.service()
@@ -452,7 +453,7 @@ class ServiceUpdateTests(unittest.TestCase):
         self.assertFalse(self.updates.operation.locked())
         self.assertFalse(self.updates.maintenance)
 
-    def test_new_source_file_does_not_overwrite_untracked_legacy_extra(self):
+    def test_new_source_file_overwrites_conflicting_untracked_legacy_extra(self):
         source = self.service()
         installed = self.root / 'services/example'
         shutil.copytree(source, installed)
@@ -465,9 +466,10 @@ class ServiceUpdateTests(unittest.TestCase):
         (source / 'keep.txt').write_text('conflicting upstream file')
         self.store.check()
         self.apply_service_update()
-        self.assertEqual((installed / 'keep.txt').read_text(), 'preserve local extra')
-        self.assertIn('untracked local file conflicts', self.store.snapshot()['message'])
-        self.assertFalse(self.updates.maintenance)
+        self.assertEqual((installed / 'keep.txt').read_text(), 'conflicting upstream file')
+        self.assertEqual(self.store.snapshot()['checks']['example']['status'], 'current')
+        self.assertTrue(self.updates.maintenance)
+        self.assertTrue(self.updates.stopped.is_set())
 
     def prepare_builtin_batch(self, names=('first', 'second')):
         sources = {}
@@ -545,7 +547,7 @@ class ServiceUpdateTests(unittest.TestCase):
         self.assertIn('Not attempted: 1', self.store.snapshot()['message'])
         self.assertFalse(self.updates.operation.locked())
 
-    def test_empty_or_stale_batch_is_rejected_and_blocked_services_are_excluded(self):
+    def test_empty_or_stale_batch_is_rejected_and_legacy_blocks_are_ignored(self):
         _, plan = self.prepare_builtin_batch()
         with self.assertRaises(StoreError):
             self.store.start_update_all({'first': '0'*64}, plan['digest'])
@@ -553,29 +555,42 @@ class ServiceUpdateTests(unittest.TestCase):
         self.assertFalse(self.updates.operation.locked())
         self.store.checks['first']['blocked'] = 'Local edits need review.'
         changed = self.store.update_all_plan()
-        self.assertEqual(set(changed['versions']), {'second'})
+        self.assertEqual(set(changed['versions']), {'first', 'second'})
+        self.assertEqual(changed['digest'], plan['digest'])
+        self.store.checks['first']['latest'] = '0' * 64
         with self.assertRaises(StoreError):
             self.store.start_update_all(plan['versions'], plan['digest'], confirmed=True)
         self.store.checks.clear()
         with self.assertRaisesRegex(StoreError, 'No services are ready'):
             self.store.start_update_all({}, '')
 
-    def test_blocked_updates_are_explained_outside_collapsed_card_details(self):
+    def test_locally_changed_services_are_ready_for_bulk_updates(self):
         from dodo.pages import admin_servicestore
 
         self.prepare_builtin_batch()
         (self.root / 'services/first/app.py').write_text('LOCAL_EDIT = True\n')
         self.store.check()
         plan = self.store.update_all_plan()
-        self.assertEqual(set(plan['versions']), {'second'})
+        self.assertEqual(set(plan['versions']), {'first', 'second'})
+        self.assertNotIn('blocked', self.store.snapshot()['checks']['first'])
         installed, builtins = self.store.catalog()
         html = admin_servicestore(self.store.snapshot(), installed, builtins, {}, 'fixture-token',
                                  username='owner', update_all=plan)
-        self.assertIn('1 ready to update · 1 blocked by local changes', html)
-        first_card = html.split('aria-label="First"', 1)[1].split('</article>', 1)[0]
-        collapsed_content = first_card.split('<div class="store-card-expand">', 1)[0]
-        self.assertIn('Update blocked.', collapsed_content)
-        self.assertIn('Local service source has changed.', collapsed_content)
+        self.assertIn('2 ready to update', html)
+        self.assertNotIn('Update blocked.', html)
+        self.updates.operation.acquire()
+        self.store.apply_updates(plan['operations'])
+        self.assertEqual((self.root / 'services/first/app.py').read_text(), "UPDATED = 'first'\n")
+        self.assertTrue(all(check['status'] == 'current' for check in self.store.snapshot()['checks'].values()))
+
+    def test_saved_local_change_blocks_are_removed_on_startup(self):
+        self.prepare_builtin_batch()
+        checks = self.store.snapshot()['checks']
+        checks['first']['blocked'] = 'Local service source has changed.'
+        self.store.write_checks(checks, self.store.checked)
+        fresh = ServiceStore(self.root, self.updates)
+        self.assertNotIn('blocked', fresh.snapshot()['checks']['first'])
+        self.assertEqual(set(fresh.update_all_plan()['versions']), {'first', 'second'})
 
     def test_bulk_publisher_confirmation_is_bound_to_exact_sources_and_versions(self):
         remote = self.remote()

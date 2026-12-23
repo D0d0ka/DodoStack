@@ -150,6 +150,8 @@ class ServiceStore:
                 self.checks = {key: value for key, value in saved['services'].items()
                                if isinstance(value, dict) and all(isinstance(item, str) for item in value.values())}
                 self.checked = saved['checked']
+                for check in self.checks.values():
+                    check.pop('blocked', None)
         except (OSError, ValueError, AttributeError):
             pass
 
@@ -311,8 +313,6 @@ class ServiceStore:
                 try:
                     results[service.id] = self.check_service(service, source, builtins)
                     results[service.id]['installed_fingerprint'] = source_revision(service)
-                    if source and source.get('fingerprint') and source['fingerprint'] != results[service.id]['installed_fingerprint']:
-                        results[service.id]['blocked'] = 'Local service source has changed. Restore or review local edits before updating.'
                 except Exception as error:
                     results[service.id] = dict(status='error', message='Could not check this service. Check its source and repository access.')
                     log.warning('Service update check failed service=%s type=%s', service.id, type(error).__name__)
@@ -791,8 +791,6 @@ class ServiceStore:
                 or check.get('latest') != expected or check.get('kind') != source['kind']
                 or check.get('source') != source['source'] or not check.get('installed_fingerprint')):
             raise StoreError('Check for updates and review the available version before updating this service.')
-        if check.get('blocked'):
-            raise StoreError(check['blocked'])
         return service, dict(source), check['installed_fingerprint']
 
     def update_all_plan(self):
@@ -801,7 +799,7 @@ class ServiceStore:
         checks = self.snapshot()['checks']
         operations, versions, untrusted, signature = [], {}, [], []
         for service_id, check in sorted(checks.items()):
-            if check.get('status') != 'available' or check.get('blocked'):
+            if check.get('status') != 'available':
                 continue
             expected = check.get('latest', '')
             try:
@@ -825,7 +823,7 @@ class ServiceStore:
         try:
             plan = self.update_all_plan()
             if not plan['operations']:
-                raise StoreError('No services are ready to update. Check for updates or review blocked services.')
+                raise StoreError('No services are ready to update. Check for updates.')
             if not isinstance(versions, dict) or versions != plan['versions'] or digest != plan['digest']:
                 raise StoreError('The available update selection changed. Review it and try Update all again.')
             if plan['untrusted'] and not confirmed:
@@ -974,8 +972,6 @@ class ServiceStore:
             self.updates.drain()
             if source_revision(previous) != reviewed_fingerprint:
                 raise StoreError('Installed service source changed after the check. Check again before updating.')
-            if source.get('fingerprint') and source['fingerprint'] != reviewed_fingerprint:
-                raise StoreError('Local service source has changed. Restore or review local edits before updating.')
             old_files = {path.relative_to(previous.directory).as_posix(): path for path in source_files(previous)}
             # Only known managed files may be removed; legacy/untracked extras stay intact.
             removed = (set(source.get('files', [])) & set(old_files)) - set(new_files)
@@ -985,8 +981,6 @@ class ServiceStore:
                 target = previous.directory / name
                 if target.is_symlink() or target.exists() and name not in old_files:
                     raise StoreError('The update would overwrite a data path or change a file/directory layout.')
-                if target.exists() and 'files' in source and name not in source['files']:
-                    raise StoreError('An untracked local file conflicts with the update. Review that file before updating.')
                 for parent in target.parents:
                     if parent == previous.directory.parent:
                         break
