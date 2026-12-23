@@ -92,6 +92,7 @@ to install the services you want. The service addresses below become available a
 | Todo | [todo.localhost:8000](http://todo.localhost:8000) |
 | Doodle | [doodle.localhost:8000](http://doodle.localhost:8000) |
 | DodoBook | [dodobook.localhost:8000](http://dodobook.localhost:8000) |
+| Dodo Books | [dodobooks.localhost:8000](http://dodobooks.localhost:8000) |
 | Dodo TV | [dodotv.localhost:8000](http://dodotv.localhost:8000) |
 | DodoKey | [dodokey.localhost:8000](http://dodokey.localhost:8000) |
 | Dodo Calender | [dodocalender.localhost:8000](http://dodocalender.localhost:8000) |
@@ -99,6 +100,14 @@ to install the services you want. The service addresses below become available a
 | Administration | [localhost:8000/admin](http://localhost:8000/admin) |
 
 Dodo TV uses FFmpeg and FFprobe for video uploads, validation, and preview frames. Doodle's optional AI answers require a local Ollama instance. Set `DODO_PORT` to change the port.
+
+Dodo Books is a separate e-book/document library from the DodoBook social service.
+Install it from the Service Store to upload private or member-visible public books
+(up to 64 MiB each). It detects embedded book metadata and covers, and provides
+browser reading for EPUB, PDF and supported text/document/comic formats, with
+download fallback for unsupported variants. Owners and members with the Dodo Books library permission can upload
+and remove public books in administration, without access to members' private books.
+See the [Dodo Books guide](../builtin/dodobooks/README.md) for supported formats.
 
 ## VibeYourDodoStack service studio
 
@@ -497,6 +506,7 @@ To reset local data, stop the server and remove the application databases listed
 | Todo | `services/todo/instance/todos.sqlite3` |
 | Doodle | `services/doodle/doodle.db` |
 | DodoBook | `services/dodobook/instance/dodobook.db` |
+| Dodo Books | `services/dodobooks/instance/books.sqlite3` (files in `instance/books/` beside it) |
 | Dodo TV | `services/DodoTV/instance/dodotv.db` |
 | DodoKey | `services/dodokey/instance/vaults.sqlite3` |
 | Dodo Calender | `services/dodocalender/instance/calendar.sqlite3` |

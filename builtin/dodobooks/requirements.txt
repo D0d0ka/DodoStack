@@ -1,0 +1,4 @@
+pypdf>=6,<7
+striprtf>=0.0.29,<0.1
+defusedxml>=0.7,<1
+rarfile>=4.2,<5

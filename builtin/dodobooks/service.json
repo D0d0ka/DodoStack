@@ -1,0 +1,18 @@
+{
+  "id": "dodobooks",
+  "name": "Dodo Books",
+  "description": "Your personal bookshelf: upload e-books and PDFs, keep them private or share them with members.",
+  "entrypoint": "app:app",
+  "logo": "static/logo.png",
+  "search_aliases": ["books", "ebooks", "pdf", "raamatud", "e-raamatud"],
+  "admin_label": "Dodo Books library",
+  "admin_only": false,
+  "order": 46,
+  "backup": {
+    "description": "Books, document files, library metadata and local configuration.",
+    "paths": [
+      {"path": "/instance", "kind": "directory"},
+      {"path": "/.env", "kind": "file"}
+    ]
+  }
+}

@@ -40,7 +40,9 @@ class ManifestTests(unittest.TestCase):
 
     def test_existing_manifests_preserve_service_ids(self):
         builtins = discover_services(Path(__file__).resolve().parents[1] / 'builtin')
-        self.assertEqual(set(builtins), {'todo', 'doodle', 'dodobook', 'dodotv', 'dodokey', 'dodocalender', 'dodomail', 'dodomusic', 'vibeyourdodostack', 'passwordgenerator', 'tubeaudio'})
+        self.assertEqual(set(builtins), {'todo', 'doodle', 'dodobook', 'dodobooks', 'dodotv', 'dodokey', 'dodocalender', 'dodomail', 'dodomusic', 'vibeyourdodostack', 'passwordgenerator', 'tubeaudio'})
+        self.assertEqual(builtins['dodobooks'].name, 'Dodo Books')
+        self.assertEqual(builtins['dodobooks'].admin_label, 'Dodo Books library')
         self.assertEqual(builtins['dodotv'].directory.name, 'DodoTV')
         self.assertEqual(builtins['dodotv'].commands['seed-tv-demo']['handler'], 'app.demo:seed_demo_command')
 
