@@ -24,6 +24,8 @@ The chapter selector and previous/next links work without JavaScript. Text-size 
 
 Uploads default to **Private**. Only the uploader can list, read, download, edit or delete a private book. **Public** books can be read and downloaded by signed-in workspace members. The uploader can change visibility, title, author and description later. Public does not mean anonymous internet access.
 
+When Doodle and Dodo Books are installed and enabled, Doodle's **Social** search finds books by title, author or description. Results link to book details and display available cover artwork. You see public books and your own private books, subject to your access to the Dodo Books service. Other members' private books and covers stay hidden, including from administrators.
+
 Owners and members with the **Dodo Books library** permission can upload public books and remove public books through the workspace administration tab. This permission does not expose private books. Upload only material you are entitled to store or share.
 
 Book metadata and files live in `instance/` and are included in offline workspace backups. Removing a book permanently removes its file. Changing a public book to private prevents future access but cannot revoke copies already downloaded.

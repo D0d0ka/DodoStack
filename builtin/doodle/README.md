@@ -14,6 +14,8 @@ Configuration and personal data belong in the installed `services/` copy. Instal
 
 Use **Admin → Doodle** on the main server to manage the crawler, search history, recommendations, hidden domains, domain exports, and the AI model. Existing search data and settings live in `doodle.db` and `settings.json` in this directory. Local AI answers require Ollama at `http://localhost:11434`.
 
+The **Social** tab also searches installed service catalogs. With Dodo Books enabled, search by book title, author or description to open a book from its result. Available cover artwork is shown. Results include public books and your own private books, subject to service permissions; other members' private books remain hidden.
+
 ## API Endpoints
 
 Service routes require the shared sign-in. State-changing browser requests also require a valid CSRF token; crawler and settings administration require the Doodle permission.
@@ -22,7 +24,7 @@ Service routes require the shared sign-in. State-changing browser requests also 
 |--------|------|-------------|
 | `GET`  | `/api/search?q=<query>` | Search indexed pages |
 | `GET`  | `/api/search/media?q=<query>&kind=<pictures/videos/sound/youtube>` | Search indexed media |
-| `GET`  | `/api/social-search?q=<query>` | Search installed DodoTV and Dodo Music catalogs, YouTube, Reddit, Wikipedia, Modrinth, CurseForge and Steam, plus an Epic Games store search link |
+| `GET`  | `/api/social-search?q=<query>` | Search installed DodoTV, Dodo Music and Dodo Books catalogs, YouTube, Reddit, Wikipedia, Modrinth, CurseForge and Steam, plus an Epic Games store search link |
 | `POST` | `/api/ai` | Ask Ollama (`{ "prompt": "..." }`) using model `phi` |
 | `POST` | `/api/crawl` | Add `{ "url": "..." }` to queue |
 | `POST` | `/api/start-crawl` | Begin crawling `{ "max_depth": 1 }` |

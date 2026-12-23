@@ -110,8 +110,9 @@ class BooksTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix='dodo-books-checks-') as directory:
             root = Path(directory)
             copy_workspace(repo, root, activate=False)
-            shutil.copytree(repo / 'builtin/dodobooks', root / 'services/dodobooks',
-                            ignore=shutil.ignore_patterns('instance', '__pycache__', '.env', '.env.*'))
+            for package in ('dodobooks', 'doodle'):
+                shutil.copytree(repo / 'builtin' / package, root / 'services' / package,
+                               ignore=shutil.ignore_patterns('instance', '__pycache__', '.env', '.env.*', '*.db'))
             env = {k: v for k, v in os.environ.items() if not k.startswith(('DODO_', '_DODO_'))
                    and k not in {'SOURCE', 'PYTHONPATH', 'DATABASE_URL', 'UPLOAD_FOLDER'}}
             env['DODO_SECRET_KEY'] = 'isolated-books-key'

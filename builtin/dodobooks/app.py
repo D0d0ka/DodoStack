@@ -363,11 +363,16 @@ def book_image(book_id, *, cover=False):
     key = request.args.get('key', '')
     if len(key) > 1000 or '\x00' in key:
         abort(400)
+    return image_response(book, key=key, cover=cover)
+
+
+def image_response(book, *, key='', cover=False):
     result = inspect_file(book_path(book), book['format'], 'cover' if cover else 'image', resource=key)
     if 'image' not in result:
         abort(404)
     return Response(b64decode(result['image']), mimetype='image/jpeg',
-                    headers={'Content-Security-Policy': "default-src 'none'; sandbox"})
+                    headers={'Content-Security-Policy': "default-src 'none'; sandbox",
+                             'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'})
 
 
 @app.get('/book/<int:book_id>/resource')
@@ -382,3 +387,41 @@ def resource(book_id):
 @storage_errors
 def cover(book_id):
     return book_image(book_id, cover=True)
+
+
+def catalog_search(query, account_id, limit=12):
+    """Project visible book metadata using the caller's shared account ID."""
+    if type(account_id) is not int or account_id <= 0 or not isinstance(query, str):
+        return []
+    query = query.strip()[:512].casefold()
+    if not query:
+        return []
+    limit = min(24, max(1, limit)) if type(limit) is int else 12
+    with store.transaction() as db:
+        db.create_function('books_casefold', 1, lambda value: value.casefold(), deterministic=True)
+        rows = db.execute('''SELECT id,title,author,description,format,metadata_json FROM books
+            WHERE (visibility='public' OR owner_id=?)
+              AND (instr(books_casefold(title),?)>0 OR instr(books_casefold(author),?)>0
+                   OR instr(books_casefold(description),?)>0)
+            ORDER BY title COLLATE NOCASE,id LIMIT ?''', (account_id, query, query, query, limit)).fetchall()
+    return [dict(id=row['id'], title=row['title'], kind='book', path=f"/book/{row['id']}",
+                 snippet=' · '.join(filter(None, (row['author'], row['format'].upper(), row['description'][:300]))),
+                 has_cover=bool(stored_info(row).get('has_cover'))) for row in rows]
+
+
+def linked_media(kind, content_id, account_id, action='stream'):
+    """Provide search artwork without borrowing Doodle's service profile."""
+    if kind != 'book' or action not in {'cover', 'metadata'} or type(account_id) is not int or account_id <= 0:
+        abort(404)
+    with store.transaction() as db:
+        book = db.execute("SELECT * FROM books WHERE id=? AND (visibility='public' OR owner_id=?)",
+                          (content_id, account_id)).fetchone()
+    if book is None:
+        abort(404)
+    if action == 'metadata':
+        return dict(title=book['title'], has_cover=bool(stored_info(book).get('has_cover')))
+    return image_response(book, cover=True)
+
+
+app.catalog_search = catalog_search
+app.linked_media = linked_media

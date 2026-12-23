@@ -1,5 +1,6 @@
 """Executed only in a temporary workspace; exercises real loopback routes."""
 from http.cookies import SimpleCookie
+from contextlib import ExitStack
 import http.client
 from pathlib import Path
 import re
@@ -50,14 +51,14 @@ class BooksHTTPChecks(unittest.TestCase):
         cls.httpd.server_close()
         cls.thread.join()
 
-    def call(self, path='/', *, user=1, admin=False, form=None, uploads=None, method=None, extra=None):
-        host = 'localhost' if admin else 'dodobooks.localhost'
-        jar = self.jars.setdefault((user, admin), {})
+    def call(self, path='/', *, user=1, admin=False, form=None, uploads=None, method=None, extra=None, service='dodobooks'):
+        host = 'localhost' if admin else service + '.localhost'
+        jar = self.jars.setdefault((user, admin, service), {})
         if user is not None:
             account = self.users[user]
             name = self.identity.main_session if admin else self.identity.service_session
             jar[name] = server.accounts.issue(dict(sub=account['id'], name=account['username'],
-                aud='server' if admin else 'dodobooks', ver=server.accounts.session_version(account['id']),
+                aud='server' if admin else service, ver=server.accounts.session_version(account['id']),
                 exp=self.expires))
         headers = {'Host': host, 'Origin': 'http://' + host,
                    'Cookie': '; '.join(f'{key}={value}' for key, value in jar.items())}
@@ -283,6 +284,62 @@ class BooksHTTPChecks(unittest.TestCase):
                 self.assertEqual(row['storage_name'], 'existing.epub')
                 self.assertEqual(row['metadata_json'], '{}')
                 self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 2)
+
+    def catalog(self, query, *, user=1):
+        from services.doodle import app as doodle
+        with ExitStack() as stack:
+            for name in ('youtube', 'reddit', 'wikipedia', 'modrinth', 'curseforge', 'steam'):
+                stack.enter_context(patch.object(doodle, '_search_' + name + '_official', return_value=([], None)))
+            return self.call('/api/social-search?' + urlencode({'q': query}), user=user, service='doodle')
+
+    def test_doodle_book_catalog_and_artwork(self):
+        public = self.upload('Catalog Õun public', access='public', filename='public.epub', data=samples.epub())
+        private = self.upload('Catalog Õun private', filename='private.epub', data=samples.epub())
+        public_cover = f'/catalog-cover/dodobooks/book/{public["id"]}'
+        private_cover = f'/catalog-cover/dodobooks/book/{private["id"]}'
+        for user, titles in ((1, {public['title'], private['title']}), (2, {public['title']}),
+                             (0, {public['title']}), (3, {public['title']})):
+            status, payload, _ = self.catalog('catalog õUN', user=user)
+            self.assertEqual(status, 200, payload[:500])
+            data = json.loads(payload)
+            self.assertEqual({row['title'] for row in data['catalog_results']}, titles)
+            self.assertEqual(data['counts']['catalog'], len(titles))
+            for item in data['catalog_results']:
+                self.assertEqual(item['service_name'], 'Dodo Books')
+                self.assertEqual(item['kind'], 'book')
+                self.assertIn('dodobooks.localhost', item['url'])
+                self.assertEqual(item['cover_url'], f'/catalog-cover/dodobooks/book/{item["id"]}')
+        self.assertNotEqual(self.catalog('Catalog Õun', user=None)[0], 200)
+        for user in (0, 2, 3):
+            self.assertEqual(self.call(private_cover, service='doodle', user=user)[0], 404)
+        self.assertEqual(self.call(private_cover, service='doodle')[0], 200)
+        status, data, headers = self.call(public_cover, service='doodle', user=2)
+        self.assertEqual(status, 200)
+        self.assertTrue(data.startswith(b'\xff\xd8'))
+        self.assertEqual(headers['Cache-Control'], 'no-store')
+        self.assertNotEqual(self.call(public_cover, service='doodle', user=None)[0], 200)
+        self.assertEqual(self.call(public_cover.replace('/book/', '/track/'), service='doodle')[0], 404)
+        # Current visibility is checked again after a result or cover URL was returned.
+        csrf = self.token()
+        self.assertEqual(self.call(f'/book/{public["id"]}/save', form={'csrf_token': csrf,
+            'title': public['title'], 'visibility': 'private'})[0], 303)
+        self.assertEqual(json.loads(self.catalog('Catalog Õun', user=2)[1])['catalog_results'], [])
+        self.assertEqual(self.call(public_cover, service='doodle', user=2)[0], 404)
+        # The host can remove a provider without Doodle importing its optional package.
+        providers = server.service_apps['doodle'].state['catalog_search']
+        with patch.dict(providers, {}, clear=True):
+            self.assertEqual(json.loads(self.catalog('Catalog Õun')[1])['catalog_results'], [])
+        can_access = self.identity.can_access_service
+        with patch.object(self.identity, 'can_access_service',
+                          side_effect=lambda service, user: service != 'dodobooks' and can_access(service, user)):
+            self.assertEqual(json.loads(self.catalog('Catalog Õun')[1])['catalog_results'], [])
+            self.assertEqual(self.call(private_cover, service='doodle')[0], 404)
+        self.assertEqual(books.catalog_search('Catalog Õun', None), [])
+        self.assertEqual(books.catalog_search('', self.users[1]['id']), [])
+        self.assertEqual(len(books.catalog_search('Catalog Õun', self.users[1]['id'], limit=1)), 1)
+        # Author and description are searchable too.
+        self.assertIn(private['id'], {row['id'] for row in books.catalog_search('An Author', self.users[1]['id'])})
+        self.assertIn(private['id'], {row['id'] for row in books.catalog_search('for testing', self.users[1]['id'])})
 
 
 if __name__ == '__main__':
