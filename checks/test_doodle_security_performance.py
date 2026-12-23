@@ -156,6 +156,15 @@ class DoodleTests(unittest.TestCase):
         # The workspace HTTP gate enforces admin access before app.serve.
         self.assertEqual(len(self.client.get('/api/search?q=dodo').json['results']), 1)
 
+    def test_catalog_results_belong_to_social_tab(self):
+        template = (self.root / 'doodle/templates/search.html').read_text()
+        page = BeautifulSoup(template, 'html.parser')
+        self.assertIsNotNone(page.select_one('#tab-social #catalogResults'))
+        self.assertIsNone(page.select_one('#tab-all #catalogResults'))
+        empty = self.client.get('/api/social-search?q=').json
+        self.assertEqual(empty['catalog_results'], [])
+        self.assertEqual(empty['counts']['catalog'], 0)
+
     def test_social_providers_overlap_and_keep_response_shape(self):
         barrier = threading.Barrier(6)
         def provider(query, limit):

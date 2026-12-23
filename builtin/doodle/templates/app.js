@@ -573,7 +573,6 @@ async function doSearch(q, preferredTab = 'all', optionsOverride = null, page = 
   _isSearching = true;
   $('resultsSummary').textContent = 'Searching…';
   $('resultsList').innerHTML = '';
-  if ($('catalogResults')) { $('catalogResults').innerHTML = ''; $('catalogResults').classList.add('hidden'); }
   const pagination = $('searchPagination');
   if (pagination) hide(pagination);
 
@@ -631,8 +630,7 @@ function syncSearchInUrl(tab, q, options = {}, page = 1) {
   history.replaceState(null, '', `${searchPage}?${params.toString()}`);
 }
 
-function renderResults({ results, count, total, page, page_size, total_pages, query, sort, filters, recommended, catalog_results }) {
-  renderRecommendedBlock(query, recommended);
+function renderCatalogResults(catalog_results) {
   const catalogs = $('catalogResults');
   if (catalogs) {
     catalogs.classList.toggle('hidden', !catalog_results?.length);
@@ -646,7 +644,10 @@ function renderResults({ results, count, total, page, page_size, total_pages, qu
       image.addEventListener('error', () => { image.hidden = true; });
     });
   }
+}
 
+function renderResults({ results, count, total, page, page_size, total_pages, query, sort, filters, recommended }) {
+  renderRecommendedBlock(query, recommended);
   const currentPage = Math.max(1, Number(page || 1));
   const pageSize = Math.max(1, Number(page_size || results?.length || 1));
   const totalResults = Math.max(0, Number(total ?? count ?? results?.length ?? 0));
@@ -1091,7 +1092,8 @@ function renderYouTubeResults(results, q) {
 }
 
 async function searchSocial(q) {
-  $('socialSummary').textContent = 'Searching YouTube, Reddit, Wikipedia, Modrinth, CurseForge and Steam…';
+  renderCatalogResults([]);
+  $('socialSummary').textContent = 'Searching DodoTV, Dodo Music, YouTube, Reddit, Wikipedia, Modrinth, CurseForge and Steam…';
   $('socialList').innerHTML = '<div class="loading-state"><div class="spinner"></div></div>';
 
   try {
@@ -1106,6 +1108,8 @@ async function searchSocial(q) {
 }
 
 function renderSocialResults(data, q) {
+  const catalogResults = data?.catalog_results || [];
+  renderCatalogResults(catalogResults);
   const youtube = data?.youtube || [];
   const reddit = data?.reddit || [];
   const wikipedia = data?.wikipedia || [];
@@ -1114,7 +1118,7 @@ function renderSocialResults(data, q) {
   const steam = data?.steam || [];
   const epicGamesSearchUrl = data?.epic_games_search_url || '';
   const errors = data?.errors || {};
-  const total = youtube.length + reddit.length + wikipedia.length + modrinth.length + curseforge.length + steam.length;
+  const total = catalogResults.length + youtube.length + reddit.length + wikipedia.length + modrinth.length + curseforge.length + steam.length;
 
   if (!total) {
     $('socialSummary').textContent = `No social results found for "${q}"`;

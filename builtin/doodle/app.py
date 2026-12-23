@@ -645,7 +645,6 @@ def search():
         'has_more': page_data['has_more'],
         'sort': sort,
         'filters': filters,
-        'catalog_results': search_catalogs(q),
         'recommended': recommended,
         'recommended_count': len(recommended),
     })
@@ -708,8 +707,9 @@ def social_search():
             'modrinth': [],
             'curseforge': [],
             'steam': [],
+            'catalog_results': [],
             'epic_games_search_url': '',
-            'counts': {'youtube': 0, 'reddit': 0, 'wikipedia': 0, 'modrinth': 0, 'curseforge': 0, 'steam': 0, 'total': 0},
+            'counts': {'youtube': 0, 'reddit': 0, 'wikipedia': 0, 'modrinth': 0, 'curseforge': 0, 'steam': 0, 'catalog': 0, 'total': 0},
             'errors': {},
             'limit': limit,
         })
@@ -752,7 +752,8 @@ def social_search():
     if steam_error:
         errors['steam'] = steam_error
 
-    total = len(youtube) + len(reddit) + len(wikipedia) + len(modrinth) + len(curseforge) + len(steam)
+    catalog_results = search_catalogs(q)
+    total = len(catalog_results) + len(youtube) + len(reddit) + len(wikipedia) + len(modrinth) + len(curseforge) + len(steam)
     return jsonify({
         'query': q,
         'youtube': youtube,
@@ -761,6 +762,7 @@ def social_search():
         'modrinth': modrinth,
         'curseforge': curseforge,
         'steam': steam,
+        'catalog_results': catalog_results,
         'epic_games_search_url': epic_games_search_url,
         'counts': {
             'youtube': len(youtube),
@@ -769,6 +771,7 @@ def social_search():
             'modrinth': len(modrinth),
             'curseforge': len(curseforge),
             'steam': len(steam),
+            'catalog': len(catalog_results),
             'total': total,
         },
         'errors': errors,

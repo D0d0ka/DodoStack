@@ -22,7 +22,7 @@ Service routes require the shared sign-in. State-changing browser requests also 
 |--------|------|-------------|
 | `GET`  | `/api/search?q=<query>` | Search indexed pages |
 | `GET`  | `/api/search/media?q=<query>&kind=<pictures/videos/sound/youtube>` | Search indexed media |
-| `GET`  | `/api/social-search?q=<query>` | Search YouTube, Reddit, Wikipedia, Modrinth, CurseForge and Steam, plus an Epic Games store search link |
+| `GET`  | `/api/social-search?q=<query>` | Search installed DodoTV and Dodo Music catalogs, YouTube, Reddit, Wikipedia, Modrinth, CurseForge and Steam, plus an Epic Games store search link |
 | `POST` | `/api/ai` | Ask Ollama (`{ "prompt": "..." }`) using model `phi` |
 | `POST` | `/api/crawl` | Add `{ "url": "..." }` to queue |
 | `POST` | `/api/start-crawl` | Begin crawling `{ "max_depth": 1 }` |

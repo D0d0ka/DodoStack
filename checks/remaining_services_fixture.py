@@ -1,6 +1,6 @@
 """Executed only in a temporary source copy; uses real loopback HTTP routes."""
 from base64 import b64encode
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, ExitStack
 from datetime import datetime
 from http.cookies import SimpleCookie
 import http.client
@@ -90,6 +90,14 @@ class ServiceChecks(unittest.TestCase):
             return response.status, body, dict(response.getheaders())
         finally:
             connection.close()
+
+    def catalog_search(self, path, *, user=0):
+        # Exercise the real Social route without contacting external providers.
+        from services.doodle import app as doodle
+        with ExitStack() as stack:
+            for name in ('youtube', 'reddit', 'wikipedia', 'modrinth', 'curseforge', 'steam'):
+                stack.enter_context(patch.object(doodle, '_search_' + name + '_official', return_value=([], None)))
+            return self.call('doodle', path, user=user)
 
     def token(self, service, path='/', user=0):
         status, body, headers = self.call(service, path, user=user)
@@ -260,16 +268,21 @@ class ServiceChecks(unittest.TestCase):
                 Movie(title='Catalog fixture secret', published=False),
             ])
             tvdb.session.commit()
-        status, body, _ = self.call('doodle', '/api/search?q=Catalog+fixture')
+        status, body, _ = self.catalog_search('/api/social-search?q=Catalog+fixture')
         self.assertEqual(status, 200)
         results = json.loads(body)['catalog_results']
         tv = [row for row in results if row['service'] == 'dodotv']
+        self.assertEqual(json.loads(body)['counts']['catalog'], len(results))
+        self.assertEqual(json.loads(body)['counts']['total'], len(results))
+        status, web_body, _ = self.call('doodle', '/api/search?q=Catalog+fixture')
+        self.assertEqual(status, 200)
+        self.assertNotIn('catalog_results', json.loads(web_body))
         self.assertEqual({row['title'] for row in tv}, {'Catalog fixture movie', 'Catalog fixture series'})
         self.assertTrue(all('dodotv.localhost' in row['url'] for row in tv))
-        self.assertNotEqual(self.call('doodle', '/api/search?q=Catalog', user=None)[0], 200)
+        self.assertNotEqual(self.catalog_search('/api/social-search?q=Catalog', user=None)[0], 200)
         providers = server.service_apps['doodle'].state['catalog_search']
         with patch.dict(providers, {}, clear=True):
-            status, body, _ = self.call('doodle', '/api/search?q=Catalog+fixture')
+            status, body, _ = self.catalog_search('/api/social-search?q=Catalog+fixture')
             self.assertEqual(json.loads(body)['catalog_results'], [])
 
     def test_doodle_music_catalog_search(self):
@@ -280,18 +293,18 @@ class ServiceChecks(unittest.TestCase):
             for visibility in ('public', 'private'):
                 db.execute("INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,duration) VALUES (?,?,?,?,?,?)",
                            (self.users[0]['id'], channel, 'Catalog music ' + visibility, visibility, 'fixture.mp3', 10))
-        status, body, _ = self.call('doodle', '/api/search?q=Catalog+music')
+        status, body, _ = self.catalog_search('/api/social-search?q=Catalog+music')
         self.assertEqual(status, 200)
         self.assertEqual({row['title'] for row in json.loads(body)['catalog_results']},
                          {'Catalog music public', 'Catalog music private'})
-        status, body, _ = self.call('doodle', '/api/search?q=Catalog+music', user=1)
+        status, body, _ = self.catalog_search('/api/social-search?q=Catalog+music', user=1)
         self.assertEqual(status, 200)
         results = json.loads(body)['catalog_results']
         self.assertEqual([row['title'] for row in results], ['Catalog music public'])
         self.assertIn('dodomusic.localhost', results[0]['url'])
         providers = server.service_apps['doodle'].state['catalog_search']
         with patch.dict(providers, {'dodomusic': providers['dodomusic']}, clear=True):
-            status, body, _ = self.call('doodle', '/api/search?q=Catalog+music', user=1)
+            status, body, _ = self.catalog_search('/api/social-search?q=Catalog+music', user=1)
             self.assertEqual(len(json.loads(body)['catalog_results']), 1)
 
     def test_book_linked_media_privacy_and_rendering(self):
@@ -322,7 +335,7 @@ class ServiceChecks(unittest.TestCase):
             db.execute('UPDATE tracks SET cover=? WHERE id=?', ('covers/' + 'a' * 32 + '.jpg', track))
         self.assertTrue(json.loads(self.call('dodobook', info)[1])['has_cover'])
         self.assertEqual(self.call('dodobook', cover)[:2], (200, 'fixture cover'))
-        status, payload, _ = self.call('doodle', '/api/search?q=Book+media+song')
+        status, payload, _ = self.catalog_search('/api/social-search?q=Book+media+song')
         self.assertEqual(status, 200)
         result = json.loads(payload)['catalog_results'][0]
         self.assertEqual(result['cover_url'], f'/catalog-cover/dodomusic/track/{track}')
@@ -401,7 +414,7 @@ class ServiceChecks(unittest.TestCase):
         self.assertEqual(json.loads(self.call('dodobook', info)[1]),
                          {'title': 'Preview show — Preview episode', 'has_cover': True})
         self.assertEqual(self.call('dodobook', cover)[:2], (200, 'show cover'))
-        status, payload, _ = self.call('doodle', '/api/search?q=Preview+show')
+        status, payload, _ = self.catalog_search('/api/social-search?q=Preview+show')
         self.assertEqual(status, 200)
         result = json.loads(payload)['catalog_results'][0]
         self.assertEqual(result['cover_url'], f'/catalog-cover/dodotv/show/{show_id}')
