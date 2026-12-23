@@ -2,6 +2,8 @@
 
 DodoBook runs inside [DodoStack](../../README.md). Open [DodoBook](http://dodobook.localhost:8000) to share posts and media, manage friends and groups, and use direct and group chat.
 
+DodoBook also includes **dodoYap**, a light chat app without the feed. Open its separate workspace card or [dodoYap](http://dodoyap.localhost:8000) to use the same friends, groups, messages, attachments and profile. On mobile it opens Chat, with Friends alongside it. Installing, updating, disabling or removing DodoBook also applies to dodoYap; both use DodoBook's visibility and admin permission. Custom domains need a `dodoyap` subdomain just like the other service hosts.
+
 ## Service Store guide
 
 Install this bundled service through **Admin → Service Store** as a workspace owner, then open it from the workspace or its administration tab. Use **Read guide** on its store card to view this README before installation. After installation, the guide shows the installed version, including while the service is disabled.

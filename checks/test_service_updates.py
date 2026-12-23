@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from dodo.servicestore import ServiceStore, StoreError, UntrustedService, UntrustedUpdates, source_revision
-from dodo.services import discover_services
+from dodo.services import discover_services, active_services
 from dodo.updates import UpdateManager
 
 
@@ -69,6 +69,23 @@ class ServiceUpdateTests(unittest.TestCase):
         restored = ServiceStore(self.root, self.updates).snapshot()
         self.assertEqual(restored['checks'], self.store.snapshot()['checks'])
         self.assertNotEqual(restored['checked'], 'Never')
+
+    def test_parent_update_adds_and_removes_bundled_subservice(self):
+        source = self.service()
+        self.install_builtin()
+        for children in ([dict(id='chat', name='Chat', description='Bundled chat', logo='logo.png')], []):
+            manifest = json.loads((source / 'service.json').read_text())
+            manifest['subservices'] = children
+            (source / 'service.json').write_text(json.dumps(manifest))
+            self.store.check()
+            version = self.store.snapshot()['checks']['example']['latest']
+            with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
+                self.store.start_update('example', version)
+            self.assertEqual('chat' in active_services(self.root), bool(children))
+            self.assertEqual(set(self.store.snapshot()['checks']), {'example'})
+            self.assertEqual(set(self.store.installations()), {'example'})
+            self.updates.stopped.clear()
+            self.updates.maintenance = False
 
     def test_legacy_builtin_and_unknown_sources_including_disabled_services(self):
         source = self.service()
@@ -542,6 +559,23 @@ class ServiceUpdateTests(unittest.TestCase):
         self.store.checks.clear()
         with self.assertRaisesRegex(StoreError, 'No services are ready'):
             self.store.start_update_all({}, '')
+
+    def test_blocked_updates_are_explained_outside_collapsed_card_details(self):
+        from dodo.pages import admin_servicestore
+
+        self.prepare_builtin_batch()
+        (self.root / 'services/first/app.py').write_text('LOCAL_EDIT = True\n')
+        self.store.check()
+        plan = self.store.update_all_plan()
+        self.assertEqual(set(plan['versions']), {'second'})
+        installed, builtins = self.store.catalog()
+        html = admin_servicestore(self.store.snapshot(), installed, builtins, {}, 'fixture-token',
+                                 username='owner', update_all=plan)
+        self.assertIn('1 ready to update · 1 blocked by local changes', html)
+        first_card = html.split('aria-label="First"', 1)[1].split('</article>', 1)[0]
+        collapsed_content = first_card.split('<div class="store-card-expand">', 1)[0]
+        self.assertIn('Update blocked.', collapsed_content)
+        self.assertIn('Local service source has changed.', collapsed_content)
 
     def test_bulk_publisher_confirmation_is_bound_to_exact_sources_and_versions(self):
         remote = self.remote()

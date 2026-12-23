@@ -39,7 +39,8 @@ class ServiceStartup:
         self.marker = self.root / 'instance' / 'service-startup.json'
 
     def begin(self, service, phase):
-        write_json(self.marker, dict(service=service.id, name=service.name[:256], phase=phase))
+        write_json(self.marker, dict(service=getattr(service, 'parent_id', None) or service.id,
+                                    name=service.name[:256], phase=phase))
 
     def clear(self):
         self.marker.unlink(missing_ok=True)

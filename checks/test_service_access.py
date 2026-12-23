@@ -66,7 +66,9 @@ class AccessHTTPTests(unittest.TestCase):
                 (folder / 'README.md').write_text('# Fixture guide\n\nSigned-in owner documentation.')
                 (folder / 'service.json').write_text(json.dumps(dict(
                     id=name, name=name.title(), description='Restricted fixture',
-                    entrypoint='app:app', logo='logo.png')))
+                    entrypoint='app:app', logo='logo.png',
+                    subservices=[dict(id='example-chat', name='Example Chat',
+                                      description='Bundled chat', logo='logo.png')] if web else [])))
                 (folder / 'app.py').write_text(
                     'from dodo.web import WebApplication\napp = WebApplication(__name__)\n'
                     "@app.get('/')\ndef home(): return 'private fixture'\n" if web else
@@ -128,7 +130,7 @@ try:
     assert b'Plain</h3>' in call(index=0)[1]
     assert b'Example</h3>' in call(index=1)[1]
     assert b'Plain</h3>' not in call(index=1)[1]
-    for service in ('example', 'plain'):
+    for service in ('example', 'example-chat', 'plain'):
         assert call(service=service)[0] == 303
         assert call(service=service, index=0)[0] == 200
         for index in (2, 3):
@@ -146,6 +148,7 @@ try:
         assert response[0] == 403
         assert 'Set-Cookie' not in response[2]
     assert call(service='example', index=1)[0] == 200
+    assert call(service='example-chat', index=1)[0] == 200
     assert call(service='plain', index=1)[0] == 403
     owner_session = session(0, 'server')
     owner_cookie = identity.main_session+'='+owner_session
@@ -170,6 +173,7 @@ try:
     # Permission changes apply to existing service sessions immediately.
     server.accounts.set_role(users[0]['id'], 'scoped', 'admin', ['accounts'])
     assert call(service='example', index=1)[0] == 403
+    assert call(service='example-chat', index=1)[0] == 403
 finally:
     httpd.shutdown()
     httpd.server_close()

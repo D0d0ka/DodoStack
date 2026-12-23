@@ -807,6 +807,45 @@ Public routes can use `require_login` and a service profile loader with the shar
 
 Services can also declare local CLI commands in their manifest. For example, DodoTV declares `"commands": {"seed-tv-demo": {"handler": "app.demo:seed_demo_command", "help": "Generate the Dodo TV demo catalog"}}`. The server imports and calls the zero-argument handler inside the service's app context when available, and prints its return value if present. `set-admin` and `set-owner` remain reserved workspace commands.
 
+### Bundled subservices
+
+A package can include up to 32 subservices in its root manifest:
+
+```json
+"subservices": [
+  {
+    "id": "example-chat",
+    "name": "Example Chat",
+    "description": "A focused chat view of Example.",
+    "logo": "static/chat.png",
+    "search_aliases": ["chat"],
+    "order": 51
+  }
+]
+```
+
+Each subservice has its own globally unique lowercase service ID, hostname,
+workspace card, logo, search aliases and service-scoped sign-in session. Its PNG
+and optional `entrypoint` are resolved inside the parent package; omitted
+`entrypoint` uses the parent's app and omitted `order` uses the parent's order + 1.
+A shared WebApplication selects its view using `request.service`. An independent
+app may be declared with e.g. `"entrypoint": "chat:app"` in the same package.
+
+Subservices share the parent's installation, source, dependencies, configuration,
+backup, activation, visibility and admin permission. Install/update/remove and data
+commands target the parent; disabling the parent removes all its service routes.
+Subservices cannot declare nested subservices, commands, backups or separate admin
+settings. Shared app objects bind to the host only once under the parent and reuse
+its administration tab; a startup failure in a child disables the entire package.
+Services remain responsible for record ownership and CSRF checks on each host.
+`discover_services()` returns packages for lifecycle/data operations; pass
+`include_subservices=True` to expand their views. `configured_services()` and
+`active_services()` expand them by default for runtime routing and visibility.
+
+DodoBook bundles `dodoyap`, a light chat view of its existing profiles, friends,
+groups and messages with no feed. It uses `dodoyap.<service-domain>` and requires
+the corresponding DNS/proxy hostname alongside DodoBook.
+
 ### Updating an installed service
 
 An owner can use **Update** on an installed card after **Check for updates** reports
@@ -869,3 +908,15 @@ The settings list lets you rename or remove credentials and shows their last rec
 DodoStack stores public verification material and metadata in the shared account database; these are covered by normal offline backups. Biometrics are not sent to DodoStack. Private keys remain with the authenticator or chosen passkey provider. Synced passkeys use signed backup flags and user verification; their counters need not be shared between copies. Device-bound keys retain strict counter checks.
 
 Other possible additions without hosted API keys are TOTP authenticator codes and one-use recovery codes; these are not currently implemented. SMS/email OTP and social sign-in would need delivery infrastructure or an OAuth client setup.
+
+### Service regression locations
+
+Host-maintained service tests live in `checks/`, so installing a service does not
+ship its test suite. DodoTV upload, viewing and converter checks are
+`checks.test_dodotv_uploads`, `checks.test_dodotv_viewing` and
+`checks.test_dodotv_converter`; its browser checks run with
+`node --test checks/test_dodotv_subtitle_timing.cjs checks/test_dodotv_processing_progress.cjs`.
+Optional installed-service suites run with
+`.venv/bin/python -m unittest checks.test_installed_services -v` against filtered
+temporary copies. Missing services and Dodolingo's optional pytest dependency are
+reported as skips; independent upstream repositories retain their own tests.

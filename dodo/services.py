@@ -26,6 +26,8 @@ class Service:
     commands: dict
     backup: dict | None = None
     admin_only: bool = False
+    parent_id: str | None = None
+    subservices: tuple['Service', ...] = ()
 
     def import_target(self, target):
         module, attribute = target.split(':')
@@ -39,28 +41,34 @@ class Service:
         return self.import_target(self.entrypoint)
 
 
-def discover_services(root: Path) -> dict[str, Service]:
-    """Read service.json in each immediate subdirectory, ordered for display."""
+def discover_services(root: Path, *, include_subservices=False) -> dict[str, Service]:
+    """Read packages without imports; optionally expand their bundled services."""
     services = {}
     commands = {'set-admin', 'set-owner'}
     if not root.exists():
         return services
     if not root.is_dir():
         raise ServiceConfigError(f'Service directory is not a directory: {root}')
-    for directory in sorted(root.iterdir()):
+    pending = [(directory, None, None) for directory in sorted(root.iterdir())]
+    for directory, bundled, parent_id in pending:
         manifest = directory / 'service.json'
         if not directory.is_dir() or not manifest.is_file():
             continue
         def fail(message):
             raise ServiceConfigError(f'{manifest}: {message}')
-        try:
-            data = json.loads(manifest.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            fail('could not read a valid JSON object')
+        if parent_id is None:
+            try:
+                data = json.loads(manifest.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                fail('could not read a valid JSON object')
+        else:
+            data = bundled
         required = {'id', 'name', 'description', 'entrypoint', 'logo'}
-        allowed = required | {'search_aliases', 'admin_label', 'admin_only', 'order', 'commands', 'backup'}
+        allowed = required | {'search_aliases', 'order'}
+        if parent_id is None:
+            allowed |= {'admin_label', 'admin_only', 'commands', 'backup', 'subservices'}
         if not isinstance(data, dict) or required - data.keys() or data.keys() - allowed:
-            fail('expected id, name, description, entrypoint, logo; optional search_aliases, admin_label, admin_only, order, commands, backup')
+            fail('expected service metadata; optional search_aliases, order and package-only admin_label, admin_only, commands, backup, subservices')
         for key in required:
             if not isinstance(data[key], str) or not data[key].strip():
                 fail(f'{key} must be a nonempty string')
@@ -133,9 +141,27 @@ def discover_services(root: Path) -> dict[str, Service]:
             commands.add(command)
         services[service_id] = Service(
             service_id, directory, data['name'], data['description'], data['entrypoint'],
-            logo, tuple(aliases), admin_label, order, service_commands, backup, admin_only,
+            logo, tuple(aliases), admin_label, order, service_commands, backup, admin_only, parent_id,
         )
-    return dict(sorted(services.items(), key=lambda pair: (pair[1].order, pair[0])))
+        if parent_id is not None:
+            parent = services[parent_id]
+            services[service_id] = replace(services[service_id], admin_label=parent.admin_label,
+                                           admin_only=parent.admin_only)
+        children = data.get('subservices', [])
+        if not isinstance(children, list) or len(children) > 32:
+            fail('subservices must be a list of at most 32 service objects')
+        for child in children:
+            if not isinstance(child, dict):
+                fail('subservices must contain service objects')
+            pending.append((directory, {'entrypoint': data['entrypoint'],
+                                        'order': order + 1, **child}, service_id))
+    for key, service in list(services.items()):
+        if service.parent_id is None:
+            services[key] = replace(service, subservices=tuple(
+                child for child in services.values() if child.parent_id == key))
+    return dict(sorted(((key, service) for key, service in services.items()
+                        if include_subservices or service.parent_id is None),
+                       key=lambda pair: (pair[1].order, pair[0])))
 
 
 def disabled_services(workspace):
@@ -149,7 +175,7 @@ def disabled_services(workspace):
 def active_services(workspace):
     disabled = disabled_services(workspace)
     return {key: value for key, value in configured_services(workspace).items()
-            if key not in disabled}
+            if key not in disabled and value.parent_id not in disabled}
 
 
 def service_access_settings(workspace):
@@ -166,11 +192,18 @@ def service_access_settings(workspace):
     return data
 
 
-def configured_services(workspace):
+def configured_services(workspace, *, include_subservices=True):
     overrides = service_access_settings(workspace)
-    return {key: replace(service, admin_only=overrides.get(key, service.admin_only),
+    packages = {key: replace(service, admin_only=overrides.get(key, service.admin_only),
                          admin_label=service.admin_label or (service.name if overrides.get(key) else None))
             for key, service in discover_services(Path(workspace) / 'services').items()}
+    if not include_subservices:
+        return packages
+    result = dict(packages)
+    for parent in packages.values():
+        for child in parent.subservices:
+            result[child.id] = replace(child, admin_only=parent.admin_only, admin_label=parent.admin_label)
+    return dict(sorted(result.items(), key=lambda pair: (pair[1].order, pair[0])))
 
 
 SERVICES = active_services(Path(__file__).resolve().parent.parent)

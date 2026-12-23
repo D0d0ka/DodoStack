@@ -51,15 +51,15 @@ time. `--threads N` (default 2) and `--timeout SECONDS` (default 7200) control
 resources; `FFMPEG_BINARY` and `FFPROBE_BINARY` select binaries. Temporary
 output is removed after failure or Ctrl+C. A validated output is published
 atomically. Run isolated converter checks with
-`.venv/bin/python -m unittest discover -s builtin/DodoTV -p test_converter.py -v`
+`.venv/bin/python -m unittest checks.test_dodotv_converter -v`
 and progress presentation checks with
-`node --test builtin/DodoTV/test_processing_progress.cjs`.
+`node --test checks/test_dodotv_processing_progress.cjs`.
 
 On a show's edit page, choose **Bulk upload episodes** to add up to 20 episodes. Each row has its own season number, episode number, title and video file. Missing seasons are created automatically (season 0 is for specials). Existing episode numbers cannot be overwritten.
 
 With JavaScript enabled, videos transfer one at a time in resumable 1 MiB chunks. `MAX_UPLOAD_MB` limits each video, rather than the combined batch. The server processes each uploaded video in the background with one worker, so long conversions do not hold a browser request open. Completed episodes are kept when another row fails. Keep the tab open to send later episodes; processing already started on the server continues if the tab closes. Queued or interrupted processing resumes after a server restart. After a connection failure, click **Upload episodes** again; after a page reload, select the same files and enter the same episode details to resume within the same browser session. Transfer references are stored per account in sessionStorage; file contents stay out of browser storage. Preview-generation failures only produce a warning. Incomplete/failed staging files expire after two days, and completed transfer metadata after seven days; saved episodes are unaffected. Without JavaScript, the native form still sends and commits or rolls back the whole batch together, subject to the total request limit.
 
-`FFMPEG_THREADS` defaults to 2 for video decoding, encoding and filters. MKV conversion and preview generation need spare disk space in addition to the staged original video; processing one episode at a time reduces peak usage. Upload errors distinguish storage problems, missing tools, timeouts and a killed conversion process. Request/upload references can be matched to safe server diagnostics without exposing filenames or raw FFmpeg output. Run the isolated upload/audio/recovery regressions with `.venv/bin/python -m unittest discover -s builtin/DodoTV -p test_uploads.py -v`.
+`FFMPEG_THREADS` defaults to 2 for video decoding, encoding and filters. MKV conversion and preview generation need spare disk space in addition to the staged original video; processing one episode at a time reduces peak usage. Upload errors distinguish storage problems, missing tools, timeouts and a killed conversion process. Request/upload references can be matched to safe server diagnostics without exposing filenames or raw FFmpeg output. Run the isolated upload/audio/recovery regressions with `.venv/bin/python -m unittest checks.test_dodotv_uploads -v`.
 
 Movie and episode forms also have **Import from YouTube**. Enter an individual video URL instead of choosing a video file, choose whether to download its thumbnail, and select no subtitles, specific language codes (for example `et, en`), or all available languages. Captions can be manually added, automatic, or both; manual captions take priority when both exist in the same language. An uploaded poster takes priority over the YouTube thumbnail. Save the form and keep the tab open until the download and preview generation finish. Importing into an existing title replaces its video and subtitles.
 

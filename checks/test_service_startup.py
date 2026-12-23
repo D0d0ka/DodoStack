@@ -24,6 +24,12 @@ class ServiceStartupTests(unittest.TestCase):
         self.assertIsNone(self.guard.recover())
         self.assertEqual(read_disabled(self.root), set())
 
+    def test_failed_subservice_disables_its_installation(self):
+        self.service.parent_id = 'parent'
+        self.guard.begin(self.service, 'import')
+        self.assertEqual(self.guard.recover(), 'parent')
+        self.assertEqual(read_disabled(self.root), {'parent'})
+
     def test_failed_startup_preserves_other_settings_source_and_personal_data(self):
         source = self.root / 'services/example/app.py'
         source.parent.mkdir(parents=True)

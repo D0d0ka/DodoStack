@@ -119,9 +119,47 @@ class ServiceChecks(unittest.TestCase):
             event.remove(engine, 'before_cursor_execute', record)
 
     def test_signed_out_services(self):
-        for service in ('todo', 'dodobook', 'dodocalender', 'dodokey', 'dodomail', 'dodotv'):
+        for service in ('todo', 'dodobook', 'dodoyap', 'dodocalender', 'dodokey', 'dodomail', 'dodotv'):
             self.assertEqual(self.call(service, user=None)[0], 303, service)
             self.assertEqual(self.call(service, '/api/private', user=None)[0], 401, service)
+
+    def test_yap_chat_shares_book_messages_without_feed_queries(self):
+        with book.app.app_context():
+            if not book.friendship_between(self.profiles[0], self.profiles[1]):
+                book.db.session.add(book.Friendship(requester_id=self.profiles[0],
+                    addressee_id=self.profiles[1], status='accepted'))
+                book.db.session.commit()
+        with self.query_count(book.db.engine) as queries:
+            status, body, _ = self.call('dodoyap')
+        self.assertEqual(status, 200)
+        self.assertIn('<title>dodoYap</title>', body)
+        self.assertIn('dodoyap.css', body)
+        self.assertIn('dodoYap.png', body)
+        self.assertIn('data-view="chat"', body)
+        self.assertNotIn('id="feed"', body)
+        self.assertNotIn('data-view="feed"', body)
+        self.assertNotIn('href="/makeapost"', body)
+        self.assertFalse(any(re.search(r'\bFROM\s+post\b', sql, re.I) for sql in queries))
+        token = self.token('dodoyap')
+        data = urlencode(dict(type='direct', id=self.profiles[1], content='Shared Yap message'))
+        self.assertEqual(self.call('dodoyap', '/api/chat/message', method='POST', data=data)[0], 400)
+        self.assertEqual(self.call('dodoyap', '/api/chat/message', method='POST', data=data, csrf=token)[0], 200)
+        path = '/api/chat/messages?type=direct&id=' + str(self.profiles[0])
+        status, body, _ = self.call('dodobook', path, user=1)
+        self.assertEqual(status, 200)
+        self.assertIn('Shared Yap message', body)
+        self.assertEqual(self.call('dodoyap', path, user=2)[0], 403)
+        group_data = urlencode(dict(type='group', id=999999, content='Not a member'))
+        self.assertEqual(self.call('dodoyap', '/api/chat/message', method='POST',
+                                   data=group_data, csrf=token)[0], 403)
+        self.assertEqual(self.call('dodoyap', '/makeapost')[0], 404)
+        self.assertEqual(self.call('dodoyap', '/api/posts/create', method='POST', data='', csrf=token)[0], 404)
+        self.assertIn('id="feed"', self.call('dodobook')[1])
+        self.assertNotIn('dodoyap.css', self.call('dodobook')[1])
+        for path in ('/addfriend', '/createagroup', '/profile'):
+            status, body, _ = self.call('dodoyap', path)
+            self.assertEqual(status, 200)
+            self.assertIn('dodoyap.css', body)
 
     def test_authentication_runs_password_work_for_missing_accounts(self):
         verify = server.accounts.verify_password

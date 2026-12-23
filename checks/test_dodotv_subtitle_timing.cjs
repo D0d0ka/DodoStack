@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const SubtitleTiming = require('./app/static/js/subtitle-timing.js');
+const SubtitleTiming = require('../builtin/DodoTV/app/static/js/subtitle-timing.js');
 
 // Model browsers that reject an invalid interval at either setter.
 function cue(start, end) {

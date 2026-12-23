@@ -11,6 +11,16 @@
   "admin_label": "DodoBook",
   "admin_only": false,
   "order": 40,
+  "subservices": [
+    {
+      "id": "dodoyap",
+      "name": "dodoYap",
+      "description": "Chat with your DodoBook friends and groups, without the feed.",
+      "logo": "static/dodoYap.png",
+      "search_aliases": ["chat", "messenger", "vestlus"],
+      "order": 41
+    }
+  ],
   "backup": {
     "description": "Profiles, posts, chats, relationships, local configuration and every uploaded avatar and attachment.",
     "paths": [

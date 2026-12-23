@@ -12,7 +12,7 @@
   <a href="https://github.com/D0d0ka/DodoStack-service-template">Build a service</a>
 </p>
 
-![DodoStack workspace showing mail, tasks, search, social, music, video, vault and calendar services](.github/screenshots/workspace.png)
+![DodoStack workspace showing mail, tasks, search, DodoBook and dodoYap chat, music, video, vault and calendar services](.github/screenshots/workspace.png)
 
 ## A little more Dodo in your day
 
@@ -27,7 +27,7 @@ Choose what to install and manage it all from the workspace.
 ## Meet the flock
 
 - **Watch & listen** — Dodo TV for movies and shows; Dodo Music for channels and playlists.
-- **Connect & share** — DodoBook for posts and chats; DodoMail for workspace mail and messages between paired DodoStack servers.
+- **Connect & share** — DodoBook for posts and chats, with its bundled dodoYap chat app; DodoMail for workspace mail and messages between paired DodoStack servers.
 - **Find & organize** — Doodle search, DodoTodo tasks and Dodo Calender events.
 - **Keep a vault** — DodoKey encrypts vault entries in your browser with a separate vault password.
 

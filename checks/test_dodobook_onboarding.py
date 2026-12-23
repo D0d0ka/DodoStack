@@ -37,7 +37,7 @@ class DodoBookOnboardingTests(unittest.TestCase):
         sys.modules[spec.name] = cls.book
         spec.loader.exec_module(cls.book)
         cls.accounts = AccountStore(cls.root / 'accounts.sqlite3', 'isolated-book-key')
-        cls.identity = Identity(cls.accounts, {'dodobook': 'dodobook.localhost'}, 8000)
+        cls.identity = Identity(cls.accounts, {'dodobook': 'dodobook.localhost', 'dodoyap': 'dodoyap.localhost'}, 8000)
         cls.next_account_id = 1
 
     @classmethod
@@ -53,9 +53,10 @@ class DodoBookOnboardingTests(unittest.TestCase):
         self.account = dict(id=account_id, username=f'account{account_id}', email=f'account{account_id}@example.com',
                             approved=True, is_admin=False, is_owner=False, admin_permissions=[])
         self.user = self.account
+        self.service = 'dodobook'
         def wsgi(environ, start_response):
             return self.book.app.serve(environ, start_response, path=environ['PATH_INFO'],
-                                       identity=self.identity, user=self.user, service='dodobook')
+                                       identity=self.identity, user=self.user, service=self.service)
         self.client = Client(wsgi, Response)
 
     def token(self):
@@ -96,6 +97,44 @@ class DodoBookOnboardingTests(unittest.TestCase):
         self.user = dict(self.account, id=1000 + self.account['id'], username='other-account')
         self.assertEqual(self.client.get('/').headers['Location'], '/profile')
         self.assertIn('Welcome to DodoBook', self.client.get('/profile').text)
+
+    def test_yap_setup_uses_shared_profile_and_chat_theme(self):
+        self.service = 'dodoyap'
+        self.assertEqual(self.client.get('/').headers['Location'], '/profile')
+        self.assertEqual(self.client.get('/api/chat/messages?type=direct&id=900').status_code, 409)
+        page = self.client.get('/profile').text
+        self.assertIn('Welcome to dodoYap', page)
+        self.assertIn('dodoyap.css', page)
+        response = self.client.post('/api/user/update', data={'username': 'Shared chat profile'},
+                                    headers={'X-CSRFToken': self.token()})
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn('id="feed"', self.client.get('/').text)
+        self.service = 'dodobook'
+        self.assertIn('id="feed"', self.client.get('/').text)
+        self.assertEqual(self.client.get('/api/user/settings').json['username'], 'Shared chat profile')
+
+    def test_yap_discovers_only_chats_the_account_can_open(self):
+        self.service = 'dodoyap'
+        token = self.token()
+        self.client.post('/api/user/update', data={'username': 'Yap discovery'},
+                         headers={'X-CSRFToken': token})
+        self.assertFalse(self.client.get('/api/unread?find_chat=1').json['first_chat'])
+        empty = self.client.get('/').text
+        self.assertIn('No chats yet.', empty)
+        self.assertRegex(empty, r'id="chat-input-field"[^>]* disabled')
+        response = self.client.post('/api/groups/create', data={'name': 'First Yap group'},
+                                    headers={'X-CSRFToken': token})
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(self.client.get('/api/unread?find_chat=1').json['first_chat'])
+        self.assertIn('First Yap group', self.client.get('/').text)
+        with self.book.app.app_context():
+            user = self.book.profiles(self.account)
+            membership = self.book.GroupMember.query.filter_by(user_id=user.id).one()
+            membership.status = 'invited'
+            self.book.db.session.commit()
+        self.assertFalse(self.client.get('/api/unread?find_chat=1').json['first_chat'])
+        self.service = 'dodobook'
+        self.assertNotIn('first_chat', self.client.get('/api/unread?find_chat=1').json)
 
     def test_invalid_or_duplicate_name_keeps_setup_pending(self):
         token = self.token()

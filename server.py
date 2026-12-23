@@ -188,6 +188,7 @@ for loaded_app in service_apps.values():
 admin_tabs = {
     key: (app.admin.label, f"/admin/{key}{app.admin.entry}")
     for key, app in service_apps.items() if isinstance(app, WebApplication) and app.admin
+    and not (SERVICES[key].parent_id and app is service_apps.get(SERVICES[key].parent_id))
 }
 
 
@@ -264,7 +265,14 @@ HOST_ROUTES = host_routes(os.environ.get("DODO_WORKSPACE_HOSTS", ""))
 
 # Optional host integration for administrative development tools. Applications
 # must not import server.py (which initializes shared accounts and listeners).
+bound_apps = set()
 for service_id, loaded_app in service_apps.items():
+    parent_id = SERVICES[service_id].parent_id
+    if parent_id and loaded_app is service_apps.get(parent_id):
+        continue
+    if id(loaded_app) in bound_apps:
+        continue
+    bound_apps.add(id(loaded_app))
     bind_host = getattr(loaded_app, 'bind_host', None)
     if callable(bind_host):
         initialize_service(SERVICES[service_id],

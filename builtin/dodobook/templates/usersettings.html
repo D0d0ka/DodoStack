@@ -3,8 +3,8 @@
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta charset="UTF-8">
-    <link rel="icon" href="/static/dodobook.png">
-    <title>{{ 'Welcome to DodoBook' if onboarding else 'User Settings' }} - Dodobook</title>
+    <link rel="icon" href="{{ url_for('static', filename=service_logo) }}">
+    <title>{{ 'Welcome to ' ~ service_name if onboarding else 'User Settings' }} - {{ service_name }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='workspace-link.css') }}">
     <style>
         :root{--bg:#071428;--panel:#0b2742;--card:#0f3b61;--accent:#1e66b0;--muted:#234a6f;--text:#e6f2ff;--muted-text:#bcd4f2;font-family:Inter, system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', Arial}
@@ -35,16 +35,17 @@
         .form-section:last-child{border-bottom:none;margin-bottom:0;padding-bottom:0}
         .section-title{font-size:16px;font-weight:600;margin-bottom:12px;color:var(--accent)}
     </style>
+    {% include "_service_theme.html" %}
 </head>
 <body>
     <header>
-        <h1 onclick="location.href='/'">Dodobook</h1>
+        <h1 onclick="location.href='/'">{% include "_service_brand.html" %}</h1>
         <a class="workspace-link" href="{{ workspace_url }}/">← DodoStack</a>
     </header>
 
     <main class="center">
         <div class="panel">
-            <h2 style="margin-top:0">{{ 'Welcome to DodoBook' if onboarding else 'User Settings' }}</h2>
+            <h2 style="margin-top:0">{{ 'Welcome to ' ~ service_name if onboarding else 'User Settings' }}</h2>
             {% if onboarding %}
             <p>Choose the name your friends will see and add a profile picture. You can change these later in User Settings.</p>
             {% endif %}
@@ -82,7 +83,7 @@
 
                 <div class="form-section">
                     <div class="actions-row">
-                        <button type="submit" class="pill">{{ 'Continue to DodoBook' if onboarding else 'Save Changes' }}</button>
+                        <button type="submit" class="pill">{{ 'Continue to ' ~ service_name if onboarding else 'Save Changes' }}</button>
                         {% if not onboarding %}
                         <button type="button" class="pill pill-secondary" onclick="location.href='/'">Cancel</button>
                         <button type="button" class="pill pill-danger" onclick="confirmDelete()">Delete DodoBook profile</button>

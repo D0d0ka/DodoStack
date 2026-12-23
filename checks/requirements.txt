@@ -1,0 +1,2 @@
+# Optional installed Dodolingo suite; production services do not need pytest.
+pytest>=8,<9

@@ -28,6 +28,24 @@ app = WebApplication(__name__)
 app.before_request(verify_form_token)
 
 
+def chat_only():
+    return request.service == 'dodoyap' and not request.admin_mount
+
+
+@app.context_processor
+def service_brand():
+    yap = chat_only()
+    return {'chat_only': yap, 'service_name': 'dodoYap' if yap else 'DodoBook',
+            'service_logo': 'dodoYap.png' if yap else 'dodobook.png'}
+
+
+@app.before_request
+def restrict_chat_service():
+    if chat_only() and (request.path == '/makeapost' or request.path.startswith('/api/posts/')
+                        or app.is_admin_endpoint(request.endpoint)):
+        abort(404)
+
+
 app.config['SQLALCHEMY_DATABASE_URI'] = 'sqlite:///dodobook.db'
 app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
 app.config['MAX_CONTENT_LENGTH'] = 200 * 1024 * 1024  # 200 MB (supports video uploads)
@@ -616,7 +634,7 @@ def index():
                          .filter_by(user_id=current_user.id, status='invited')
                          .all())
 
-    posts = (visible_posts(friends)
+    posts = [] if chat_only() else (visible_posts(friends)
              .options(joinedload(Post.author))
              .order_by(Post.created_at.desc())
              .limit(50)
@@ -1359,7 +1377,13 @@ def get_unread_counts():
     unread.update({f'group_{group_id}': count for group_id, count in groups})
 
     online = {str(f.id): f.is_online for f in friends}
-    return jsonify({**unread, 'online': online})
+    discovery = {}
+    if chat_only() and request.args.get('find_chat') == '1':
+        # A group can become available in another tab without producing unread messages.
+        first_group = (db.session.query(GroupMember.group_id)
+                       .filter_by(user_id=current_user.id, status='member').first())
+        discovery['first_chat'] = bool(friends or first_group)
+    return jsonify({**unread, 'online': online, **discovery})
 
 
 # ── API: Admin ────────────────────────────────────────────────────────────────

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { describe } = require('./app/static/js/processing-progress.js');
+const { describe } = require('../builtin/DodoTV/app/static/js/processing-progress.js');
 
 test('processing progress is separate from completed transfer and contains real timing', () => {
   const view = describe({ stage: 'converting', percent: 42, processed_seconds: 84,

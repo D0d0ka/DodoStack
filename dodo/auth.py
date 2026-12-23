@@ -99,11 +99,15 @@ class DmailAddressTaken(ValueError):
 
 ADMIN_PERMISSIONS = {
     "accounts": "Accounts",
-    **{key: service.admin_label for key, service in SERVICES.items() if service.admin_label},
+    **{key: service.admin_label for key, service in SERVICES.items()
+       if service.admin_label and service.parent_id is None},
 }
 
 
 def can_admin(user, permission):
+    definition = SERVICES.get(permission)
+    if definition and definition.parent_id:
+        permission = definition.parent_id
     return bool(user and user.get("approved") and (user.get("is_owner") or (
         user.get("is_admin") and permission in user.get("admin_permissions", []))))
 

@@ -52,6 +52,41 @@ class StoreTests(unittest.TestCase):
         self.assertTrue(self.updates.operation.acquire(False))
         self.store.install(kind, value)
 
+    def test_subservice_installs_and_removes_with_package(self):
+        self.service(subservices=[dict(id='chat', name='Chat', description='Chat only', logo='logo.png')])
+        self.install()
+        self.assertEqual(set(active_services(self.root)), {'example', 'chat'})
+        self.assertEqual(set(self.store.catalog()[0]), {'example'})
+        self.assertEqual(set(self.store.installations()), {'example'})
+        self.assertFalse((self.root / 'services/chat').exists())
+        self.updates.operation.acquire()
+        self.store.activate('example', False)
+        self.assertEqual(active_services(self.root), {})
+        self.updates.operation.acquire()
+        self.store.activate('example', True)
+        self.assertEqual(set(active_services(self.root)), {'example', 'chat'})
+        with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
+            self.store.start_remove('example', confirmed=True)
+        self.assertEqual(active_services(self.root), {})
+        self.assertEqual(self.store.installations(), {})
+
+    def test_install_and_update_reject_subservice_id_conflicts(self):
+        self.service('services', name='existing', id='existing', subservices=[
+            dict(id='chat', name='Chat', description='Existing chat', logo='logo.png')])
+        package = self.service('stage', id='chat')
+        with self.assertRaisesRegex(StoreError, 'ID is already installed'):
+            self.store.validate(package.parent)
+        manifest = json.loads((package / 'service.json').read_text())
+        manifest.update(id='example', subservices=[
+            dict(id='existing', name='Duplicate', description='Conflict', logo='logo.png')])
+        (package / 'service.json').write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(StoreError, 'ID is already installed'):
+            self.store.validate(package.parent)
+        manifest.update(id='existing', subservices=[
+            dict(id='chat', name='Chat', description='Replacement chat', logo='logo.png')])
+        (package / 'service.json').write_text(json.dumps(manifest))
+        self.assertEqual(self.store.validate(package.parent, replacing='existing').id, 'existing')
+
     def test_readme_uses_catalog_and_installed_version_without_importing(self):
         bundled = self.service()
         (bundled / 'README.md').write_text('# Bundled guide')

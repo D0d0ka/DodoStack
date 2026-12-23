@@ -491,8 +491,6 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
             versions = (f'<span>Installed: <code>{safe(check["current"][:12])}</code> · Latest: <code>{safe(check["latest"][:12])}</code></span>'
                         if check.get('current') and check.get('latest') else '')
             result = f'<p class="store-update-status" role="status">{safe(message)}{versions}</p>'
-            if check.get('blocked'):
-                result += f'<p class="store-update-status" role="alert">{safe(check["blocked"])}</p>'
         source = sources.get(service.id, {})
         kind = source.get('kind', 'builtin' if service.id in builtins else 'git')
         url = source.get('source', '') if kind == 'git' else ''
@@ -550,21 +548,26 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
     def local_card(service, builtin):
         present = service.id in installed
         has_update = present and checks.get(service.id, {}).get('status') == 'available'
+        blocked = checks.get(service.id, {}).get('blocked', '') if present else ''
+        blocked_notice = (f'<p class="store-update-blocked" role="alert"><strong>Update blocked.</strong> {safe(blocked)}</p>'
+                          if has_update and blocked else '')
         status = 'Disabled' if present and service.id in disabled else 'Installed' if present else 'Built-in'
         action = installed_action(service) if present else f'''<form method="post" action="/admin/servicestore/install">{csrf}
           <input type="hidden" name="source" value="builtin"><input type="hidden" name="service" value="{safe(service.id)}">
           <button class="button primary" type="submit"{inactive}>Install {safe(service.name)}</button></form>'''
         tags = ('builtin ' if builtin else 'community ') + ('installed ' if present else '') + ('updates' if has_update else '')
-        return f'''<article class="store-card" data-store-tags="{tags}" data-store-search="{safe(service.name + ' ' + service.description)}">
+        return f'''<article class="store-card" tabindex="0" aria-label="{safe(service.name)}" data-store-tags="{tags}" data-store-search="{safe(service.name + ' ' + service.description)}">
           <div class="store-card-top"><img class="store-logo" src="/static/servicestore/{safe(service.id)}.png" alt="" width="56" height="56">
           <span class="store-badge {'store-badge-muted' if status == 'Disabled' else ''}">{status}</span></div>
-          <h3>{safe(service.name)}</h3><p>{safe(service.description)}</p>
-          <a class="store-readme-link" href="/admin/servicestore/readme?{safe(urlencode({'service': service.id}))}">Read guide <span aria-hidden="true">↗</span><span class="sr-only"> for {safe(service.name)}</span></a>
+          <h3>{safe(service.name)}</h3><p class="store-description">{safe(service.description)}</p>
           {'<span class="store-update-badge">Update available</span>' if has_update else ''}
+          {blocked_notice}
+          <div class="store-card-expand"><div class="store-card-content">
+          <a class="store-readme-link" href="/admin/servicestore/readme?{safe(urlencode({'service': service.id}))}">Read guide <span aria-hidden="true">↗</span><span class="sr-only"> for {safe(service.name)}</span></a>
           {update_details(service) if present else ''}
           {visibility(service) if present else ''}
           <footer><span>{'By DodoStack' if builtin else 'Installed service'}</span>{action}</footer>
-          {remove_action(service) if present else ''}</article>'''
+          {remove_action(service) if present else ''}</div></div></article>'''
 
     for service in builtins.values():
         cards.append(local_card(installed.get(service.id, service), True))
@@ -578,13 +581,14 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
         name = github[1] if github else parts.path.rstrip('/').split('/')[-1].removesuffix('.git')
         trusted = bool(github and owner.lower() in repositories['trusted_github_accounts'])
         badge = 'Trusted publisher' if trusted else 'Community'
-        cards.append(f'''<article class="store-card" data-store-tags="community" data-store-search="{safe(name + ' ' + owner)}">
+        cards.append(f'''<article class="store-card" tabindex="0" aria-label="{safe(name)}" data-store-tags="community" data-store-search="{safe(name + ' ' + owner)}">
           <div class="store-card-top"><span class="store-git-icon" aria-hidden="true">↗</span><span class="store-badge {'store-badge-muted' if not trusted else ''}">{badge}</span></div>
-          <h3>{safe(name)}</h3><p>From {safe(owner)}. Add this service to your workspace from its Git repository.</p>
+          <h3>{safe(name)}</h3><p class="store-description">From {safe(owner)}. Add this service to your workspace from its Git repository.</p>
+          <div class="store-card-expand"><div class="store-card-content">
           <a class="store-repository" href="{safe(url)}" target="_blank" rel="noopener noreferrer">View repository ↗</a>
           <footer><span>{safe(owner)}</span><form method="post" action="/admin/servicestore/install">{csrf}
           <input type="hidden" name="source" value="git"><input type="hidden" name="repository" value="{safe(url)}">
-          <button class="button primary" type="submit"{inactive}>{'Install' if trusted else 'Review &amp; install'}</button></form></footer></article>''')
+          <button class="button primary" type="submit"{inactive}>{'Install' if trusted else 'Review &amp; install'}</button></form></footer></div></div></article>''')
     warning = ''
     if confirmation:
         update_fields = (f'<input type="hidden" name="service" value="{safe(confirmation_update["service"])}">'
@@ -619,6 +623,10 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
     unavailable = ('' if state['can_install'] else
         '<p class="store-alert">Start DodoStack with <code>python server.py</code> to enable installation.</p>')
     trusted_names = ', '.join(repositories['trusted_github_accounts']) or 'No trusted accounts configured'
+    blocked_updates = sum(1 for service_id, check in checks.items()
+                          if service_id in installed and check.get('status') == 'available' and check.get('blocked'))
+    blocked_summary = (f' · {blocked_updates} blocked by local changes; review the service notices below'
+                       if blocked_updates else '')
     html = document('Service Store', f'''
 {header(account_menu(username, token))} {admin_navigation(tabs, "servicestore", owner=True)}
 <main class="workspace service-store">
@@ -635,7 +643,7 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
       <button class="button store-secondary" type="submit"{check_inactive}>Check for updates</button></form>
       <form method="post" action="/admin/servicestore/update-all">{csrf}{all_fields}
         <button class="button primary" type="submit"{all_disabled}>Update all</button></form>
-      <span>{len(update_all['versions'])} ready to update</span></div></div>
+      <span>{len(update_all['versions'])} ready to update{blocked_summary}</span></div></div>
   <section class="store-discover" aria-labelledby="store-discover-title">
     <div class="store-heading"><div><span class="store-eyebrow">Find your next service</span><h2 id="store-discover-title">Explore the collection</h2></div>
       <label class="store-search">Search services<input type="search" id="store-search" placeholder="Search services…" autocomplete="off"></label></div>

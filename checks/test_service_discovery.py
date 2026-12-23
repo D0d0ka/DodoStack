@@ -8,7 +8,7 @@ import sys
 import tempfile
 import unittest
 
-from dodo.services import discover_services, ServiceConfigError
+from dodo.services import discover_services, active_services, ServiceConfigError
 
 
 class ManifestTests(unittest.TestCase):
@@ -43,6 +43,46 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual(set(builtins), {'todo', 'doodle', 'dodobook', 'dodotv', 'dodokey', 'dodocalender', 'dodomail', 'dodomusic', 'vibeyourdodostack', 'passwordgenerator', 'tubeaudio'})
         self.assertEqual(builtins['dodotv'].directory.name, 'DodoTV')
         self.assertEqual(builtins['dodotv'].commands['seed-tv-demo']['handler'], 'app.demo:seed_demo_command')
+
+    def test_subservices_share_package_and_inherit_activation_and_visibility(self):
+        self.manifest(subservices=[dict(id='chat', name='Chat', description='Chat only', logo='logo.png')])
+        packages = discover_services(self.root)
+        self.assertEqual(set(packages), {'example'})
+        found = discover_services(self.root, include_subservices=True)
+        self.assertEqual(set(found), {'example', 'chat'})
+        child = found['chat']
+        self.assertEqual(child.parent_id, 'example')
+        self.assertEqual(child.directory, found['example'].directory)
+        self.assertEqual(child.entrypoint, 'app:app')
+        self.assertEqual(packages['example'].subservices, (child,))
+        workspace = self.root / 'workspace'
+        (workspace / 'services').mkdir(parents=True)
+        (self.root / 'example').rename(workspace / 'services' / 'example')
+        instance = workspace / 'instance'
+        instance.mkdir()
+        (instance / 'service-access.json').write_text('{"example":true,"chat":false}')
+        active = active_services(workspace)
+        self.assertTrue(active['chat'].admin_only)
+        self.assertEqual(active['chat'].admin_label, 'Example')
+        (instance / 'service-settings.json').write_text('{"disabled":["example"]}')
+        self.assertEqual(active_services(workspace), {})
+
+    def test_invalid_subservices_and_global_id_collisions_fail(self):
+        child = dict(id='chat', name='Chat', description='Chat only', logo='logo.png')
+        for children in ('chat', [False], [child] * 33,
+                         [dict(child, id='example')], [child, child],
+                         [dict(child, entrypoint='missing:app')],
+                         [dict(child, logo='../outside.png')],
+                         [dict(child, subservices=[])], [dict(child, commands={})],
+                         [dict(child, backup={})], [dict(child, admin_only=False)]):
+            with self.subTest(children=children):
+                self.manifest(subservices=children)
+                with self.assertRaises(ServiceConfigError):
+                    discover_services(self.root)
+        self.manifest(subservices=[child])
+        self.manifest('chat')
+        with self.assertRaisesRegex(ServiceConfigError, 'duplicate service id'):
+            discover_services(self.root)
 
     def test_invalid_manifests_report_the_file(self):
         mutations = [dict(id='Invalid'), dict(id='stack'), dict(id='accounts'), dict(id='updates'), dict(id='servicestore'), dict(id='environment'),
@@ -158,11 +198,61 @@ assert 'services.dodocalender.app' not in sys.modules
         finally:
             shutil.move(str(removed), folder)
 
+    def test_bundled_subservice_has_own_routes_brand_and_shared_app(self):
+        self.run_python('''
+import server
+from dodo import pages
+from dodo.auth import ADMIN_PERMISSIONS, can_admin
+assert server.service_apps['dodoyap'] is server.service_apps['dodobook']
+assert server.HOST_ROUTES['dodoyap.localhost'][1] == 'dodoyap'
+assert server.BRAND_FILES['dodoyap'].read_bytes() == (server.BASE_DIR / 'assets/dodoYap.png').read_bytes()
+assert 'dodoYap' in pages.dashboard(None, {'dodoyap': None})
+assert 'dodoyap' not in server.admin_tabs
+assert 'dodoyap' not in ADMIN_PERMISSIONS
+assert can_admin(dict(approved=True, is_admin=True, admin_permissions=['dodobook']), 'dodoyap')
+assert not can_admin(dict(approved=True, is_admin=True, admin_permissions=['accounts']), 'dodoyap')
+assert set(server.servicestore.catalog()[0]) >= {'dodobook'}
+assert 'dodoyap' not in server.servicestore.catalog()[0]
+''')
+
+    def test_subservices_can_share_or_supply_an_app_with_one_host_binding(self):
+        folder = self.root / 'services' / 'bundled_example'
+        folder.mkdir()
+        (folder / 'logo.png').write_bytes(b'fixture')
+        (folder / 'app.py').write_text('''from dodo.web import WebApplication
+app = WebApplication(__name__)
+chat = WebApplication(__name__)
+def bind(**kwargs):
+    app.state.setdefault('bindings', []).append(kwargs['service_id'])
+app.bind_host = bind
+def bind_chat(**kwargs):
+    chat.state.setdefault('bindings', []).append(kwargs['service_id'])
+chat.bind_host = bind_chat
+''')
+        (folder / 'service.json').write_text(json.dumps(dict(
+            id='example', name='Example', description='Bundled fixture',
+            entrypoint='app:app', logo='logo.png', subservices=[
+                dict(id='shared-view', name='Shared', description='Same app', logo='logo.png', order=1),
+                dict(id='independent-view', name='Chat', description='Own app', logo='logo.png', entrypoint='app:chat'),
+            ])))
+        try:
+            self.run_python('''
+import server
+assert server.service_apps['example'] is server.service_apps['shared-view']
+assert server.service_apps['example'].state['bindings'] == ['example']
+assert server.service_apps['independent-view'] is not server.service_apps['example']
+assert server.service_apps['independent-view'].state['bindings'] == ['independent-view']
+assert server.HOST_ROUTES['shared-view.localhost'][1] == 'shared-view'
+assert server.HOST_ROUTES['independent-view.localhost'][1] == 'independent-view'
+''')
+        finally:
+            shutil.rmtree(folder)
+
     def test_disabled_services_are_not_imported_routed_or_advertised(self):
         instance = self.root / 'instance'
         instance.mkdir(exist_ok=True)
         settings = instance / 'service-settings.json'
-        settings.write_text(json.dumps({'disabled': ['dodotv', 'dodocalender']}))
+        settings.write_text(json.dumps({'disabled': ['dodotv', 'dodocalender', 'dodobook']}))
         try:
             self.run_python('''
 import sys, server
@@ -171,6 +261,10 @@ from dodo.auth import ADMIN_PERMISSIONS
 from dodo.services import discover_services
 assert 'dodotv' not in server.service_apps
 assert 'dodocalender' not in server.service_apps
+assert 'dodoyap' not in server.service_apps
+assert 'dodoyap.localhost' not in server.HOST_ROUTES
+assert 'dodoyap' not in pages.SERVICE_NAMES
+assert 'services.dodobook.server' not in sys.modules
 assert 'dodotv.localhost' not in server.HOST_ROUTES
 assert 'dodotv' not in ADMIN_PERMISSIONS
 assert 'dodotv' not in pages.SERVICE_NAMES

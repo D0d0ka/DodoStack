@@ -3,8 +3,8 @@
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
     <meta charset="UTF-8">
-    <link rel="icon" href="/static/dodobook.png">
-    <title>Dodobook</title>
+    <link rel="icon" href="{{ url_for('static', filename=service_logo) }}">
+    <title>{{ service_name }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='workspace-link.css') }}">
     <style>
         :root{
@@ -199,13 +199,14 @@
         .invite-friend-btn:hover{background:rgba(30,102,176,0.25)}
     </style>
     <link rel="stylesheet" href="{{ url_for('static', filename='feed-layout.css') }}">
+    {% include "_service_theme.html" %}
 </head>
 <body>
     <header>
-        <h1><img src="{{ url_for('static', filename='dodobook.png') }}" alt="" width="36" height="36" style="vertical-align:middle;margin-inline-end:8px"> DodoBook</h1>
+        <h1>{% include "_service_brand.html" %}</h1>
         <div class="actions">
             <a class="workspace-link" href="{{ workspace_url }}/">← DodoStack</a>
-            <button id="make-post">Make a post</button>
+            {% if not chat_only %}<button id="make-post">Make a post</button>{% endif %}
             <div class="user-options-container">
                 <button id="user-options" title="Profile">
                     {% if current_user.profile_pic %}
@@ -216,8 +217,10 @@
                 </button>
                 <div id="user-dropdown" class="user-dropdown">
                     <a href="/profile">User settings</a>
+                    {% if not chat_only %}
                     {% if can_moderate %}<a href="{{ url_for('adminboard') }}">Moderation</a>{% endif %}
                     <a href="/makeapost">Make a post</a>
+                    {% endif %}
                     <div class="divider"></div>
                     <form method="post" action="/logout">
                         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}"><button type="submit">Sign out</button></form>
@@ -226,13 +229,13 @@
         </div>
     </header>
 
-    <nav class="mobile-views" aria-label="DodoBook sections">
-        <button type="button" data-view="chat" aria-controls="chat">Chat</button>
-        <button type="button" data-view="feed" aria-controls="feed" aria-current="true">Feed</button>
+    <nav class="mobile-views" aria-label="{{ service_name }} sections">
+        <button type="button" data-view="chat" aria-controls="chat"{% if chat_only %} aria-current="true"{% endif %}>Chat</button>
+        {% if not chat_only %}<button type="button" data-view="feed" aria-controls="feed" aria-current="true">Feed</button>{% endif %}
         <button type="button" data-view="friends" aria-controls="friends">Friends</button>
     </nav>
 
-    <main class="container" id="book-panels" data-view="feed">
+    <main class="container{% if chat_only %} chat-only{% endif %}" id="book-panels" data-view="{{ 'chat' if chat_only else 'feed' }}">
         <!-- Left: Chats & Friends -->
         <aside id="friends" class="panel">
             <div class="panel-header">
@@ -323,6 +326,7 @@
         </aside>
 
         <!-- Center: Feed -->
+        {% if not chat_only %}
         <section id="feed">
             <div class="panel feed-heading">
                 <h2 class="muted">Posts</h2>
@@ -439,6 +443,7 @@
             </div>
             {% endfor %}
         </section>
+        {% endif %}
 
         <!-- Right: Chat -->
         <aside id="chat" class="panel">
@@ -454,17 +459,17 @@
 
             <div class="chat-window" id="chatWindow">
                 <div class="chat-empty">
-                    <span>Select a friend or group to start chatting</span>
+                    <span>{{ 'No chats yet. Add a friend or create a group to start chatting.' if chat_only else 'Select a friend or group to start chatting' }}</span>
                     <button type="button" class="pill mobile-find-chat" data-view="friends">Find a chat</button>
                 </div>
             </div>
 
             <div class="chat-input">
-                <input type="file" id="chat-file-input" style="display:none" onchange="handleFileSelect(event)">
-                <button class="pill attach-btn" aria-label="Attach a file" onclick="document.getElementById('chat-file-input').click()" style="padding:8px 10px">📎</button>
+                <input type="file" id="chat-file-input" style="display:none" onchange="handleFileSelect(event)"{% if chat_only %} disabled{% endif %}>
+                <button class="pill attach-btn" aria-label="Attach a file" onclick="document.getElementById('chat-file-input').click()" style="padding:8px 10px"{% if chat_only %} disabled{% endif %}>📎</button>
                 <span id="attached-file-preview"></span>
-                <input type="text" placeholder="Type a message..." id="chat-input-field" onkeypress="handleChatKeypress(event)">
-                <button class="pill" id="chat-send-btn" onclick="sendChatMessage()" style="padding:8px 12px">Send</button>
+                <input type="text" placeholder="Type a message..." id="chat-input-field" onkeypress="handleChatKeypress(event)"{% if chat_only %} disabled{% endif %}>
+                <button class="pill" id="chat-send-btn" onclick="sendChatMessage()" style="padding:8px 12px"{% if chat_only %} disabled{% endif %}>Send</button>
             </div>
         </aside>
     </main>
@@ -523,13 +528,13 @@
 
 
         // ── Navigation buttons ─────────────────────────────────────────────────
-        document.getElementById('make-post').addEventListener('click', () => location.href = '/makeapost');
+        document.getElementById('make-post')?.addEventListener('click', () => location.href = '/makeapost');
         document.getElementById('add-friend').addEventListener('click', () => location.href = '/addfriend');
         document.getElementById('create-group').addEventListener('click', () => location.href = '/createagroup');
 
         const mobileBook = window.matchMedia('(max-width: 820px)');
         const bookPanels = document.getElementById('book-panels');
-        const bookViewOrder = ['chat', 'feed', 'friends'];
+        const bookViewOrder = {{ (['chat', 'friends'] if chat_only else ['chat', 'feed', 'friends']) | tojson }};
         const viewButtons = document.querySelectorAll('.mobile-views [data-view]');
 
         function isChatVisible() {
@@ -680,6 +685,11 @@
             const chatWindow = document.getElementById('chatWindow');
             chatWindow.innerHTML = '';
             bookPanels.classList.add('has-chat');
+            if (bookPanels.classList.contains('chat-only')) {
+                document.querySelectorAll('.chat-input input, .chat-input button').forEach(control => {
+                    control.disabled = false;
+                });
+            }
 
             localStorage.setItem('dodobook_chat_type', type);
             localStorage.setItem('dodobook_chat_id', id);
@@ -880,11 +890,10 @@
         document.addEventListener('DOMContentLoaded', () => {
             const savedType = localStorage.getItem('dodobook_chat_type');
             const savedId = localStorage.getItem('dodobook_chat_id');
-            const savedName = localStorage.getItem('dodobook_chat_name');
-            if (savedType && savedId && savedName) {
-                const el = document.querySelector(`.list-item[data-type="${savedType}"][data-id="${savedId}"]`);
-                if (el) openChat(savedType, parseInt(savedId), el, false);
-            }
+            const chats = Array.from(document.querySelectorAll('#mainList .list-item'));
+            const saved = chats.find(el => el.dataset.type === savedType && el.dataset.id === savedId);
+            const initial = saved || (bookPanels.classList.contains('chat-only') ? chats[0] : null);
+            if (initial) openChat(initial.dataset.type, Number(initial.dataset.id), initial, false);
         });
 
         // ── Leave / unfriend ──────────────────────────────────────────────────
@@ -1042,9 +1051,15 @@
 
         // ── Unread badge polling ───────────────────────────────────────────────
         function pollUnread() {
-            bookFetch('/api/unread')
+            const findChat = bookPanels.classList.contains('chat-only') && !activeChatId &&
+                !document.querySelector('#mainList .list-item');
+            bookFetch('/api/unread' + (findChat ? '?find_chat=1' : ''))
                 .then(r => r.json())
                 .then(data => {
+                    if (findChat && data.first_chat) {
+                        location.reload();
+                        return;
+                    }
                     // Update online/offline indicators
                     const online = data.online || {};
                     Object.entries(online).forEach(([userId, isOnline]) => {

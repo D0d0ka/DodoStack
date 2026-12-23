@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from builtin.DodoTV.video_conversion import ConversionError, convert_video, execute_ffmpeg, inspect_video, main
 
-BASE = Path(__file__).resolve().parent
+BASE = Path(__file__).resolve().parents[1] / 'builtin' / 'DodoTV'
 
 
 class ConverterTests(unittest.TestCase):

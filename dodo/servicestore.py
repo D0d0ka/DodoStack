@@ -383,7 +383,7 @@ class ServiceStore:
                     current=current, latest=latest, message=message if available else 'Up to date.')
 
     def catalog(self):
-        installed = configured_services(self.root)
+        installed = configured_services(self.root, include_subservices=False)
         builtins = discover_services(self.root / 'builtin')
         return installed, builtins
 
@@ -726,9 +726,11 @@ class ServiceStore:
             moved = True
             sources.pop(service.id, None)
             checks.pop(service.id, None)
-            disabled.discard(service.id)
+            disabled.difference_update([service.id, *(child.id for child in service.subservices)])
             access = service_access_settings(self.root)
             access.pop(service.id, None)
+            for child in service.subservices:
+                access.pop(child.id, None)
             self.status_file.parent.mkdir(exist_ok=True)
             self.write_json(self.installations_file, sources)
             self.write_checks(checks, self.checked)
@@ -1131,12 +1133,15 @@ class ServiceStore:
             if len(found) != 1:
                 raise StoreError("The repository must contain one service.json at its root.")
             service = next(iter(found.values()))
-            installed = discover_services(self.root / 'services')
+            installed = discover_services(self.root / 'services', include_subservices=True)
         except ServiceConfigError:
             raise StoreError("The service manifest is invalid.") from None
         if replacing and service.id != replacing:
             raise StoreError('The update repository contains a different service.')
-        if service.id in installed and service.id != replacing:
+        replacing_ids = {key for key, item in installed.items()
+                         if replacing is not None and (item.id == replacing or item.parent_id == replacing)}
+        incoming_ids = {service.id, *(child.id for child in service.subservices)}
+        if incoming_ids.intersection(set(installed) - replacing_ids):
             raise StoreError("A service with this ID is already installed.")
         commands = {name for item in installed.values() if item.id != replacing for name in item.commands}
         if commands.intersection(service.commands):
