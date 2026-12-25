@@ -190,6 +190,58 @@ class InstallerTests(unittest.TestCase):
                 patch.object(setup, 'check_port', side_effect=[OSError(), None]):
             self.assertEqual(setup.choose_port('127.0.0.1'), 8001)
 
+    def test_duckdns_token_is_hidden_saved_and_reused_only_in_lego_environment(self):
+        original_directory = Path.cwd()
+        self.addCleanup(os.chdir, original_directory)
+        key = self.root / 'instance/lego/certificates/dodostack.duckdns.org.key'
+        key.parent.mkdir(parents=True)
+        key.write_text('fixture-key')
+        token = 'fixture-duckdns-secret'
+        output = io.StringIO()
+        with patch('builtins.input', side_effect=['3', 'yes', 'owner@example.com', 'yes']), \
+                patch.object(setup.getpass, 'getpass', side_effect=['', 'bad token', token]) as hidden, \
+                patch.object(setup, 'check_port') as check, patch.object(setup, 'run') as run, \
+                patch.object(setup, 'lego_binary', return_value=Path('fixture-lego')), \
+                patch('ssl.SSLContext.load_cert_chain'), patch('sys.stdout', output), \
+                patch.dict(os.environ, {'DUCKDNS_TOKEN': 'unrelated-inherited-token'}):
+            setup.https_certificate('dodostack.duckdns.org')
+            issuance = run.call_args
+            self.assertEqual(setup.main(['--renew-https']), 0)
+            renewal = run.call_args
+            self.assertEqual(os.environ['DUCKDNS_TOKEN'], 'unrelated-inherited-token')
+            self.assertNotEqual(os.environ.get('DUCKDNS_TOKEN_FILE'), issuance.kwargs['env']['DUCKDNS_TOKEN_FILE'])
+        check.assert_not_called()
+        self.assertEqual(hidden.call_count, 3)
+        token_file = self.root / 'instance/setup-duckdns-token'
+        self.assertEqual(token_file.read_text(), token)
+        if os.name != 'nt':
+            self.assertEqual(token_file.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(token, output.getvalue())
+        self.assertNotIn(token, (self.root / 'instance/setup-https.json').read_text())
+        for call, command in [(issuance, 'run'), (renewal, 'renew')]:
+            self.assertIn(command, call.args)
+            self.assertIn('duckdns', call.args)
+            self.assertIn('*.dodostack.duckdns.org', call.args)
+            self.assertNotIn(token, repr(call.args))
+            self.assertNotIn('DUCKDNS_TOKEN', call.kwargs['env'])
+            self.assertEqual(call.kwargs['env']['DUCKDNS_TOKEN_FILE'], str(token_file.resolve()))
+
+    def test_duckdns_declined_terms_do_not_prompt_for_or_save_token(self):
+        with patch('builtins.input', side_effect=['3', 'no', 'owner@example.com', 'no']), \
+                patch.object(setup.getpass, 'getpass') as hidden, patch.object(setup, 'run') as run:
+            with self.assertRaises(setup.HTTPSDeclined):
+                setup.https_certificate('dodostack.duckdns.org')
+        hidden.assert_not_called()
+        run.assert_not_called()
+        self.assertFalse((self.root / 'instance/setup-duckdns-token').exists())
+
+    def test_duckdns_renewal_missing_token_fails_before_download_or_execution(self):
+        with patch.object(setup, 'lego_binary') as lego, patch.object(setup, 'run') as run:
+            with self.assertRaisesRegex(ValueError, 'DuckDNS token is missing'):
+                setup.run_lego(['--dns', 'duckdns'], 'renew')
+        lego.assert_not_called()
+        run.assert_not_called()
+
     def test_real_occupied_loopback_port_is_rejected(self):
         with socket.socket() as listener:
             listener.bind(('127.0.0.1', 0))
@@ -300,7 +352,8 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_verified_lego_download_extracts_only_the_binary(self):
-        for system, extension, binary in [('Linux', 'tar.gz', 'lego'), ('Windows', 'zip', 'lego.exe')]:
+        for system, extension, binary in [('Linux', 'tar.gz', 'lego'), ('Darwin', 'tar.gz', 'lego'),
+                                          ('Windows', 'zip', 'lego.exe')]:
             stream = io.BytesIO()
             payload = b'fixture-binary'
             if extension == 'zip':
@@ -317,8 +370,13 @@ class InstallerTests(unittest.TestCase):
             checksum = f'{hashlib.sha256(content).hexdigest()}  {name}\n'.encode()
             with self.subTest(system=system), patch.object(setup.platform, 'system', return_value=system), \
                     patch.object(setup.platform, 'machine', return_value='AMD64'), \
-                    patch.object(setup, 'download', side_effect=[checksum, content]):
+                    patch.object(setup, 'download', side_effect=[checksum, content]) as download:
                 self.assertEqual(setup.lego_binary().read_bytes(), payload)
+                base = f'https://github.com/go-acme/lego/releases/download/v{setup.LEGO_VERSION}/'
+                self.assertEqual(download.call_args_list, [
+                    unittest.mock.call(base + f'lego_{setup.LEGO_VERSION}_checksums.txt', 1024 * 1024),
+                    unittest.mock.call(base + name, 128 * 1024 * 1024),
+                ])
             self.assertFalse((self.root / '.setup-tools/outside').exists())
         with patch.object(setup, 'download', side_effect=[b'invalid', b'archive']):
             with self.assertRaisesRegex(ValueError, 'checksum'):
@@ -511,6 +569,9 @@ python.chmod(0o700)
         subprocess.run(['git', 'config', 'gc.auto', '0'], cwd=checkout, check=True)
         subprocess.run(['git', 'apply', '--reverse'], cwd=checkout,
                        input=(REPO / 'setup/wizard_account.patch').read_bytes(), check=True)
+        subprocess.run(['git', 'apply', '--reverse'], cwd=checkout,
+                       input=(REPO / 'setup/certificate_renewal.patch').read_bytes(), check=True)
+        (checkout / 'dodo/certificates.py').unlink()
         (checkout / 'setup/configure.py').write_text('# Previous published setup helper\n')
         subprocess.run(['git', 'add', '.'], cwd=checkout, check=True)
         subprocess.run(['git', '-c', 'user.name=Setup fixture', '-c', 'user.email=setup@example.com',
@@ -525,6 +586,8 @@ python.chmod(0o700)
         namespace['install'](checkout, bundle)
         self.assertEqual((checkout / 'dodo/auth.py').read_bytes(), (REPO / 'dodo/auth.py').read_bytes())
         self.assertEqual((checkout / 'setup/configure.py').read_bytes(), (REPO / 'setup/configure.py').read_bytes())
+        self.assertEqual((checkout / 'server.py').read_bytes(), (REPO / 'server.py').read_bytes())
+        self.assertEqual((checkout / 'dodo/certificates.py').read_bytes(), (REPO / 'dodo/certificates.py').read_bytes())
 
 
 if __name__ == '__main__':

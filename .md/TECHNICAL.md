@@ -107,10 +107,34 @@ requires public port 80 during issuance and renewal. The installer downloads
 lego 4.26.0 and verifies the published checksum. See the
 [lego DNS manual provider](https://go-acme.github.io/lego/dns/manual/) for TXT-record details.
 
-Renew setup-managed certificates periodically with
+For DuckDNS domains, choose validation option **3 (DuckDNS)**. Setup asks for your
+DuckDNS account token with hidden input and automatically updates the validation
+TXT records. It saves the token in Git-ignored `instance/setup-duckdns-token`
+(mode 0600 on POSIX; on Windows, protect the installation directory with your
+account's filesystem permissions). Lego receives `DUCKDNS_TOKEN_FILE` only in its
+child environment; the token is not stored in `.env`, command arguments or
+`instance/setup-https.json`. Keep the token file private, including in backups.
+See the [lego DuckDNS provider](https://go-acme.github.io/lego/dns/duckdns/).
+
+DuckDNS certificates renew automatically while DodoStack is running through
+`start.sh`, `start.bat` or `.venv/bin/python server.py`. The supervised server
+checks one minute after startup and then hourly. When fewer than 30 days remain,
+it uses the saved token to renew, validates the certificate and key in a temporary
+directory, then briefly enters maintenance and restarts to load the new files.
+It shares the update/configuration operation lock and waits for active requests
+before installing the certificate. Failed attempts retry after 24 hours, including
+across restarts; fixed error messages appear in `error_logs/server.log` without
+provider output or token values. Keep the server running for automatic renewal;
+when it is stopped, checks resume on the next launch. Existing setup-managed
+DuckDNS certificates use this flow after starting the updated server.
+
+For manual DNS/HTTP validation, renew setup-managed certificates periodically with
 `.venv/bin/python setup/configure.py --renew-https` (Windows:
 `.\.venv\Scripts\python.exe setup\configure.py --renew-https`) and restart DodoStack.
-Manual DNS validation may require a new TXT record. No renewal scheduler is installed.
+Manual DNS validation may require a new TXT record. This command also remains
+available for DuckDNS. To replace a missing or rotated token, run
+`setup/configure.py --configure-https` with the `.venv` Python and choose DuckDNS
+again. No operating-system scheduled task is installed.
 
 Restoring skips fresh configuration and preserves accounts. Bundled service source
 is installed before data restoration. Backups contain no source for external services;
@@ -240,7 +264,7 @@ DODO_TLS_CERT_FILE=/path/to/fullchain.pem
 DODO_TLS_KEY_FILE=/path/to/privkey.pem
 ```
 
-For DuckDNS, a certificate for both `dodoai.duckdns.org` and `*.dodoai.duckdns.org` covers the workspace and its services. Use an ACME client with DuckDNS DNS-01 validation. Keep its token and the private key outside the checkout and grant the DodoStack process read access to the certificate and key. Restart DodoStack after renewing the certificate. To reach it from the internet, point the names to the public address and forward TCP port 8000 to the server. Open `https://dodoai.duckdns.org:8000`. Register any additional hostnames only if the certificate covers them. A browser that has cached HSTS may continue to require HTTPS for up to a day after switching the same hostname back to HTTP.
+For DuckDNS, a certificate for both `dodoai.duckdns.org` and `*.dodoai.duckdns.org` covers the workspace and its services. Setup's DuckDNS validation option manages issuance and saves the token for renewal as described above. If you use an external ACME client instead, keep its token and private key outside the checkout and grant the DodoStack process read access to the certificate and key. Restart DodoStack after renewing the certificate. To reach it from the internet, point the names to the public address and forward TCP port 8000 to the server. Open `https://dodoai.duckdns.org:8000`. Register any additional hostnames only if the certificate covers them. A browser that has cached HSTS may continue to require HTTPS for up to a day after switching the same hostname back to HTTP.
 
 Direct TLS encrypts the connection. The bundled listener uses Python's `http.server`, which Python advises against exposing in production. It has connection limits and timeouts, and can still be exhausted by untrusted traffic. Keep HTTP deployments on a trusted network.
 

@@ -56,6 +56,15 @@ def install(root, bundle):
                 raise ValueError('This checkout has incompatible signup changes. Use a fresh DodoStack checkout with this installer.')
         else:
             subprocess.run(command, input=patch, cwd=root, check=True)
+    # Older checkouts may already have signup support but lack the renewal hook.
+    renewal = bundle.get('certificate_patch', '').encode('utf-8')
+    if renewal:
+        reverse = subprocess.run([*command, '--reverse', '--check'], input=renewal, cwd=root, capture_output=True)
+        if reverse.returncode:
+            check = subprocess.run([*command, '--check'], input=renewal, cwd=root, capture_output=True)
+            if check.returncode:
+                raise ValueError('This checkout has incompatible certificate startup changes. Use a fresh checkout.')
+            subprocess.run(command, input=renewal, cwd=root, check=True)
     for path, content in pending:
         path.parent.mkdir(parents=True, exist_ok=True)
         descriptor, temporary = tempfile.mkstemp(prefix='.setup-bootstrap-', dir=path.parent)

@@ -8,7 +8,7 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = '# BEGIN BUNDLED BOOTSTRAP\n'
 FILES = ('setup/python_runtime.py', 'start.sh', 'setup/configure.py', 'setup/new_start_code.sh', 'setup/new_start_code.bat', 'start.bat', 'dodo/start_code.py', 'dodo/data_restore.py',
-         'dodo/setup_wizard.py', 'static/setup-wizard.css')
+         'dodo/setup_wizard.py', 'static/setup-wizard.css', 'dodo/certificates.py')
 
 
 def bootstrap_source():
@@ -22,6 +22,7 @@ def bootstrap_source():
                   upgrade_patch=(ROOT / 'setup/wizard_account.patch').read_text(encoding='utf-8'),
                   windows_patch=(ROOT / 'setup/windows_batch.patch').read_text(encoding='utf-8'),
                   redirect_patch=(ROOT / 'setup/signup_redirect.patch').read_text(encoding='utf-8'))
+    bundle['certificate_patch'] = (ROOT / 'setup/certificate_renewal.patch').read_text(encoding='utf-8')
     encoded = base64.b64encode(zlib.compress(json.dumps(bundle, sort_keys=True).encode(), 9)).decode('ascii')
     source = (ROOT / 'setup/bootstrap.py').read_text(encoding='utf-8')
     return source.replace("BUNDLE = ''", f"BUNDLE = {encoded!r}")

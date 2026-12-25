@@ -1121,6 +1121,8 @@ def main():
 
     # Only the supervised entrypoint can restart while retaining the listener.
     updates.start(restart if "_DODO_WORKER_FD" in os.environ else None)
+    from dodo.certificates import CertificateRenewal
+    CertificateRenewal(BASE_DIR, updates, os.environ).start()
     servicestore.start()
     for host, (identity, service) in HOST_ROUTES.items():
         if service is None and host == identity.workspace_host:

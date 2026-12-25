@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import hashlib
 import io
 from ipaddress import IPv4Address
@@ -11,6 +12,7 @@ from pathlib import Path
 import platform
 import re
 import socket
+import stat
 import subprocess
 import sys
 import tarfile
@@ -72,8 +74,8 @@ def domain_name(value):
     return domain
 
 
-def run(*arguments):
-    subprocess.run([str(arg) for arg in arguments], cwd=ROOT, check=True)
+def run(*arguments, env=None):
+    subprocess.run([str(arg) for arg in arguments], cwd=ROOT, check=True, env=env)
 
 
 def private_write(path, text):
@@ -122,7 +124,7 @@ def lego_binary():
     extension = 'zip' if system == 'windows' else 'tar.gz'
     archive_name = f'lego_v{LEGO_VERSION}_{system}_{arch}.{extension}'
     base = f'https://github.com/go-acme/lego/releases/download/v{LEGO_VERSION}/'
-    checksums = download(base + f'lego_v{LEGO_VERSION}_checksums.txt', 1024 * 1024).decode('ascii')
+    checksums = download(base + f'lego_{LEGO_VERSION}_checksums.txt', 1024 * 1024).decode('ascii')
     expected = next((line.split()[0] for line in checksums.splitlines()
                      if len(line.split()) == 2 and line.split()[1].lstrip('*') == archive_name), None)
     archive = download(base + archive_name, 128 * 1024 * 1024)
@@ -152,12 +154,15 @@ def lego_binary():
 def certificate_challenge():
     print('Certificate validation is separate from the DodoStack server port.\n'
           '1. DNS TXT record: works with only your chosen server port open, such as 8000.\n'
-          '2. HTTP: requires public port 80 during certificate issuance and renewal.')
-    method = number('Validation method', 1, 1, 2)
+          '2. HTTP: requires public port 80 during certificate issuance and renewal.\n'
+          '3. DuckDNS: automatically updates DNS TXT records using your DuckDNS token.')
+    method = number('Validation method', 1, 1, 3)
     if method == 1:
         print('Lego will show the DNS TXT record to add at your DNS provider, then wait for Enter.\n'
               'No inbound port 80 or 443 and no port forwarding are needed for DNS validation.')
         return ['--dns', 'manual']
+    if method == 3:
+        return ['--dns', 'duckdns']
     port = number('Local HTTP validation port (public port 80 must reach it)', 80, 1, 65535)
     check_port('0.0.0.0', port)
     return ['--http', '--http.port', f':{port}']
@@ -165,6 +170,25 @@ def certificate_challenge():
 
 class HTTPSDeclined(Exception):
     """Return to HTTPS choices without saving configuration."""
+
+
+def run_lego(arguments, *command, runner=None):
+    runner = run if runner is None else runner
+    if '--dns' in arguments and arguments[arguments.index('--dns') + 1] == 'duckdns':
+        token_file = ROOT / 'instance/setup-duckdns-token'
+        try:
+            info = token_file.lstat()
+        except FileNotFoundError:
+            raise ValueError('DuckDNS token is missing. Run setup/configure.py --configure-https to save it again.') from None
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+                or getattr(info, 'st_file_attributes', 0) & getattr(stat, 'FILE_ATTRIBUTE_REPARSE_POINT', 0)):
+            raise ValueError('The DuckDNS token must be a regular, single-link file.')
+        environment = os.environ.copy()
+        environment.pop('DUCKDNS_TOKEN', None)
+        environment['DUCKDNS_TOKEN_FILE'] = str(token_file.resolve())
+        runner(lego_binary(), *arguments, *command, env=environment)
+    else:
+        runner(lego_binary(), *arguments, *command)
 
 
 def https_certificate(domain):
@@ -179,17 +203,29 @@ def https_certificate(domain):
         print('Enter a valid email address.')
     if not yes("Do you accept the Let's Encrypt terms (https://letsencrypt.org/repository/)?"):
         raise HTTPSDeclined('Certificate terms declined. Choose the HTTPS settings again.')
+    if challenge == ['--dns', 'duckdns']:
+        print('Your DuckDNS token will be saved locally for issuance and renewal in instance/setup-duckdns-token.')
+        while True:
+            token = getpass.getpass('DuckDNS token (hidden): ').strip()
+            if token and not any(character.isspace() for character in token):
+                break
+            print('Enter a nonempty DuckDNS token without whitespace.')
+        private_write(ROOT / 'instance/setup-duckdns-token', token)
     arguments = ['--path', 'instance/lego', '--email', email, *domains,
                  *challenge, '--accept-tos']
-    run(lego_binary(), *arguments, 'run')
+    run_lego(arguments, 'run')
     certificate = f'instance/lego/certificates/{domain}.crt'
     key = f'instance/lego/certificates/{domain}.key'
     import ssl
     ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER).load_cert_chain(ROOT / certificate, ROOT / key)
     (ROOT / key).chmod(0o600)
     private_write(ROOT / 'instance/setup-https.json', json.dumps(arguments))
-    print('To renew: run setup/configure.py --renew-https with the .venv Python, then restart DodoStack.\n'
-          'DNS validation may ask you to update a TXT record again. HTTP validation needs public port 80.\n'
+    if challenge == ['--dns', 'duckdns']:
+        print('DodoStack will automatically renew this DuckDNS certificate while running,\n'
+              'then briefly restart to load it. Keep the saved token file private.')
+    print('To renew manually: run setup/configure.py --renew-https with the .venv Python, then restart DodoStack.\n'
+          'Manual DNS validation may ask for a new TXT record; DuckDNS reuses your saved token.\n'
+          'HTTP validation needs public port 80.\n'
           'Service subdomains also need DNS records pointing to this server.')
     return certificate, key
 
@@ -392,7 +428,7 @@ def main(argv=None):
         if '--http' in arguments:
             port = int(arguments[arguments.index('--http.port') + 1].lstrip(':')) if '--http.port' in arguments else 80
             check_port('0.0.0.0', port)
-        run(lego_binary(), *arguments, 'renew', '--days', '30')
+        run_lego(arguments, 'renew', '--days', '30')
         print('Certificate checked/renewed. Restart DodoStack to load it.')
         return 0
     venv = ROOT / '.venv'
