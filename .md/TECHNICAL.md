@@ -474,8 +474,10 @@ restarts, including when TLS is enabled. During installation and startup,
 workspace and service requests receive a self-contained **Maintenance break**
 page with HTTP 503 and `Retry-After`; API requests receive JSON. Browser pages
 retry automatically. Existing requests are allowed up to five minutes to finish
-before installation; a timeout cancels the update. Changed `requirements.txt`
-is installed with the running Python environment before restart. Git, access
+before installation; a timeout cancels the update. Every actual workspace update
+upgrades pip in the running Python environment before checking and installing
+changed requirements. Setup also upgrades pip; ordinary `start.sh` / `start.bat`
+launches do not. Changed `requirements.txt` is installed with the running Python environment before restart. Git, access
 to SOURCE and package downloads, and write access to the checkout and `.venv`
 are required.
 
@@ -484,8 +486,8 @@ changes are rolled back when possible. A failed dependency installation can
 still require repairing the Python environment. If the updated application
 cannot start, the parent keeps the maintenance page available and logs the
 failure; repair the installation from the terminal and restart DodoStack.
-Dependency preflight failures restore source and end maintenance. Actual dependency
-installation failures trigger a restart of the restored installation; startup readiness
+Once pip upgrading has started, failures in pip upgrading, dependency preflight or
+installation trigger a restart of the restored installation; startup readiness
 checks still apply. Workspace update failures remain visible on the updates page after
 restart and automatic checks. An incomplete rollback or failed recovery restart requires
 manual repair and keeps maintenance active.

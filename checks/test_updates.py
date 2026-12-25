@@ -40,6 +40,17 @@ class UpdateTests(unittest.TestCase):
         self.source.start()
         self.addCleanup(self.source.stop)
         self.manager.restart = lambda: None
+        self.pip_commands = []
+        real_run = self.manager.run
+        def run_without_packages(args, **kwargs):
+            if args[:3] == [sys.executable, '-m', 'pip']:
+                self.pip_commands.append(args)
+                self.assertTrue(self.manager.maintenance)
+                return subprocess.CompletedProcess(args, 0, stdout='', stderr='')
+            return real_run(args, **kwargs)
+        runner = patch.object(self.manager, 'run', side_effect=run_without_packages)
+        runner.start()
+        self.addCleanup(runner.stop)
 
     def git(self, root, *args):
         return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.PIPE, text=True).strip()
@@ -97,6 +108,8 @@ class UpdateTests(unittest.TestCase):
         self.manager.restart = lambda: called.append(self.manager.maintenance)
         self.apply(target)
         self.assertEqual(called, [True])
+        self.assertEqual(self.pip_commands, [[sys.executable, '-m', 'pip', 'install', '--upgrade',
+                                              '--disable-pip-version-check', 'pip']])
         self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), target)
         self.assertEqual((self.local / ".env").read_text(), "SECRET=fixture")
         self.assertEqual((self.local / "instance" / "account.db").read_bytes(), b"local data")
@@ -113,6 +126,7 @@ class UpdateTests(unittest.TestCase):
                 self.assertEqual(path.read_text(), "LOCAL = True\n")
                 self.assertFalse(self.manager.maintenance)
                 self.assertIn("Local changes", self.manager.snapshot()["message"])
+                self.assertEqual(self.pip_commands, [])
                 if original is None:
                     path.unlink()
                 else:
@@ -152,14 +166,47 @@ class UpdateTests(unittest.TestCase):
         def run(args, **kwargs):
             if args[0] == sys.executable:
                 self.assertTrue(self.manager.maintenance)
+                if "--upgrade" in args:
+                    return original(args, **kwargs)
                 raise UpdateError("Dependency installation failed.")
             return original(args, **kwargs)
         with patch.object(self.manager, "run", side_effect=run):
             self.apply(target)
         self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), self.old)
-        self.assertFalse(self.manager.maintenance)
-        self.assertIn("Dependency", self.manager.snapshot()["message"])
+        self.assertTrue(self.manager.maintenance)
+        self.assertIn("restarting the previous installation", self.manager.snapshot()["message"])
         self.assertIn("previous DodoStack update failed", UpdateManager(self.local).snapshot()["last_error"])
+
+    def test_pip_upgrade_failure_restores_source_and_restarts(self):
+        target = self.advance()
+        original = self.manager.run
+        restarts = []
+        def run(args, **kwargs):
+            if args[:3] == [sys.executable, '-m', 'pip']:
+                self.assertIn('--upgrade', args)
+                self.assertTrue(self.manager.maintenance)
+                raise UpdateError('Pip upgrade failed.')
+            return original(args, **kwargs)
+        def restart():
+            self.assertTrue(self.manager.maintenance)
+            self.assertEqual(self.git(self.local, 'rev-parse', 'HEAD'), self.old)
+            restarts.append(True)
+        self.manager.restart = restart
+        with patch.object(self.manager, 'run', side_effect=run):
+            self.apply(target)
+        self.assertEqual(restarts, [True])
+        self.assertFalse(self.manager.operation.locked())
+        self.assertIn('restarting the previous installation', self.manager.snapshot()['message'])
+
+    def test_pip_upgrade_precedes_changed_requirements(self):
+        (self.remote / 'requirements.txt').write_text('# changed requirements\n')
+        target = self.advance()
+        self.apply(target)
+        self.assertEqual(self.git(self.local, 'rev-parse', 'HEAD'), target)
+        self.assertEqual([command[3:] for command in self.pip_commands], [
+            ['install', '--upgrade', '--disable-pip-version-check', 'pip'],
+            ['install', '--dry-run', '--disable-pip-version-check', '-r', 'requirements.txt'],
+            ['install', '--disable-pip-version-check', '-r', 'requirements.txt']])
 
     def test_partial_dependency_failure_restarts_restored_checkout(self):
         (self.remote / 'requirements.txt').write_text('fixture-package==0\n')
@@ -168,8 +215,8 @@ class UpdateTests(unittest.TestCase):
         restarts = []
         def run(args, **kwargs):
             if args[0] == sys.executable:
-                if '--dry-run' in args:
-                    return None
+                if '--dry-run' in args or '--upgrade' in args:
+                    return original(args, **kwargs)
                 raise UpdateError('Dependency installation failed.')
             return original(args, **kwargs)
         def restart():
@@ -288,6 +335,7 @@ class MaintenanceTests(unittest.TestCase):
             def git(root, *args):
                 return subprocess.check_output(["git", *args], cwd=root, stderr=subprocess.PIPE, text=True).strip()
             git(remote, "init", "-b", "main")
+            git(remote, "config", "gc.auto", "0")
             git(remote, "config", "user.name", "Fixture")
             git(remote, "config", "user.email", "fixture@example.invalid")
             asset = "static/update-version.txt"
@@ -306,7 +354,13 @@ class MaintenanceTests(unittest.TestCase):
                 port = reservation.getsockname()[1]
             env = {k: v for k, v in os.environ.items() if not k.startswith(("DODO_", "_DODO_"))
                    and k not in {"DATABASE_URL", "UPLOAD_FOLDER", "PYTHONPATH", "SOURCE"}}
-            env.update(DODO_HOST="127.0.0.1", DODO_PORT=str(port), DODO_SECRET_KEY="isolated-e2e-key", SOURCE=source_url)
+            shims = base / 'python-shims'
+            shims.mkdir()
+            (shims / 'pip.py').write_text("import sys\nfrom pathlib import Path\n"
+                "assert sys.argv[1:] == ['install', '--upgrade', '--disable-pip-version-check', 'pip']\n"
+                "Path('instance/pip-upgraded').write_text('fixture')\n")
+            env.update(DODO_HOST="127.0.0.1", DODO_PORT=str(port), DODO_SECRET_KEY="isolated-e2e-key",
+                       SOURCE=source_url, PYTHONPATH=str(shims))
             setup = subprocess.run([sys.executable, "-c", '''
 import json, time, server
 user = server.accounts.register('owner', 'strongfixturepassword', 'owner@example.com', birth_date='2000-01-01',
@@ -368,6 +422,7 @@ print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf
                     wait_for(ready)
                     self.assertIn(503, observed)
                     self.assertEqual(git(local, "rev-parse", "HEAD"), target)
+                    self.assertEqual((local / "instance/pip-upgraded").read_text(), "fixture")
                     status, body = call("/admin/updates")
                     self.assertEqual(status, 200)
                     self.assertIn(target.encode(), body)

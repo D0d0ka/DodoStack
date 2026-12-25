@@ -405,7 +405,7 @@ python.chmod(0o700)
         checkout.mkdir()
         copy_workspace(REPO, checkout, activate=False)
         subprocess.run(['git', 'init', '-q', str(checkout)], check=True)
-        for key, value in (('gc.auto', '0'), ('core.autocrlf', 'false')):
+        for key, value in (('gc.auto', '0'), ('gc.autoDetach', 'false'), ('core.autocrlf', 'false')):
             subprocess.run(['git', 'config', key, value], cwd=checkout, check=True)
         subprocess.run(['git', 'add', '.'], cwd=checkout, check=True)
         subprocess.run(['git', '-c', 'user.name=Setup fixture', '-c', 'user.email=setup@example.com',

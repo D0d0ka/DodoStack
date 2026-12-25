@@ -303,10 +303,14 @@ class UpdateManager:
             self.set_state(message="Installing update…")
             self.git("merge", "--ff-only", "--no-edit", "--no-overwrite-ignore", expected, timeout=120)
             merged = True
+            # pip mutates the shared environment too: recover through a fresh
+            # worker if its upgrade or a later dependency operation fails.
+            dependencies_started = True
+            self.run([sys.executable, "-m", "pip", "install", "--upgrade", "--disable-pip-version-check", "pip"],
+                     timeout=900)
             if self.git("diff", current, expected, "--", "requirements.txt"):
                 self.run([sys.executable, "-m", "pip", "install", "--dry-run", "--disable-pip-version-check", "-r", "requirements.txt"],
                          timeout=900)
-                dependencies_started = True
                 self.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-r", "requirements.txt"],
                          timeout=900)
             self.set_state(current=expected, current_subject=self.commit_subject(expected), commits=[], available=False,
