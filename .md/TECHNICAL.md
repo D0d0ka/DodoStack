@@ -26,7 +26,7 @@ On Windows, save [setup/setup.bat](../setup/setup.bat) and run
 have this checkout, use `sh setup/setup.sh` or
 `setup\setup.bat` from its root.
 The standalone script checks Python 3.11+ and Git, confirms the installation
-directory, clones DodoStack, offers Python 3.13.14 in `python/`, creates `.venv`
+directory (rejecting it returns to directory entry), clones DodoStack, offers Python 3.13.14 in `python/`, creates `.venv`
 and installs the requirements. The initial setup launcher still requires an existing
 Python 3.11+ with SSL, SQLite and venv support. Declining the download uses that
 interpreter. On Linux/macOS, the optional installation downloads the official
@@ -34,8 +34,14 @@ source archive, checks its pinned SHA-256, and runs `configure`, parallel `make`
 and `make install` with the project-local prefix and ensurepip enabled. Install
 make, a C compiler and development headers for OpenSSL, SQLite and zlib first
 (for example, the corresponding development packages from your OS). On macOS,
-install Xcode Command Line Tools (`xcode-select --install`) and Homebrew packages
-with `brew install openssl@3 sqlite zlib pkgconf`. Setup locates these keg-only
+setup checks Xcode Command Line Tools and offers to open Apple's installer when
+missing. Finish that installation before continuing, or type `back` to return to
+the Python choice. If Homebrew is absent, setup offers to download and run its
+[official installer](https://brew.sh/), which can request your macOS password.
+It then lists missing `openssl@3`, `sqlite`, `zlib` and `pkgconf` packages and asks
+before running `brew install` for those packages only. Declining any prerequisite
+returns to the Python choice, where you can select the external interpreter.
+Setup rechecks dependencies after installation and locates these keg-only
 libraries with `brew --prefix`, sets compiler/linker/pkg-config paths and passes
 `--with-openssl` and `--with-openssl-rpath=auto` to configure. Custom toolchains may
 set `DODO_OPENSSL_PREFIX` and their own `CPPFLAGS`, `LDFLAGS`, `PKG_CONFIG_PATH`.
@@ -74,6 +80,11 @@ It then offers a `.bak` restore or asks for network access, an available server
 port, a domain (for network access), optional HTTPS and minimum password length.
 It prints a first-account start code and runs the server in the foreground;
 Ctrl+C stops it. Existing configuration is never overwritten by fresh setup.
+Only declining the initial DodoStack installation question exits normally.
+Declining a directory confirmation returns to directory entry; declining certificate
+terms returns to HTTPS choices. Other optional yes/no choices retain their meaning
+(for example, no HTTPS continues with HTTP). Invalid answers are asked again.
+Ctrl+C or end-of-input still interrupts setup.
 The server port and enabling HTTPS are separate questions; selecting HTTPS never
 changes the chosen port.
 

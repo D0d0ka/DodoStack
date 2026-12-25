@@ -184,7 +184,7 @@ elif len(sys.argv) == 2 and sys.argv[1].endswith('configure.py'):
 
     def test_macos_homebrew_dependencies_are_passed_to_configure(self):
         prefixes = {}
-        for formula, header in (('openssl@3', 'openssl/ssl.h'), ('sqlite', 'sqlite3.h'), ('zlib', 'zlib.h')):
+        for formula, header in (('openssl@3', 'openssl/ssl.h'), ('sqlite', 'sqlite3.h'), ('zlib', 'zlib.h'), ('pkgconf', '../bin/pkg-config')):
             prefix = self.root / ('brew libs ' + formula)
             path = prefix / 'include' / header
             path.parent.mkdir(parents=True)
@@ -193,7 +193,7 @@ elif len(sys.argv) == 2 and sys.argv[1].endswith('configure.py'):
         def run(command, **kwargs):
             return SimpleNamespace(returncode=0, stdout=str(prefixes[command[-1]]) + '\n')
         with patch.object(runtime.platform, 'system', return_value='Darwin'), \
-                patch.object(runtime.shutil, 'which', return_value='/fixture/brew'), \
+                patch.object(runtime, 'macos_tools', return_value='/fixture/brew'), \
                 patch.object(runtime.subprocess, 'run', side_effect=run), \
                 patch.dict(os.environ, {'DODO_OPENSSL_PREFIX': '', 'CPPFLAGS': '-DFIXTURE',
                                        'LDFLAGS': '-Wl,fixture', 'PKG_CONFIG_PATH': '/custom/pkgconfig'}):
@@ -207,23 +207,22 @@ elif len(sys.argv) == 2 and sys.argv[1].endswith('configure.py'):
             self.assertTrue(environment['PKG_CONFIG_PATH'].endswith('/custom/pkgconfig'))
             self.assertEqual(os.environ['CPPFLAGS'], '-DFIXTURE')
 
-    def test_missing_macos_dependencies_fail_before_download(self):
+    def test_declining_macos_tools_prevents_download(self):
         with patch.dict(os.environ, {'DODO_OPENSSL_PREFIX': ''}), \
                 patch.object(runtime.platform, 'system', return_value='Darwin'), \
-                patch.object(runtime.shutil, 'which', return_value=None), \
+                patch.object(runtime, 'macos_tools', side_effect=runtime.BackToPythonChoice('declined')), \
                 patch.object(runtime, 'download') as download:
-            with self.assertRaisesRegex(ValueError, 'brew install openssl@3 sqlite zlib pkgconf'):
+            with self.assertRaises(runtime.BackToPythonChoice):
                 runtime.install(self.root)
         download.assert_not_called()
         self.assertFalse((self.root / 'python').exists())
 
-    def test_missing_brew_formula_is_reported_before_build(self):
-        with patch.dict(os.environ, {'DODO_OPENSSL_PREFIX': ''}), \
-                patch.object(runtime.platform, 'system', return_value='Darwin'), \
-                patch.object(runtime.shutil, 'which', return_value='/fixture/brew'), \
-                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stdout='')):
-            with self.assertRaisesRegex(ValueError, 'brew install'):
-                runtime.build_configuration()
+    def test_missing_brew_formula_can_be_declined_without_installing(self):
+        with patch('builtins.input', return_value='no'), \
+                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stdout='')) as run:
+            with self.assertRaises(runtime.BackToPythonChoice):
+                runtime.macos_libraries('/fixture/brew')
+        self.assertTrue(all(call.args[0][1] == '--prefix' for call in run.call_args_list))
 
     def test_custom_openssl_prefix_works_without_homebrew(self):
         header = self.root / 'include/openssl/ssl.h'
@@ -257,3 +256,71 @@ elif len(sys.argv) == 2 and sys.argv[1].endswith('configure.py'):
         self.assertEqual(len(run.call_args_list), 2)
         self.assertFalse(any(call.args[0] == ['make', 'install'] for call in run.call_args_list))
         self.assertFalse((self.root / 'python').exists())
+
+    def test_declining_prerequisites_returns_to_python_selection(self):
+        with patch.dict(os.environ, {'DODO_PYTHON': ''}), \
+                patch('builtins.input', side_effect=['yes', 'no']), \
+                patch.object(runtime, 'install', side_effect=runtime.BackToPythonChoice('declined')) as install, \
+                patch.object(runtime, 'validate', return_value=sys.executable):
+            self.assertEqual(runtime.choose(self.root), sys.executable)
+        install.assert_called_once()
+
+    def test_only_missing_macos_packages_are_installed_and_rechecked(self):
+        for formula, relative in (('openssl@3', 'include/openssl/ssl.h'), ('sqlite', 'include/sqlite3.h')):
+            path = self.root / formula / relative
+            path.parent.mkdir(parents=True)
+            path.touch()
+        def run(command, **kwargs):
+            if command[1] == '--prefix':
+                return SimpleNamespace(returncode=0, stdout=str(self.root / command[2]))
+            self.assertEqual(command, ['/fixture/brew', 'install', 'zlib', 'pkgconf'])
+            for formula, relative in (('zlib', 'include/zlib.h'), ('pkgconf', 'bin/pkg-config')):
+                path = self.root / formula / relative
+                path.parent.mkdir(parents=True)
+                path.touch()
+            return SimpleNamespace(returncode=0)
+        with patch('builtins.input', return_value='yes'), patch.object(runtime.subprocess, 'run', side_effect=run) as run:
+            prefixes = runtime.macos_libraries('/fixture/brew')
+        self.assertEqual(len(prefixes), 4)
+        self.assertEqual(len(run.call_args_list), 9)  # Four checks, install, four rechecks.
+
+    def test_homebrew_installation_requires_consent_and_uses_official_script(self):
+        with patch.object(runtime, 'find_brew', side_effect=[None, '/fixture/brew']), \
+                patch('builtins.input', return_value='yes'), \
+                patch.object(runtime, 'urlopen', return_value=io.BytesIO(b'# fixture installer')) as download, \
+                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+            self.assertEqual(runtime.macos_tools(), '/fixture/brew')
+        self.assertEqual(download.call_args.args[0], 'https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh')
+        self.assertEqual(run.call_args.args[0][0], '/bin/bash')
+        self.assertFalse(Path(run.call_args.args[0][1]).exists())
+        with patch.object(runtime, 'find_brew', return_value=None), \
+                patch('builtins.input', return_value='no'), patch.object(runtime, 'urlopen') as download, \
+                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(returncode=0)) as run:
+            with self.assertRaises(runtime.BackToPythonChoice):
+                runtime.macos_tools()
+        download.assert_not_called()
+        self.assertEqual(run.call_count, 1)  # Only the read-only xcode-select check.
+
+    def test_command_line_tools_installation_waits_for_recheck(self):
+        with patch.object(runtime, 'find_brew', return_value='/fixture/brew'), \
+                patch('builtins.input', side_effect=['yes', '']), \
+                patch.object(runtime.subprocess, 'run', side_effect=[SimpleNamespace(returncode=1),
+                            SimpleNamespace(returncode=0), SimpleNamespace(returncode=0)]) as run:
+            self.assertEqual(runtime.macos_tools(), '/fixture/brew')
+        self.assertEqual([call.args[0] for call in run.call_args_list], [
+            ['/usr/bin/xcode-select', '-p'], ['/usr/bin/xcode-select', '--install'], ['/usr/bin/xcode-select', '-p']])
+
+    def test_command_line_tools_decline_or_back_never_continues_build(self):
+        for answers in (['no'], ['yes', 'back']):
+            with self.subTest(answers=answers), patch('builtins.input', side_effect=answers), \
+                    patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(returncode=1)), \
+                    patch.object(runtime, 'find_brew') as brew:
+                if answers[0] == 'yes':
+                    # The installer launch succeeds, while the initial tools check fails.
+                    result = [SimpleNamespace(returncode=1), SimpleNamespace(returncode=0)]
+                else:
+                    result = [SimpleNamespace(returncode=1)]
+                with patch.object(runtime.subprocess, 'run', side_effect=result):
+                    with self.assertRaises(runtime.BackToPythonChoice):
+                        runtime.macos_tools()
+            brew.assert_not_called()

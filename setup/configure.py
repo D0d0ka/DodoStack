@@ -163,6 +163,10 @@ def certificate_challenge():
     return ['--http', '--http.port', f':{port}']
 
 
+class HTTPSDeclined(Exception):
+    """Return to HTTPS choices without saving configuration."""
+
+
 def https_certificate(domain):
     challenge = certificate_challenge()
     domains = ['--domains', domain]
@@ -174,7 +178,7 @@ def https_certificate(domain):
             break
         print('Enter a valid email address.')
     if not yes("Do you accept the Let's Encrypt terms (https://letsencrypt.org/repository/)?"):
-        raise ValueError('HTTPS setup cancelled; configuration was not saved.')
+        raise HTTPSDeclined('Certificate terms declined. Choose the HTTPS settings again.')
     arguments = ['--path', 'instance/lego', '--email', email, *domains,
                  *challenge, '--accept-tos']
     run(lego_binary(), *arguments, 'run')
@@ -230,18 +234,24 @@ def fresh_configuration():
                 workspace_hosts = address
             browser_host = address
             break
-    secure = yes('Enable HTTPS? (This does not change the server port.)')
-    if secure:
-        if not domain:
-            print('A publicly trusted certificate needs a domain you control; localhost is not eligible.')
-            while True:
-                try:
-                    domain = domain_name(input('Domain for the HTTPS certificate: '))
-                    browser_host = workspace_hosts = domain
-                    break
-                except (ValueError, UnicodeError) as error:
-                    print(error)
-        certificate, key = https_certificate(domain)
+    while True:
+        secure = yes('Enable HTTPS? (This does not change the server port.)')
+        if secure:
+            if not domain:
+                print('A publicly trusted certificate needs a domain you control; localhost is not eligible.')
+                while True:
+                    try:
+                        domain = domain_name(input('Domain for the HTTPS certificate: '))
+                        browser_host = workspace_hosts = domain
+                        break
+                    except (ValueError, UnicodeError) as error:
+                        print(error)
+            try:
+                certificate, key = https_certificate(domain)
+            except HTTPSDeclined as error:
+                print(error)
+                continue
+        break
     minimum = number('Minimum password length', 8, 1, 255)
     values = {
         'DODO_HOST': host, 'DODO_PORT': str(port), 'DODO_LOCALHOST_ENABLED': 'true',
@@ -364,10 +374,15 @@ def main(argv=None):
         original = env.read_text(encoding='utf-8')
         values = parse_environment(original)
         print('Stop DodoStack before continuing. This changes HTTPS settings and preserves the server port.')
-        if not yes('Is DodoStack stopped?'):
-            return 0
-        domain = domain_name(input('Domain for the HTTPS certificate: '))
-        certificate, key = https_certificate(domain)
+        while not yes('Is DodoStack stopped?'):
+            print('Stop DodoStack before continuing. Press Ctrl+C to leave setup.')
+        while True:
+            try:
+                domain = domain_name(input('Domain for the HTTPS certificate: '))
+                certificate, key = https_certificate(domain)
+                break
+            except (HTTPSDeclined, ValueError, UnicodeError) as error:
+                print(error)
         hosts = values.get('DODO_WORKSPACE_HOSTS', '')
         if domain not in {entry.removeprefix('https://').split(':')[0].split('=')[-1] for entry in hosts.split(',')}:
             hosts = ','.join(filter(None, (hosts, domain)))
@@ -392,9 +407,11 @@ def main(argv=None):
         return subprocess.call([str(python), str(Path(__file__).resolve())], cwd=ROOT)
     run(sys.executable, '-m', 'pip', 'install', '-r', 'requirements.txt')
     if yes('Restore a previous DodoStack .bak backup?'):
-        backup = Path(input('Full path to a trusted .bak file: ').strip()).expanduser().resolve()
-        if backup.suffix.lower() != '.bak' or not backup.is_file():
-            raise ValueError('Enter the path to an existing .bak file.')
+        while True:
+            backup = Path(input('Full path to a trusted .bak file: ').strip()).expanduser().resolve()
+            if backup.suffix.lower() == '.bak' and backup.is_file():
+                break
+            print('Enter the path to an existing .bak file.')
         if (ROOT / '.env').exists() or (ROOT / 'instance/accounts.sqlite3').exists():
             raise ValueError('Setup only restores into a fresh installation. To restore an existing installation, stop the server and use data.py restore_backup.')
         restore(backup)

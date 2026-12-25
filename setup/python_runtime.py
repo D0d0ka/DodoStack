@@ -55,6 +55,84 @@ def download(name, destination, checksum):
         raise
 
 
+class BackToPythonChoice(Exception):
+    """The user declined a prerequisite or wants to change the runtime choice."""
+
+
+def confirm(prompt):
+    while True:
+        answer = input(prompt + ' [yes/No] ').strip().lower()
+        if answer in {'y', 'yes'}:
+            return True
+        if answer in {'', 'n', 'no'}:
+            return False
+        print('Please answer yes or no.')
+
+
+def find_brew():
+    executable = shutil.which('brew')
+    if executable:
+        return executable
+    # A newly installed Homebrew is not necessarily on this process's PATH.
+    candidates = ('/opt/homebrew/bin/brew', '/usr/local/bin/brew')
+    for candidate in candidates:
+        if os.access(candidate, os.X_OK):
+            return candidate
+    return None
+
+
+def macos_tools():
+    while subprocess.run(['/usr/bin/xcode-select', '-p'], capture_output=True, text=True).returncode:
+        if not confirm('Xcode Command Line Tools are missing. Open the Apple installer (xcode-select --install)?'):
+            raise BackToPythonChoice('Command Line Tools installation declined.')
+        subprocess.run(['/usr/bin/xcode-select', '--install'], check=True)
+        answer = input('Finish the Apple installation, then press Enter to recheck (or type back): ').strip().lower()
+        if answer == 'back':
+            raise BackToPythonChoice('Returned from Command Line Tools installation.')
+    brew = find_brew()
+    if brew:
+        return brew
+    url = 'https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh'
+    print(f'Homebrew is missing. Official installer: {url}')
+    if not confirm('Download and run the Homebrew installer? It may request your macOS password'):
+        raise BackToPythonChoice('Homebrew installation declined.')
+    with tempfile.TemporaryDirectory(prefix='dodo-homebrew-') as temporary:
+        script = Path(temporary) / 'install.sh'
+        with urlopen(url, timeout=60) as response:
+            content = response.read(1024 * 1024 + 1)
+        if not content or len(content) > 1024 * 1024:
+            raise ValueError('Invalid Homebrew installer download.')
+        script.write_bytes(content)
+        subprocess.run(['/bin/bash', str(script)], check=True)
+    brew = find_brew()
+    if not brew:
+        raise ValueError('Homebrew was not found after installation. Check its installer output and retry.')
+    return brew
+
+
+def macos_libraries(brew):
+    requirements = (('openssl@3', 'include/openssl/ssl.h'), ('sqlite', 'include/sqlite3.h'),
+                    ('zlib', 'include/zlib.h'), ('pkgconf', 'bin/pkg-config'))
+    while True:
+        prefixes = []
+        missing = []
+        for formula, relative in requirements:
+            result = subprocess.run([brew, '--prefix', formula], capture_output=True, text=True)
+            location = result.stdout.strip()
+            prefix = Path(location)
+            if result.returncode or not prefix.is_absolute() or not (prefix / relative).is_file():
+                missing.append(formula)
+            else:
+                prefixes.append(prefix)
+        if not missing:
+            return prefixes
+        print('Missing macOS build dependencies: ' + ', '.join(missing))
+        if not confirm('Install them with brew install ' + ' '.join(missing) + '?'):
+            raise BackToPythonChoice('Dependency installation declined.')
+        subprocess.run([brew, 'install', *missing], check=True)
+        # Recheck real files: a successful package-manager exit is not enough.
+
+
 def build_configuration():
     """Find keg-only macOS dependencies without changing the parent environment."""
     environment = os.environ.copy()
@@ -67,25 +145,12 @@ def build_configuration():
         options += [f'--with-openssl={prefix}', '--with-openssl-rpath=auto']
     if platform.system() != 'Darwin':
         return options, environment
-    guidance = ('macOS Python builds need OpenSSL, SQLite and zlib development files. '
-                'Install Xcode Command Line Tools (xcode-select --install), then run '
-                'brew install openssl@3 sqlite zlib pkgconf and retry. '
-                'For custom dependencies, set DODO_OPENSSL_PREFIX plus CPPFLAGS, '
-                'LDFLAGS and PKG_CONFIG_PATH, or choose an external Python.')
     if openssl:
         # A custom toolchain owns its other dependency flags too.
         return options, environment
-    brew = shutil.which('brew')
-    if not brew:
-        raise ValueError(guidance)
-    prefixes = []
-    for formula, header in (('openssl@3', 'openssl/ssl.h'), ('sqlite', 'sqlite3.h'), ('zlib', 'zlib.h')):
-        result = subprocess.run([brew, '--prefix', formula], capture_output=True, text=True)
-        location = result.stdout.strip()
-        prefix = Path(location)
-        if result.returncode or not prefix.is_absolute() or not (prefix / 'include' / header).is_file():
-            raise ValueError(guidance)
-        prefixes.append(prefix)
+    brew = macos_tools()
+    prefixes = macos_libraries(brew)
+    environment['PATH'] = str(Path(brew).parent) + os.pathsep + environment.get('PATH', '')
     options += [f'--with-openssl={prefixes[0]}', '--with-openssl-rpath=auto']
     # pkg-config is optional: compiler/linker flags also support hosts without it.
     # Quote paths for configure/make while retaining the user's original flags.
@@ -166,10 +231,15 @@ def choose(root):
         if not resolved:
             raise ValueError('DODO_PYTHON must name an executable Python 3.11+ interpreter.')
         return validate(Path(resolved).resolve())
-    print(f'Optional: install Python {VERSION} inside {root}/python.\n'
-          'POSIX builds require make, a C compiler, OpenSSL, SQLite and zlib development headers.\n'
-          'Choose no to use the current external Python. Existing .venv environments are preserved.', flush=True)
-    answer = input(f'Download and install project-local Python {VERSION}? [yes/No] ').strip().lower()
-    if answer in {'y', 'yes'}:
-        return install(root)
-    return validate(sys.executable)
+    while True:
+        print(f'Optional: install Python {VERSION} inside {root}/python.\n'
+              'POSIX builds require make, a C compiler, OpenSSL, SQLite and zlib development headers.\n'
+              'Choose no to use the current external Python. Existing .venv environments are preserved.', flush=True)
+        if not confirm(f'Download and install project-local Python {VERSION}?'):
+            return validate(sys.executable)
+        try:
+            return install(root)
+        except BackToPythonChoice as error:
+            print(f'{error} Returning to the Python selection.')
+        except (OSError, ValueError, subprocess.CalledProcessError) as error:
+            print(f'Local Python setup failed: {error}\nReturning to the Python selection.')

@@ -149,6 +149,23 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(values['DODO_HTTPS'], 'true')
         self.assertEqual(values['DODO_WORKSPACE_HOSTS'], 'dodo.example.com')
 
+    def test_declining_certificate_terms_returns_to_https_choice(self):
+        with patch('builtins.input', side_effect=['no', '8000', 'yes', 'dodo.example.com',
+                                                 '1', 'no', 'owner@example.com', 'no', 'no', '8']), \
+                patch.object(setup, 'check_port'), patch.object(setup, 'lego_binary') as lego:
+            self.assertEqual(setup.fresh_configuration(), 'http://dodo.example.com:8000')
+        lego.assert_not_called()
+        self.assertEqual(dotenv_values(self.root / '.env')['DODO_HTTPS'], 'false')
+
+    def test_not_stopped_answer_reasks_before_https_changes(self):
+        original_directory = Path.cwd()
+        self.addCleanup(os.chdir, original_directory)
+        (self.root / '.env').write_text('DODO_PORT=8000\nDODO_HTTPS=false\n')
+        with patch('builtins.input', side_effect=['no', 'yes', 'dodo.example.com']), \
+                patch.object(setup, 'https_certificate', return_value=('cert.pem', 'key.pem')):
+            self.assertEqual(setup.main(['--configure-https']), 0)
+        self.assertEqual(dotenv_values(self.root / '.env')['DODO_HTTPS'], 'true')
+
     def test_dns_https_and_renewal_do_not_require_port_80_or_443(self):
         original_directory = Path.cwd()
         self.addCleanup(os.chdir, original_directory)
@@ -283,7 +300,7 @@ class InstallerTests(unittest.TestCase):
     @unittest.skipIf(os.name == 'nt', 'POSIX standalone launcher')
     def test_standalone_shell_can_decline_without_python_git_or_mutations(self):
         result = subprocess.run(['/bin/sh', str(REPO / 'setup/setup.sh')], cwd=self.root,
-                                input='no\n', text=True, capture_output=True, env={'PATH': ''})
+                                input='maybe\nno\n', text=True, capture_output=True, env={'PATH': ''})
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(list(self.root.iterdir()), [self.root / '.env.example'])
 
@@ -364,10 +381,11 @@ python.chmod(0o700)
                 python.chmod(0o700)
             with self.subTest(existing_checkout=existing):
                 result = subprocess.run(['/bin/sh', str(standalone)], cwd=self.root,
-                                        input=f'yes\n{destination}\nyes\nno\nno\n{port}\nno\n8\n', text=True, capture_output=True,
+                                        input=f'yes\n{self.root / "rejected directory"}\nno\n{destination}\nyes\nno\nno\n{port}\nno\n8\n', text=True, capture_output=True,
                                         env={**os.environ, 'PATH': str(bin_path)}, timeout=60)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertTrue((destination / 'setup-ran').is_file())
+                self.assertFalse((self.root / 'rejected directory').exists())
                 self.assertIn('Start code:', result.stdout)
                 if existing:
                     self.assertIn('Using the existing DodoStack checkout', result.stdout)
@@ -383,11 +401,11 @@ python.chmod(0o700)
         source = (REPO / 'setup/setup.bat').read_text(encoding='utf-8').split('# DODO_PYTHON_PAYLOAD\n', 1)[1]
         namespace = {'__name__': 'fixture_windows_setup'}
         exec(compile(source, '<trusted batch payload>', 'exec'), namespace)
-        with patch('builtins.input', return_value='no'), patch('subprocess.run') as run:
+        with patch('builtins.input', side_effect=['maybe', 'no']), patch('subprocess.run') as run:
             self.assertEqual(namespace['windows_main'](), 0)
         run.assert_not_called()
         destination = self.root / 'Windows installation with spaces'
-        with patch('builtins.input', side_effect=['yes', str(destination), 'yes']), \
+        with patch('builtins.input', side_effect=['yes', str(self.root / 'rejected directory'), 'no', str(destination), 'yes']), \
                 patch('subprocess.run') as run, patch('subprocess.call', return_value=0) as call, \
                 patch('shutil.which', return_value='git'):
             installer = Mock()
