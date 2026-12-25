@@ -69,6 +69,7 @@ class PythonRuntimeTests(unittest.TestCase):
                 member = tarfile.TarInfo('Python-3.13.14/configure')
                 archive.addfile(member, io.BytesIO())
         with patch.object(runtime, 'download', side_effect=download), \
+                patch.object(runtime, 'build_configuration', return_value=([], {})), \
                 patch.object(runtime.shutil, 'which', return_value='fixture-tool'), \
                 patch.object(runtime.subprocess, 'run') as run, \
                 patch.object(runtime.os, 'cpu_count', return_value=3), \
@@ -79,7 +80,9 @@ class PythonRuntimeTests(unittest.TestCase):
                                     ['make', '-j3'], ['make', 'install']])
         self.assertTrue(all(call.kwargs['cwd'].name == 'Python-3.13.14' for call in run.call_args_list))
         self.assertEqual(list((self.root / 'python-build').iterdir()), [])
-        validate.assert_called_once_with(self.root / 'python/bin/python3', exact=True)
+        self.assertEqual(validate.call_count, 2)
+        self.assertEqual(validate.call_args_list[0].args[0].name, 'python')
+        validate.assert_called_with(self.root / 'python/bin/python3', exact=True)
 
     @unittest.skipIf(os.name == 'nt', 'POSIX build path')
     def test_unsafe_source_archive_never_builds(self):
@@ -87,6 +90,7 @@ class PythonRuntimeTests(unittest.TestCase):
             with tarfile.open(destination, 'w:gz') as archive:
                 archive.addfile(tarfile.TarInfo('../outside'), io.BytesIO())
         with patch.object(runtime, 'download', side_effect=download), \
+                patch.object(runtime, 'build_configuration', return_value=([], {})), \
                 patch.object(runtime.shutil, 'which', return_value='fixture-tool'), \
                 patch.object(runtime.subprocess, 'run') as run:
             with self.assertRaisesRegex(ValueError, 'Unsafe'):
@@ -177,3 +181,79 @@ elif len(sys.argv) == 2 and sys.argv[1].endswith('configure.py'):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertEqual((self.root / 'configured').read_text(), 'external environment')
         self.assertNotIn('Download and install', result.stdout)
+
+    def test_macos_homebrew_dependencies_are_passed_to_configure(self):
+        prefixes = {}
+        for formula, header in (('openssl@3', 'openssl/ssl.h'), ('sqlite', 'sqlite3.h'), ('zlib', 'zlib.h')):
+            prefix = self.root / ('brew libs ' + formula)
+            path = prefix / 'include' / header
+            path.parent.mkdir(parents=True)
+            path.touch()
+            prefixes[formula] = prefix
+        def run(command, **kwargs):
+            return SimpleNamespace(returncode=0, stdout=str(prefixes[command[-1]]) + '\n')
+        with patch.object(runtime.platform, 'system', return_value='Darwin'), \
+                patch.object(runtime.shutil, 'which', return_value='/fixture/brew'), \
+                patch.object(runtime.subprocess, 'run', side_effect=run), \
+                patch.dict(os.environ, {'DODO_OPENSSL_PREFIX': '', 'CPPFLAGS': '-DFIXTURE',
+                                       'LDFLAGS': '-Wl,fixture', 'PKG_CONFIG_PATH': '/custom/pkgconfig'}):
+            options, environment = runtime.build_configuration()
+            self.assertIn(f'--with-openssl={prefixes["openssl@3"]}', options)
+            self.assertIn('--with-openssl-rpath=auto', options)
+            self.assertIn('-DFIXTURE', environment['CPPFLAGS'])
+            self.assertIn('-Wl,fixture', environment['LDFLAGS'])
+            self.assertIn(str(prefixes['sqlite'] / 'include'), environment['CPPFLAGS'])
+            self.assertIn(str(prefixes['zlib'] / 'lib'), environment['LDFLAGS'])
+            self.assertTrue(environment['PKG_CONFIG_PATH'].endswith('/custom/pkgconfig'))
+            self.assertEqual(os.environ['CPPFLAGS'], '-DFIXTURE')
+
+    def test_missing_macos_dependencies_fail_before_download(self):
+        with patch.dict(os.environ, {'DODO_OPENSSL_PREFIX': ''}), \
+                patch.object(runtime.platform, 'system', return_value='Darwin'), \
+                patch.object(runtime.shutil, 'which', return_value=None), \
+                patch.object(runtime, 'download') as download:
+            with self.assertRaisesRegex(ValueError, 'brew install openssl@3 sqlite zlib pkgconf'):
+                runtime.install(self.root)
+        download.assert_not_called()
+        self.assertFalse((self.root / 'python').exists())
+
+    def test_missing_brew_formula_is_reported_before_build(self):
+        with patch.dict(os.environ, {'DODO_OPENSSL_PREFIX': ''}), \
+                patch.object(runtime.platform, 'system', return_value='Darwin'), \
+                patch.object(runtime.shutil, 'which', return_value='/fixture/brew'), \
+                patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(returncode=1, stdout='')):
+            with self.assertRaisesRegex(ValueError, 'brew install'):
+                runtime.build_configuration()
+
+    def test_custom_openssl_prefix_works_without_homebrew(self):
+        header = self.root / 'include/openssl/ssl.h'
+        header.parent.mkdir(parents=True)
+        header.touch()
+        with patch.dict(os.environ, {'DODO_OPENSSL_PREFIX': str(self.root)}), \
+                patch.object(runtime.platform, 'system', return_value='Darwin'), \
+                patch.object(runtime.shutil, 'which') as which:
+            options, environment = runtime.build_configuration()
+        self.assertIn(f'--with-openssl={self.root}', options)
+        which.assert_not_called()
+
+    def test_validation_reports_missing_ssl_without_raw_traceback(self):
+        with patch.object(runtime.subprocess, 'run', return_value=SimpleNamespace(returncode=1)) as run:
+            with self.assertRaisesRegex(ValueError, 'SSL.*move it aside'):
+                runtime.validate(self.root / 'python/bin/python3', exact=True)
+        self.assertTrue(run.call_args.kwargs['capture_output'])
+
+    @unittest.skipIf(os.name == 'nt', 'POSIX build path')
+    def test_missing_built_ssl_prevents_make_install(self):
+        def download(name, destination, checksum):
+            with tarfile.open(destination, 'w:gz') as archive:
+                archive.addfile(tarfile.TarInfo('Python-3.13.14/configure'), io.BytesIO())
+        with patch.object(runtime, 'build_configuration', return_value=([], {})), \
+                patch.object(runtime, 'download', side_effect=download), \
+                patch.object(runtime.shutil, 'which', return_value='fixture-tool'), \
+                patch.object(runtime.subprocess, 'run') as run, \
+                patch.object(runtime, 'validate', side_effect=ValueError('missing SSL')):
+            with self.assertRaisesRegex(ValueError, 'missing SSL'):
+                runtime.install(self.root)
+        self.assertEqual(len(run.call_args_list), 2)
+        self.assertFalse(any(call.args[0] == ['make', 'install'] for call in run.call_args_list))
+        self.assertFalse((self.root / 'python').exists())

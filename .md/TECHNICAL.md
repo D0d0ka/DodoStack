@@ -33,7 +33,14 @@ interpreter. On Linux/macOS, the optional installation downloads the official
 source archive, checks its pinned SHA-256, and runs `configure`, parallel `make`
 and `make install` with the project-local prefix and ensurepip enabled. Install
 make, a C compiler and development headers for OpenSSL, SQLite and zlib first
-(for example, the corresponding development packages from your OS). On Windows,
+(for example, the corresponding development packages from your OS). On macOS,
+install Xcode Command Line Tools (`xcode-select --install`) and Homebrew packages
+with `brew install openssl@3 sqlite zlib pkgconf`. Setup locates these keg-only
+libraries with `brew --prefix`, sets compiler/linker/pkg-config paths and passes
+`--with-openssl` and `--with-openssl-rpath=auto` to configure. Custom toolchains may
+set `DODO_OPENSSL_PREFIX` and their own `CPPFLAGS`, `LDFLAGS`, `PKG_CONFIG_PATH`.
+The built interpreter must pass SSL/SQLite/venv/ensurepip checks before `make install`.
+On Windows,
 it downloads the matching official installer, checks SHA-256 and installs into
 `python/` without changing PATH or requiring an all-users installation. Downloads
 and temporary builds stay under `python-build/`; temporary files are removed after
