@@ -664,11 +664,19 @@ Stale SQLite sidecars are removed when replacing an individual database.
 Replacement errors trigger rollback. Use a trusted backup and restart the
 workspace after a successful restore.
 
-Restore uses the installation's configured destinations. When using custom
-DodoTV or TLS paths, configure those destinations before restoring. If the
-archived `.env` files would redirect the application elsewhere, restore stops;
-set the relevant environment variables explicitly and keep them configured
-when starting the workspace.
+Restore uses the installation's configured destinations. If TLS paths are missing
+and the backup includes the root `.env`, restore recovers those settings using
+safe paths inside this checkout. Separate certificate/key entries go into
+`.setup-tls/`; certificates already backed up inside a restored data directory
+keep their location there (including `instance/lego/` for managed DuckDNS renewal).
+Restore rewrites only the missing TLS settings in the staged `.env`, so the files
+and their configuration are installed or rolled back together. No certificate
+issuance or DuckDNS token entry is needed for a restore.
+
+Explicit TLS destinations and custom DodoTV paths retain the destination checks:
+if archived `.env` files would redirect the application elsewhere, restore stops.
+Configure those destinations before restoring, or set the relevant environment
+variables explicitly and keep them configured when starting the workspace.
 
 Every discovered service must declare a `backup` object for the backup commands
 to run. Its `description` explains what is retained; `paths` lists files or

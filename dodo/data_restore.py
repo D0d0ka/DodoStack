@@ -1,6 +1,7 @@
 """Validate and restore an offline DodoStack ZIP backup without starting apps."""
 import argparse
 from contextlib import closing
+from io import StringIO
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -12,6 +13,9 @@ import sys
 import tempfile
 import zipfile
 import zlib
+
+from dotenv import dotenv_values
+from dotenv.parser import parse_stream
 
 from dodo.services import discover_services
 
@@ -195,6 +199,55 @@ def stage_root(archive, name, entries, spec, target, progress=None):
         raise
 
 
+def missing_tls_settings(root, archive, grouped, specs, config):
+    """Recover missing TLS destinations without trusting archived absolute paths.
+
+    Separate TLS members use a fixed local directory. Deduplicated TLS files
+    must be identifiable inside a restored, available data directory. Explicit
+    local settings retain the existing destination-consistency checks.
+    """
+    if '.env' not in grouped:
+        return {}
+    member = archive.getinfo('.env')
+    if member.file_size > 1024 * 1024:
+        raise ValueError('The backup .env file exceeds its size limit.')
+    archived = dotenv_values(stream=StringIO(archive.read(member).decode('utf-8')), interpolate=False)
+    relocated = {}
+    for name, spec in specs.items():
+        variable = spec.get('env')
+        if not name.startswith('__tls__/') or config.get(variable) or variable in os.environ:
+            continue
+        if name in grouped:
+            relocated[variable] = '.setup-tls/' + name.split('/')[-1]
+        elif archived.get(variable):
+            original = archived[variable].replace('\\', '/')
+            candidates = []
+            for owner, members in grouped.items():
+                if specs[owner]['kind'] != 'directory':
+                    continue
+                for entry in members:
+                    if not entry.is_dir() and (original == entry.filename or original.endswith('/' + entry.filename)):
+                        target = destination(root, specs[owner], config) / entry.filename[len(owner) + 1:]
+                        if target.is_relative_to(root):
+                            candidates.append(target.relative_to(root).as_posix())
+            if len(candidates) != 1:
+                raise ValueError(f'Cannot locate a backed-up TLS file for {variable}; configure its destination before restoring.')
+            relocated[variable] = candidates[0]
+    return relocated
+
+
+def rewrite_tls_settings(path, relocated):
+    # Preserve other settings/comments, including multiline assignments. Remove
+    # every old TLS assignment (also exported ones), then append the safe paths.
+    content = path.read_bytes().decode('utf-8')
+    newline = '\r\n' if '\r\n' in content else '\n'
+    content = ''.join(binding.original.string for binding in parse_stream(StringIO(content))
+                      if binding.key not in relocated)
+    path.write_bytes((content.rstrip('\r\n') + newline + ''.join(
+        f"{name}='{value.replace(chr(92), chr(92)*2).replace(chr(39), chr(92)+chr(39))}'{newline}"
+        for name, value in relocated.items())).encode('utf-8'))
+
+
 def restore_backup(root, source, config=None):
     root = Path(root).resolve()
     source = absolute_path(source)
@@ -212,6 +265,9 @@ def restore_backup(root, source, config=None):
                                                   installed_services=discover_services(root / 'services'))
             for service in sorted(skipped):
                 print(f'Skipping unavailable service data: {service}', file=sys.stderr)
+            relocated = missing_tls_settings(root, archive, grouped, specs, config) if check_configuration else {}
+            if relocated:
+                config = {**config, **{name: str(root / value) for name, value in relocated.items()}}
             targets = resolved_paths(root, specs, config)
             file_count = sum(not entry.is_dir() for entries in grouped.values() for entry in entries)
             with FileProgress('Extracting files', file_count) as progress:
@@ -224,6 +280,8 @@ def restore_backup(root, source, config=None):
                     if target.exists() and (specs[name]['kind'] == 'directory') != target.is_dir():
                         raise ValueError(f'Restore destination has the wrong type: {name}')
                     stages[name] = stage_root(archive, name, grouped[name], specs[name], target, progress)
+            if relocated:
+                rewrite_tls_settings(stages['.env'][1], relocated)
         if check_configuration:
             # Restoring .env must not silently redirect the app away from restored data.
             env_names = ['.env'] + [name for name, spec in specs.items()
@@ -231,6 +289,9 @@ def restore_backup(root, source, config=None):
             files = [stages[name][1] if name in stages else destination(root, specs[name], {})
                      for name in env_names]
             archived_config = configuration(root, files)
+            for variable, value in relocated.items():
+                if archived_config.get(variable) == value:
+                    archived_config[variable] = str(root / value)
             restored_targets = resolved_paths(root, specs, archived_config)
             for name in grouped:
                 if restored_targets[name] != targets[name]:
