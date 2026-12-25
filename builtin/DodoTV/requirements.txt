@@ -1,2 +1,4 @@
 -r ../../requirements.txt
-libtorrent>=2.0.11,<3
+# PyPI has no CPython 3.14+ builds. Keep normal service updates available there;
+# torrent operations load libtorrent lazily and explain how to enable support.
+libtorrent>=2.0.11,<3; python_version < "3.14"

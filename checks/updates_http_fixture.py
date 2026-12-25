@@ -1,6 +1,8 @@
 """Executed only inside a temporary source copy by test_updates.py."""
 import http.client
 import json
+from pathlib import Path
+import shutil
 from http.cookies import SimpleCookie
 import re
 import threading
@@ -45,14 +47,16 @@ def call(path, *, user=None, method="GET", form=None, host="localhost", headers=
 
 
 try:
-    assert call("/admin/updates")[2]["Location"] == "/login"
-    assert call("/admin/servicestore")[2]["Location"] == "/login"
+    assert call("/admin/updates")[2]["Location"] == "/signup"
+    assert call("/admin/servicestore")[2]["Location"] == "/signup"
     users = []
     for name in ("owner", "admin", "member"):
         users.append(server.accounts.register(name, "strongfixturepassword", name + "@example.com",
                      birth_date="2000-01-01", first_name="Test", last_name="Fixture", dmail_local=name,
                      approved=True, terms_version=server.accounts.current_terms()["id"]))
     owner, admin, member = users
+    assert call('/admin/updates')[2]['Location'] == '/login'
+    assert call('/admin/servicestore')[2]['Location'] == '/login'
     server.accounts.set_owner("owner")
     server.accounts.set_role(owner["id"], "admin", "admin", ["accounts"])
     for user in (admin, member):
@@ -205,6 +209,31 @@ try:
     assert call("/", method="HEAD")[1] == b""
     server.updates.maintenance = False
     assert call("/")[0] == 200
+    # A missing dependency must return real HTTP traffic to the old installation.
+    from dodo.servicestore import StoreError, source_revision
+    from dodo.services import discover_services
+    package = Path('builtin/recoveryfixture')
+    package.mkdir()
+    (package / 'app.py').write_text('app = None\n')
+    (package / 'logo.png').write_bytes(b'fixture')
+    (package / 'service.json').write_text(json.dumps(dict(
+        id='recoveryfixture', name='Recovery fixture', description='Recovery regression',
+        entrypoint='app:app', logo='logo.png',
+        backup=dict(description='Fixture data', paths=[dict(path='/data', kind='directory')]))))
+    shutil.copytree(package, Path('services/recoveryfixture'))
+    previous = discover_services(Path('services'))['recoveryfixture']
+    fingerprint = source_revision(previous)
+    (package / 'requirements.txt').write_text('fixture-unavailable==0\n')
+    expected = source_revision(discover_services(Path('builtin'))['recoveryfixture'])
+    server.updates.operation.acquire()
+    server.updates.maintenance = True
+    assert call('/')[0] == 503
+    with patch.object(server.servicestore, 'run', side_effect=StoreError('Dependency preflight failed.')):
+        server.servicestore.apply_update(previous, dict(kind='builtin', source='recoveryfixture'), expected, fingerprint)
+    assert call('/')[0] == 200
+    status, body, _ = call('/admin/servicestore', user=owner)
+    assert status == 200 and b'Dependency preflight failed.' in body
+    assert not server.updates.operation.locked()
     print("Update HTTP routes passed: owner access, CSRF, pinned version and all-service maintenance")
 finally:
     server.updates.maintenance = False

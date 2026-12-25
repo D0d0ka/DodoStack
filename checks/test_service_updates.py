@@ -386,8 +386,9 @@ class ServiceUpdateTests(unittest.TestCase):
         with patch.object(self.store, 'run', side_effect=fail_pip):
             self.apply_service_update()
         self.assertEqual((installed / 'app.py').read_text(), original)
-        self.assertTrue(self.updates.maintenance)
-        self.assertIn('maintenance remains active', self.store.snapshot()['message'])
+        self.assertFalse(self.updates.maintenance)
+        self.assertIn('Dependency fixture failure', self.store.snapshot()['message'])
+        self.assertIn('Dependency fixture failure', ServiceStore(self.root, self.updates).snapshot()['message'])
 
     def test_requirements_success_publishes_the_reviewed_update(self):
         source = self.service()
@@ -397,10 +398,35 @@ class ServiceUpdateTests(unittest.TestCase):
         self.store.check()
         with patch.object(self.store, 'run') as pip:
             self.apply_service_update()
-        pip.assert_called_once()
+        self.assertEqual(pip.call_count, 2)
+        self.assertIn('--dry-run', pip.call_args_list[0].args[0])
+        self.assertNotIn('--dry-run', pip.call_args_list[1].args[0])
         self.assertEqual(pip.call_args.args[0][1:4], ['-m', 'pip', 'install'])
         self.assertEqual((self.root / 'services/example/app.py').read_text(), 'UPDATED = True\n')
         self.assertTrue(self.updates.stopped.is_set())
+
+    def test_partial_pip_failure_restarts_restored_source_and_persists_error(self):
+        source = self.service()
+        self.install_builtin()
+        installed = self.root / 'services/example/app.py'
+        original = installed.read_bytes()
+        (source / 'requirements.txt').write_text('# changed\n')
+        (source / 'app.py').write_text('UPDATED = True\n')
+        self.store.check()
+        calls = []
+        def restart():
+            self.assertTrue(self.updates.maintenance)
+            self.assertEqual(installed.read_bytes(), original)
+            self.assertEqual(list(self.root.glob('.service-install-update-*')), [])
+            calls.append(True)
+        self.updates.restart = restart
+        with patch.object(self.store, 'run', side_effect=[None, StoreError('Dependency install failed.')]):
+            self.apply_service_update()
+        self.assertEqual(calls, [True])
+        self.assertFalse(self.updates.operation.locked())
+        restored = ServiceStore(self.root, UpdateManager(self.root))
+        self.assertIn('Dependency install failed', restored.snapshot()['message'])
+        self.assertFalse(restored.updates.maintenance)
 
     def test_status_write_failure_restores_source_and_version_metadata(self):
         source = self.service()
@@ -530,7 +556,7 @@ class ServiceUpdateTests(unittest.TestCase):
         self.assertIn('Failed: Second', self.store.snapshot()['message'])
         self.assertEqual(ServiceStore(self.root, self.updates).snapshot()['checks']['second']['status'], 'available')
 
-    def test_fatal_dependency_failure_stops_batch_and_retains_maintenance(self):
+    def test_partial_dependency_failure_stops_batch_and_restarts_restored_services(self):
         sources, _ = self.prepare_builtin_batch(names=('first', 'second', 'third'))
         (sources['second'] / 'requirements.txt').write_text('# fixture new dependency\n')
         self.store.check()
@@ -538,13 +564,30 @@ class ServiceUpdateTests(unittest.TestCase):
         restarted = []
         self.updates.restart = lambda: restarted.append(True)
         self.updates.operation.acquire()
-        with patch.object(self.store, 'run', side_effect=StoreError('Dependency fixture failure.')):
+        with patch.object(self.store, 'run', side_effect=[None, StoreError('Dependency fixture failure.')]):
             self.store.apply_updates(plan['operations'])
         self.assertTrue(self.updates.maintenance)
-        self.assertEqual(restarted, [])
+        self.assertEqual(restarted, [True])
         checks = self.store.snapshot()['checks']
         self.assertEqual([checks[name]['status'] for name in ('first', 'second', 'third')], ['current', 'available', 'available'])
         self.assertIn('Not attempted: 1', self.store.snapshot()['message'])
+        self.assertFalse(self.updates.operation.locked())
+
+    def test_dependency_preflight_failure_continues_other_service_updates(self):
+        sources, _ = self.prepare_builtin_batch(names=('first', 'second', 'third'))
+        (sources['second'] / 'requirements.txt').write_text('# new dependency\n')
+        self.store.check()
+        plan = self.store.update_all_plan()
+        restarted = []
+        self.updates.restart = lambda: restarted.append(True)
+        self.updates.operation.acquire()
+        with patch.object(self.store, 'run', side_effect=StoreError('Dependency preflight failed.')):
+            self.store.apply_updates(plan['operations'])
+        self.assertEqual(restarted, [True])
+        checks = self.store.snapshot()['checks']
+        self.assertEqual([checks[name]['status'] for name in ('first', 'second', 'third')],
+                         ['current', 'available', 'current'])
+        self.assertIn('Dependency preflight failed', self.store.snapshot()['message'])
         self.assertFalse(self.updates.operation.locked())
 
     def test_empty_or_stale_batch_is_rejected_and_legacy_blocks_are_ignored(self):

@@ -723,6 +723,7 @@ def admin_updates(state, tabs, token, *, username, message=""):
   <h1>DodoStack updates</h1>
   <section class="service-detail">
     {alert}<p role="status">{safe(state["message"])}</p>{blocked}
+    {'<p role="alert">' + safe(state['last_error']) + '</p>' if state.get('last_error') else ''}
     <dl class="update-versions"><dt>Current version</dt><dd><strong>{safe(state.get("current_subject") or "Commit title unavailable")}</strong><br><code>{safe(state["current"])}</code></dd>
     <dt>Latest version</dt><dd><strong>{safe(state.get("latest_subject") or "Not checked")}</strong><br><code>{safe(state["latest"] or 'Not checked')}</code></dd>
     <dt>Last check (UTC)</dt><dd>{safe(state["checked"])}</dd>

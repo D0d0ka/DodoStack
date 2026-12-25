@@ -317,8 +317,10 @@ Dependencies are installed from the service directory; bundled services may incl
 Installation shares a lock with workspace updates. Starting an installation immediately
 redirects to the HTTP 503 maintenance page, including while downloading and validating.
 Active requests finish before pip runs or source is activated. The maintenance page
-returns to the store after restart or a failed download/validation. A pip failure keeps maintenance active because the shared environment may
-be partly changed; repair `.venv` and restart from the terminal. A service that fails
+returns to the store after restart or a failed download/validation. Dependency resolution runs
+first with pip `--dry-run`; failures at this stage also leave maintenance immediately.
+If actual pip installation fails after potentially changing the shared environment, DodoStack
+restarts the restored installation once. A failure notice is preserved in the store. A service that fails
 during its marked startup step is automatically disabled; repair it and enable it again in the store.
 Installation never replaces an existing service or removes its records.
 
@@ -433,8 +435,11 @@ changes are rolled back when possible. A failed dependency installation can
 still require repairing the Python environment. If the updated application
 cannot start, the parent keeps the maintenance page available and logs the
 failure; repair the installation from the terminal and restart DodoStack.
-Dependency installation failures also keep maintenance enabled because pip may
-have changed part of the environment before failing.
+Dependency preflight failures restore source and end maintenance. Actual dependency
+installation failures trigger a restart of the restored installation; startup readiness
+checks still apply. Workspace update failures remain visible on the updates page after
+restart and automatic checks. An incomplete rollback or failed recovery restart requires
+manual repair and keeps maintenance active.
 Updates never publish changed terms automatically to an initialized account
 database; use **Admin → Terms and Conditions** for that.
 
@@ -872,8 +877,9 @@ with untracked files or detected local source edits stop the update for review.
 Source changes made after the version check also stop it.
 
 A source-write failure restores the files and version metadata already changed.
-A pip failure keeps maintenance active until the environment is repaired and the
-server restarted. An incomplete source rollback retains its `.service-install-update-*`
+A dependency preflight failure ends maintenance without changing the environment.
+An actual pip failure restarts the restored installation after cleanup and preserves
+the error notice. An incomplete source rollback retains its `.service-install-update-*`
 recovery directory and logs its name for trusted local recovery. Application startup
 failures retain the supervisor maintenance page, as with workspace updates.
 
@@ -897,8 +903,9 @@ Successful services immediately persist an **Up to date** result in memory and o
 disk, so they disappear from **Updates** without another network check. Startup
 also reconciles stale results left by older updaters with the installed version
 metadata. A source/check failure preserves that service and continues the rest;
-successful updates are retained. A dependency or rollback failure stops remaining
-work and keeps maintenance active for repair. The final message lists failures and
+successful updates are retained. A dependency preflight failure continues to the next service. An actual pip failure
+stops remaining work and restarts the restored installation; a rollback failure stops
+remaining work and retains maintenance for repair. The final message lists failures and
 services not attempted. Service data and activation settings are preserved.
 
 ### Passkeys and security keys

@@ -24,7 +24,9 @@ def libtorrent():
         import libtorrent as lt
         return lt
     except ImportError:
-        raise MediaError('Torrent support requires libtorrent. Install the Dodo TV service requirements and restart.') from None
+        raise MediaError('Torrent support requires libtorrent built for this Python version. '
+                         'Use Python 3.13 with the Dodo TV service requirements, or install a compatible '
+                         'libtorrent build, then restart. See the Dodo TV guide.') from None
 
 
 def magnet_uri(value):

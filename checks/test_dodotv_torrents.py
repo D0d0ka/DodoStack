@@ -1,5 +1,6 @@
 """Isolated torrent imports with stubbed peers; never contact public trackers."""
 import io
+import builtins
 from pathlib import Path
 import re
 import shutil
@@ -53,6 +54,29 @@ class Manifest:
 
 
 class TorrentManifestTests(unittest.TestCase):
+    def test_requirements_skip_unavailable_python314_binding(self):
+        from pip._vendor.packaging.requirements import Requirement
+        from pip._vendor.packaging.markers import default_environment
+        requirements = Path(__file__).resolve().parents[1] / 'builtin/DodoTV/requirements.txt'
+        dependency = next(Requirement(line) for line in requirements.read_text().splitlines()
+                          if line.startswith('libtorrent'))
+        for version, expected in [('3.12', True), ('3.13', True), ('3.14', False), ('3.15', False)]:
+            with self.subTest(version=version):
+                environment = dict(default_environment(), python_version=version)
+                self.assertEqual(dependency.marker.evaluate(environment), expected)
+
+    def test_missing_native_binding_has_actionable_fixed_error(self):
+        from builtin.DodoTV.app.utils.torrents import libtorrent
+        original_import = builtins.__import__
+        def missing(name, *args, **kwargs):
+            if name == 'libtorrent':
+                raise ImportError('private native loader details')
+            return original_import(name, *args, **kwargs)
+        with patch('builtins.__import__', side_effect=missing), self.assertRaises(MediaError) as error:
+            libtorrent()
+        self.assertIn('Python 3.13', str(error.exception))
+        self.assertNotIn('private native loader', str(error.exception))
+
     def test_archived_v1_v2_and_hybrid_torrents_keep_identity_trackers_and_magnet(self):
         try:
             import libtorrent as lt
@@ -571,6 +595,7 @@ class TorrentImportTests(unittest.TestCase):
         self.assertEqual(self.client.post(remove, headers=self.headers).status_code, 400)
         self.user = dict(self.owner, id=2)
         self.assertEqual(self.client.get(download).status_code, 404)
+
         self.assertEqual(self.client.post(remove, data={'confirm': 'delete-originals'}, headers=self.headers).status_code, 404)
         self.user = None
         self.assertEqual(self.client.get(download).status_code, 403)
@@ -597,6 +622,21 @@ class TorrentImportTests(unittest.TestCase):
         with self.app.app_context():
             self.assertEqual(db.session.get(Movie, movie_id).video_path, str(video_path.relative_to(self.root / 'uploads')))
         self.assertEqual(self.client.get(download).status_code, 404)
+
+    def test_missing_libtorrent_does_not_block_studio(self):
+        self.manager.engine_factory = TorrentEngine
+        original_import = builtins.__import__
+        def missing(name, *args, **kwargs):
+            if name == 'libtorrent':
+                raise ImportError('fixture missing native module')
+            return original_import(name, *args, **kwargs)
+        with patch('builtins.__import__', side_effect=missing):
+            self.assertEqual(self.client.get('/admin/movies/new').status_code, 200)
+            self.assertEqual(self.client.get('/admin/media').status_code, 200)
+            response = self.client.post('/admin/torrents', data={
+                'torrent_file': (io.BytesIO(b'fixture'), 'test.torrent')}, headers=self.headers)
+            self.assertEqual(response.status_code, 400)
+            self.assertIn('Python 3.13', response.json['error'])
 
 
 if __name__ == '__main__':

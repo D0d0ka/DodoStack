@@ -157,8 +157,43 @@ class UpdateTests(unittest.TestCase):
         with patch.object(self.manager, "run", side_effect=run):
             self.apply(target)
         self.assertEqual(self.git(self.local, "rev-parse", "HEAD"), self.old)
-        self.assertTrue(self.manager.maintenance)
+        self.assertFalse(self.manager.maintenance)
         self.assertIn("Dependency", self.manager.snapshot()["message"])
+        self.assertIn("previous DodoStack update failed", UpdateManager(self.local).snapshot()["last_error"])
+
+    def test_partial_dependency_failure_restarts_restored_checkout(self):
+        (self.remote / 'requirements.txt').write_text('fixture-package==0\n')
+        target = self.advance()
+        original = self.manager.run
+        restarts = []
+        def run(args, **kwargs):
+            if args[0] == sys.executable:
+                if '--dry-run' in args:
+                    return None
+                raise UpdateError('Dependency installation failed.')
+            return original(args, **kwargs)
+        def restart():
+            self.assertTrue(self.manager.maintenance)
+            self.assertEqual(self.git(self.local, 'rev-parse', 'HEAD'), self.old)
+            restarts.append(True)
+        self.manager.restart = restart
+        with patch.object(self.manager, 'run', side_effect=run):
+            self.apply(target)
+        self.assertEqual(restarts, [True])
+        self.assertFalse(self.manager.operation.locked())
+        fresh = UpdateManager(self.local)
+        self.assertFalse(fresh.maintenance)
+        self.assertIn('previous DodoStack update failed', fresh.snapshot()['last_error'])
+
+    def test_failed_restart_keeps_committed_source_and_reports_failure(self):
+        target = self.advance()
+        with patch.object(self.manager, 'restart', side_effect=RuntimeError('private restart error')):
+            self.apply(target)
+        self.assertEqual(self.git(self.local, 'rev-parse', 'HEAD'), target)
+        self.assertTrue(self.manager.maintenance)
+        self.assertIn('manually', self.manager.snapshot()['message'])
+        self.assertNotIn('private restart error', self.manager.snapshot()['message'])
+        self.assertFalse(self.manager.operation.locked())
 
     def test_network_failure_is_safe_and_does_not_leave_stale_install(self):
         self.advance()

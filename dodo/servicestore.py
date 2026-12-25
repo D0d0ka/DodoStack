@@ -845,6 +845,7 @@ class ServiceStore:
     def apply_updates(self, operations):
         completed, failed, failure_details = [], [], []
         keep_maintenance = False
+        recover_restart = False
         try:
             for number, (service, source, expected, fingerprint) in enumerate(operations, 1):
                 if self.updates.stopped.is_set():
@@ -856,6 +857,7 @@ class ServiceStore:
                 if not result['success']:
                     failure_details.append(f"{service.name}: {result.get('message', 'Update failed.')}")
                 if result['fatal']:
+                    recover_restart = result.get('recover_restart', False)
                     keep_maintenance = True
                     break
             pending = len(operations) - len(completed) - len(failed)
@@ -864,7 +866,7 @@ class ServiceStore:
                 message += ' Failed: ' + '; '.join(failure_details)
             if pending:
                 message += f' Not attempted: {pending}.'
-            if keep_maintenance:
+            if keep_maintenance and not recover_restart:
                 message += ' Repair the installation and restart DodoStack; maintenance remains active.'
             elif completed:
                 message += ' Service data and activation settings are preserved.'
@@ -873,7 +875,7 @@ class ServiceStore:
                 self.save_result(message)
             except OSError:
                 log.warning('Could not save bulk service update summary')
-            if completed and not keep_maintenance:
+            if (completed and not keep_maintenance) or recover_restart:
                 self.updates.stopped.set()
                 keep_maintenance = True
                 self.updates.restart()
@@ -990,6 +992,9 @@ class ServiceStore:
             new_requirements = package / 'requirements.txt'
             if new_requirements.is_file() and (not old_requirements.is_file()
                     or old_requirements.read_bytes() != new_requirements.read_bytes()):
+                self.set_state(message='Checking updated service requirements…')
+                self.run([sys.executable, '-m', 'pip', 'install', '--dry-run', '--disable-pip-version-check', '--no-input',
+                          '-r', str(new_requirements)], cwd=package, timeout=900)
                 dependencies_started = True
                 self.set_state(message='Installing updated service requirements…')
                 self.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', '--no-input',
@@ -1064,10 +1069,14 @@ class ServiceStore:
                 except OSError:
                     retain_recovery = True
             message = str(error) if isinstance(error, (StoreError, UpdateError)) else 'The service update failed. Inspect the installation and try again.'
-            if dependencies_started or retain_recovery:
+            if retain_recovery:
                 restarting = True
                 result['fatal'] = True
                 message += ' Repair the installation and restart DodoStack; maintenance remains active.'
+            elif dependencies_started:
+                restarting = True
+                result.update(fatal=True, recover_restart=True)
+                message += ' Source was restored. Restarting DodoStack to recover after the failed dependency installation.'
             if retain_recovery:
                 log.error('Service source rollback incomplete; recovery directory=%s', temporary.name)
             result['message'] = message
@@ -1083,13 +1092,17 @@ class ServiceStore:
                     remove_tree(temporary)
                 except OSError:
                     log.warning('Could not remove service update staging directory=%s', temporary.name)
-            if result['success'] and not batch:
+            if (result['success'] or result.get('recover_restart')) and not batch:
                 try:
                     self.updates.stopped.set()
                     self.updates.restart()
                 except Exception:
-                    result.update(success=False, fatal=True, message='Service source was updated, but restart failed. Restart DodoStack; maintenance remains active.')
+                    result.update(success=False, fatal=True, message='Automatic restart failed. Restart DodoStack manually; maintenance remains active.')
                     self.set_state(message=result['message'])
+                    try:
+                        self.save_result(result['message'])
+                    except OSError:
+                        pass
                     log.error('Service restart failed after committed update service=%s', previous.id)
             if not restarting and not batch:
                 with self.updates.requests:
@@ -1159,6 +1172,7 @@ class ServiceStore:
         previous_sources = None
         source_recorded = False
         restarting = False
+        recover_restart = False
         try:
             with tempfile.TemporaryDirectory(prefix='.service-install-', dir=self.root) as temporary:
                 stage = Path(temporary)
@@ -1207,6 +1221,9 @@ class ServiceStore:
                 self.set_state(message="Waiting for active requests before installing…")
                 self.updates.drain()
                 if requirements.is_file():
+                    self.set_state(message='Checking service requirements…')
+                    self.run([sys.executable, '-m', 'pip', 'install', '--dry-run', '--disable-pip-version-check',
+                              '--no-input', '-r', str(requirements)], cwd=package, timeout=900)
                     self.set_state(message="Installing service requirements…")
                     dependencies_started = True
                     self.run([sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check',
@@ -1248,10 +1265,10 @@ class ServiceStore:
             if rollback_failed:
                 restarting = True
                 message += ' Installation rollback needs repair; maintenance remains active.'
-            if dependencies_started:
-                # pip can partially change the shared environment even on failure.
+            if dependencies_started and not rollback_failed:
                 restarting = True
-                message += " Repair .venv and restart DodoStack; maintenance remains active."
+                recover_restart = True
+                message += ' Restarting the previous installation after the failed dependency installation.'
             self.set_state(message=message)
             log.error("Service installation failed type=%s: %s", type(error).__name__, message)
             try:
@@ -1259,6 +1276,17 @@ class ServiceStore:
             except OSError:
                 pass
         finally:
+            if recover_restart:
+                try:
+                    self.updates.stopped.set()
+                    self.updates.restart()
+                except Exception:
+                    message = 'Service installation failed and automatic recovery could not restart DodoStack. Restart manually; maintenance remains active.'
+                    self.set_state(message=message)
+                    try:
+                        self.save_result(message)
+                    except OSError:
+                        pass
             if not restarting:
                 with self.updates.requests:
                     self.updates.maintenance = False

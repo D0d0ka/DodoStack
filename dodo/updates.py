@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import logging
+import json
+import tempfile
 import os
 from pathlib import Path
 import re
@@ -51,7 +53,32 @@ class UpdateManager:
         self.thread = None
         self.offline = False
         self.state = dict(current="Unknown", current_subject="", latest="", latest_subject="", commits=[], checked="Never", available=False,
-                          busy=False, message="No update check has run yet.", blocked="")
+                          busy=False, message="No update check has run yet.", blocked="", last_error="")
+        try:
+            if json.loads((self.root / 'instance/update-result.json').read_text()) == {'failed': True}:
+                self.state['last_error'] = 'The previous DodoStack update failed. The requested update was not completed; check the current version before retrying.'
+        except (OSError, ValueError):
+            pass
+
+    def record_result(self, failed):
+        message = 'The previous DodoStack update failed. The requested update was not completed; check the current version before retrying.' if failed else ''
+        self.set_state(last_error=message)
+        directory = self.root / 'instance'
+        temporary = None
+        try:
+            directory.mkdir(exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode='w', dir=directory, prefix='.update-result-', delete=False) as stream:
+                temporary = Path(stream.name)
+                json.dump({'failed': bool(failed)}, stream)
+            os.replace(temporary, directory / 'update-result.json')
+        except OSError:
+            log.warning('Could not save update result')
+        finally:
+            if temporary is not None:
+                try:
+                    temporary.unlink(missing_ok=True)
+                except OSError:
+                    log.warning('Could not remove temporary update result')
 
     def snapshot(self):
         with self.lock:
@@ -257,6 +284,8 @@ class UpdateManager:
         merged = False
         dependencies_started = False
         restarting = False
+        recover_restart = False
+        committed = False
         try:
             self.check_locked()
             state = self.snapshot()
@@ -275,36 +304,48 @@ class UpdateManager:
             self.git("merge", "--ff-only", "--no-edit", "--no-overwrite-ignore", expected, timeout=120)
             merged = True
             if self.git("diff", current, expected, "--", "requirements.txt"):
+                self.run([sys.executable, "-m", "pip", "install", "--dry-run", "--disable-pip-version-check", "-r", "requirements.txt"],
+                         timeout=900)
                 dependencies_started = True
                 self.run([sys.executable, "-m", "pip", "install", "--disable-pip-version-check", "-r", "requirements.txt"],
                          timeout=900)
             self.set_state(current=expected, current_subject=self.commit_subject(expected), commits=[], available=False,
                            message="DodoStack updated." if self.offline else "Restarting DodoStack…")
             log.info("Installed DodoStack version=%s; restarting", expected)
+            self.record_result(False)
+            committed = True
             self.stopped.set()
             self.restart()
             restarting = True
-        except UpdateError as error:
-            if merged:
+        except Exception as error:
+            self.record_result(True)
+            if committed:
+                restarting = True
+            if merged and not committed:
                 try:
                     self.git("reset", "--keep", current)
                     log.warning("Restored DodoStack source version=%s after failed update", current)
-                except UpdateError:
+                except Exception:
                     log.error("Source rollback failed; manual repair is required")
                     # Do not expose a potentially inconsistent installation.
                     restarting = True
-            if dependencies_started:
-                # pip can change some installed packages before failing. Keep
-                # them behind maintenance until a trusted operator repairs it.
+            if dependencies_started and not restarting:
                 restarting = True
-                log.error("Dependency installation failed; repair .venv and restart DodoStack. Maintenance remains active.")
-            self.set_state(message=str(error), available=False)
-            log.warning("Update failed: %s", error)
-        except Exception as error:
-            self.set_state(message="The update failed unexpectedly. Inspect the installation before restarting.", available=False)
-            log.error("Update failed type=%s", type(error).__name__)
-            restarting = merged
+                recover_restart = True
+            message = str(error) if isinstance(error, UpdateError) else 'The update failed unexpectedly. The requested update was not completed.'
+            if restarting and not recover_restart:
+                message += ' Automatic recovery could not restore service; restart or repair DodoStack manually.'
+            self.set_state(message=message, available=False)
+            log.warning('Update failed type=%s', type(error).__name__)
         finally:
+            if recover_restart:
+                self.set_state(message='Update failed. Source was restored; restarting the previous installation.')
+                try:
+                    self.stopped.set()
+                    self.restart()
+                except Exception:
+                    self.set_state(message='Update failed and automatic recovery could not restart DodoStack. Restart manually; maintenance remains active.')
+                    log.error('Recovery restart failed')
             if not restarting:
                 with self.requests:
                     self.maintenance = False

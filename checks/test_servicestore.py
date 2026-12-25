@@ -260,15 +260,26 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(calls[0][:4], [sys.executable, '-m', 'pip', 'install'])
         self.assertEqual(self.restarts, [True])
 
-    def test_pip_failure_keeps_maintenance_and_does_not_publish(self):
+    def test_pip_preflight_failure_leaves_maintenance_and_does_not_publish(self):
         (self.service() / 'requirements.txt').write_text('fixture\n')
         with patch.object(self.store, 'run', side_effect=StoreError('Dependency installation failed.')):
             self.install()
         self.assertFalse((self.root / 'services/example').exists())
         self.assertEqual(self.restarts, [])
-        self.assertTrue(self.updates.maintenance)
-        self.assertIn('Repair .venv', self.store.snapshot()['message'])
+        self.assertFalse(self.updates.maintenance)
+        self.assertIn('Dependency installation failed', self.store.snapshot()['message'])
         self.assertFalse(self.updates.operation.locked())
+
+    def test_partial_pip_failure_restarts_previous_installation(self):
+        (self.service() / 'requirements.txt').write_text('fixture\n')
+        with patch.object(self.store, 'run', side_effect=[None, StoreError('Dependency install failed.')]):
+            self.install()
+        self.assertFalse((self.root / 'services/example').exists())
+        self.assertEqual(self.restarts, [True])
+        self.assertFalse(self.updates.operation.locked())
+        fresh = ServiceStore(self.root, UpdateManager(self.root))
+        self.assertIn('Dependency install failed', fresh.snapshot()['message'])
+        self.assertFalse(fresh.updates.maintenance)
 
     def test_invalid_source_links_duplicates_and_commands_leave_existing_services(self):
         package = self.service()
