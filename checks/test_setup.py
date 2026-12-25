@@ -397,6 +397,49 @@ python.chmod(0o700)
         for name, content in builder.rendered_installers().items():
             self.assertEqual((REPO / name).read_text(encoding='utf-8'), content, name)
 
+    def test_bootstrap_preserves_clean_checkout_and_repairs_batch_line_endings(self):
+        import base64
+        import zlib
+        from dodo.updates import UpdateManager
+        checkout = self.root / 'clean-checkout'
+        checkout.mkdir()
+        copy_workspace(REPO, checkout, activate=False)
+        subprocess.run(['git', 'init', '-q', str(checkout)], check=True)
+        for key, value in (('gc.auto', '0'), ('core.autocrlf', 'false')):
+            subprocess.run(['git', 'config', key, value], cwd=checkout, check=True)
+        subprocess.run(['git', 'add', '.'], cwd=checkout, check=True)
+        subprocess.run(['git', '-c', 'user.name=Setup fixture', '-c', 'user.email=setup@example.com',
+                        '-c', 'commit.gpgsign=false', 'commit', '-qm', 'clean source'], cwd=checkout, check=True)
+        spec = importlib.util.spec_from_file_location('setup_builder', REPO / 'setup/build_installers.py')
+        builder = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(builder)
+        namespace = {'__name__': 'fixture_bootstrap'}
+        exec(compile(builder.bootstrap_source(), '<trusted setup bootstrap>', 'exec'), namespace)
+        bundle = json.loads(zlib.decompress(base64.b64decode(namespace['BUNDLE'])))
+        for name in builder.FILES:
+            self.assertEqual(bundle['files'][name]['content'].encode('utf-8'), (REPO / name).read_bytes(), name)
+        for attempt in ('fresh', 'repeat', 'repair previous installer'):
+            if attempt == 'repair previous installer':
+                for name in ('start.bat', 'setup/new_start_code.bat'):
+                    path = checkout / name
+                    self.assertIn(b'\r\n', path.read_bytes())
+                    path.write_bytes(path.read_bytes().replace(b'\r\n', b'\n'))
+                self.assertTrue(UpdateManager(checkout).local_version()[1])
+            with self.subTest(attempt=attempt):
+                namespace['install'](checkout, bundle)
+                status = subprocess.check_output(['git', 'status', '--porcelain', '--untracked-files=normal'],
+                                                 cwd=checkout, text=True)
+                self.assertEqual(status, '')
+                updater = UpdateManager(checkout)
+                self.assertFalse(updater.local_version()[1])
+                self.assertEqual(updater.snapshot()['blocked'], '')
+        # Real local edits must remain protected even after the installer repair.
+        customized = checkout / 'start.bat'
+        customized.write_bytes(customized.read_bytes() + b'REM local customization\r\n')
+        with self.assertRaisesRegex(ValueError, 'will not overwrite local changes'):
+            namespace['install'](checkout, bundle)
+        self.assertIn(b'REM local customization', customized.read_bytes())
+
     def test_batch_payload_is_self_contained_and_preserves_interactive_input(self):
         source = (REPO / 'setup/setup.bat').read_text(encoding='utf-8').split('# DODO_PYTHON_PAYLOAD\n', 1)[1]
         namespace = {'__name__': 'fixture_windows_setup'}

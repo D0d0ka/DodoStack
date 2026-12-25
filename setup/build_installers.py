@@ -14,7 +14,9 @@ FILES = ('setup/python_runtime.py', 'start.sh', 'setup/configure.py', 'setup/new
 def bootstrap_source():
     files = {}
     for name in FILES:
-        files[name] = dict(content=(ROOT / name).read_text(encoding='utf-8'),
+        # Preserve working bytes, especially tracked CRLF batch files. read_text
+        # would silently normalize them and make a fresh checkout dirty.
+        files[name] = dict(content=(ROOT / name).read_bytes().decode('utf-8'),
                            previous_sha256=hashlib.sha256(b'').hexdigest())
     bundle = dict(files=files, start_code_patch=(ROOT / 'setup/start_code.patch').read_text(encoding='utf-8'),
                   upgrade_patch=(ROOT / 'setup/wizard_account.patch').read_text(encoding='utf-8'),
