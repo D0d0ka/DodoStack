@@ -41,6 +41,7 @@ UPLOAD_CATEGORIES = (
     "generated_frames",
     "subtitles",
     "temp",
+    "torrent_seeds",
 )
 FRAME_PERCENTAGES = (0.08, 0.20, 0.32, 0.44, 0.56, 0.68, 0.80, 0.90)
 

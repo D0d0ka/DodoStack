@@ -9,6 +9,21 @@
 {% endblock %}
 
 {% block content %}
+<section class="admin-panel">
+  <h2>Torrent sharing</h2>
+  <p>Share retained original video pieces with other peers. Stopping sharing keeps the original so you can start again later. Only your torrent imports appear here.</p>
+  {% for torrent in torrents %}
+  <article class="field">
+    <strong>{{ torrent.name }}</strong>
+    <span>{{ 'Sharing · ' ~ torrent.peers ~ ' peers' if torrent.active else 'Stopped' }}</span>
+    <form method="post" action="{{ url_for('admin.torrent_sharing', key=torrent.id) }}" referrerpolicy="strict-origin">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <input type="hidden" name="enabled" value="{{ 'false' if torrent.active else 'true' }}">
+      <button class="btn btn-ghost" type="submit">{{ 'Stop sharing' if torrent.active else 'Start sharing' }}</button>
+    </form>
+  </article>
+  {% else %}<p class="muted">No saved torrent imports yet.</p>{% endfor %}
+</section>
 {% if not ffmpeg %}
 <div class="ffmpeg-banner" role="alert">
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg>

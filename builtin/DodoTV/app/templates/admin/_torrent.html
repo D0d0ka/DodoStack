@@ -4,6 +4,11 @@
     <p>Paste a magnet link or choose a .torrent file, inspect its contents and download one video. Then save this form to add it to the catalog.</p>
   </div>
   <input type="hidden" name="torrent_job" value="{{ form.torrent_job.data or '' }}">
+  <label class="check-field">
+    <input type="checkbox" name="torrent_seed" value="y" {% if request.form.get('torrent_seed') == 'y' %}checked{% endif %}>
+    <span>Keep sharing with peers after saving</span>
+  </label>
+  <p class="muted">The original torrent data is retained for later sharing, even when sharing is stopped. Start or stop it in Uploads &amp; Media. Converted catalog videos are stored separately.</p>
   <div class="field">
     <label class="field-label" for="torrent-magnet">Magnet link</label>
     <input class="input" id="torrent-magnet" type="text" placeholder="magnet:?xt=urn:btih:…" maxlength="8192" data-torrent-magnet>

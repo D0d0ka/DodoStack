@@ -229,7 +229,9 @@ def _import_torrent(owner, form, category, new_files, old_files):
 def _finish_torrent(form):
     if form.torrent_job.data:
         from dodo.web import current_app
-        current_app.state['torrents'].finish(form.torrent_job.data, request.shared_user['id'])
+        if not current_app.state['torrents'].finish(form.torrent_job.data, request.shared_user['id'],
+                                                    seed=request.form.get('torrent_seed') == 'y'):
+            flash('Video saved, but torrent sharing could not be prepared. Check Uploads & Media and storage.', 'warning')
 
 
 # ---------------------------------------------------------------------------
@@ -1697,6 +1699,8 @@ def orphan_files() -> list[dict]:
         if not path.is_file():
             continue
         relative = path.relative_to(root).as_posix()
+        if relative.startswith('torrent_seeds/'):
+            continue
         if path.name in {".DS_Store", ".gitkeep"}:
             continue
         if relative.startswith("temp/") or relative not in referenced:
@@ -1711,6 +1715,7 @@ def orphan_files() -> list[dict]:
 @admin_bp.get("/media")
 @admin_only
 def media():
+    from dodo.web import current_app
     usage = storage_usage()
     assets = (
         MediaAsset.query.order_by(MediaAsset.created_at.desc()).limit(60).all()
@@ -1728,6 +1733,7 @@ def media():
         assets=assets,
         orphans=orphans,
         counts=counts,
+        torrents=current_app.state['torrents'].shared_torrents(request.shared_user['id']),
         ffmpeg=ffmpeg_available(),
     )
 

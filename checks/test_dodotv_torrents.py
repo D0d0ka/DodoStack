@@ -8,7 +8,7 @@ import tempfile
 from threading import Event
 from time import monotonic, sleep
 import unittest
-from unittest.mock import patch
+from unittest.mock import patch, MagicMock
 
 from werkzeug.test import Client
 from werkzeug.wrappers import Response
@@ -132,13 +132,14 @@ class TorrentManifestTests(unittest.TestCase):
                 while not seeder.listen_port() and monotonic() < deadline:
                     sleep(0.01)
                 self.assertGreater(seeder.listen_port(), 0)
+                peer_port = seeder.listen_port()
                 class ConnectedSession:
                     def __init__(self):
                         self.session = lt.session(settings)
                         sessions.append(self.session)
                     def add_torrent(self, parameters):
                         torrent = self.session.add_torrent(parameters)
-                        torrent.connect_peer(('127.0.0.1', seeder.listen_port()))
+                        torrent.connect_peer(('127.0.0.1', peer_port))
                         return torrent
                     def __getattr__(self, name):
                         return getattr(self.session, name)
@@ -149,11 +150,22 @@ class TorrentManifestTests(unittest.TestCase):
                 metadata = engine.inspect(lt.make_magnet_uri(info), None, directory, Event())
                 self.assertEqual(len(video_files(metadata, 200000)), 2)
                 self.assertFalse(any(directory.rglob('*.mp4')), 'Metadata inspection must not fetch payload')
+                engine.archive(metadata, directory, 1)
                 updates = []
                 downloaded = engine.download(metadata, 1, directory, Event(), lambda *values: updates.append(values))
                 self.assertEqual(downloaded.read_bytes(), second)
                 self.assertFalse((directory / 'file-0.bin').exists(), 'Unselected video must stay in the partfile')
                 self.assertEqual(updates[-1][0], len(second))
+                sharing_session, sharing_handle = engine.seed(directory, 1)
+                self.assertTrue(sharing_handle.flags() & lt.torrent_flags.upload_mode)
+                seeder.pause()
+                peer_port = sharing_session.listen_port()
+                recipient = root / 'recipient'
+                recipient.mkdir()
+                received = engine.download(lt.torrent_info(builder.generate()), 1, recipient, Event(), lambda *args: None)
+                self.assertEqual(received.read_bytes(), second)
+                sharing_session.pause()
+                sharing_session.remove_torrent(sharing_handle)
             finally:
                 seeder.pause()
                 seeder.remove_torrent(handle)
@@ -444,6 +456,47 @@ class TorrentImportTests(unittest.TestCase):
         self.manager.recover()
         self.assertFalse(orphan.exists())
         self.assertEqual(media.read_bytes(), b'keep')
+
+    def test_sharing_choice_stop_resume_restart_and_isolation(self):
+        key = self.ready()
+        job = self.manager.jobs[key]
+        (job.directory / 'source.torrent').write_bytes(b'fixture metadata')
+        engine = MagicMock()
+        session, handle = MagicMock(), MagicMock()
+        handle.status.return_value.num_peers = 2
+        engine.seed.return_value = (session, handle)
+        self.manager.engine_factory = lambda *args: engine
+        response = self.save('/admin/movies/new', key, title='Shared torrent', torrent_seed='y')
+        self.assertEqual(response.status_code, 302)
+        self.assertTrue(self.manager.seeds[key]['enabled'])
+        self.assertTrue((self.manager.seed_root / key / 'selected.mp4').is_file())
+        page = self.client.get('/admin/media')
+        self.assertEqual(page.status_code, 200)
+        self.assertIn('Stop sharing', page.text)
+        with self.app.app_context():
+            from builtin.DodoTV.app.blueprints.admin import orphan_files
+            self.assertFalse(any(f['path'].startswith('torrent_seeds/') for f in orphan_files()))
+        path = f'/admin/torrents/{key}/sharing'
+        self.assertEqual(self.client.post(path, data={'enabled': 'false'}).status_code, 400)
+        self.user = dict(self.owner, id=2)
+        self.assertEqual(self.client.post(path, data={'enabled': 'false'}, headers=self.headers).status_code, 404)
+        self.user = self.owner
+        self.assertEqual(self.client.post(path, data={'enabled': 'false'}, headers=self.headers).status_code, 302)
+        session.pause.assert_called()
+        self.assertNotIn(key, self.manager.sharing)
+        restored = TorrentManager(self.app)
+        restored.engine_factory = lambda *args: engine
+        restored.recover()
+        self.assertFalse(restored.seeds[key]['enabled'])
+        self.assertFalse(restored.sharing)
+        self.client.post(path, data={'enabled': 'true'}, headers=self.headers)
+        self.assertIn(key, self.manager.sharing)
+        restored.recover()
+        self.assertIn(key, restored.sharing)
+        self.assertEqual(restored.shared_torrents(1)[0]['peers'], 2)
+        self.assertEqual(restored.shared_torrents(2), [])
+        self.manager.set_sharing(key, 1, False)
+        restored.set_sharing(key, 1, False)
 
 
 if __name__ == '__main__':

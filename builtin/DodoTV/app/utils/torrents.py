@@ -3,6 +3,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
+import json
+import os
 import shutil
 from threading import Event, RLock, Thread
 from time import monotonic
@@ -81,6 +83,26 @@ class TorrentEngine:
             'max_metadata_size': TORRENT_BYTES, 'alert_queue_size': 100,
             'alert_mask': self.lt.alert.category_t.storage_notification | self.lt.alert.category_t.error_notification,
         })
+
+    def archive(self, info, directory, index):
+        path = directory / 'source.torrent'
+        path.write_bytes(self.lt.bencode(self.lt.create_torrent(info).generate()))
+        os.chmod(path, 0o600)
+
+    def seed(self, directory, index):
+        info = self.lt.torrent_info(str(directory / 'source.torrent'))
+        video_files(info, 2**63 - 1)
+        extension = Path(info.files().file_path(index)).suffix.lower()
+        for i in range(info.num_files()):
+            info.rename_file(i, f'file-{i}{extension if i == index else ".bin"}')
+        params = self.lt.add_torrent_params()
+        params.ti, params.save_path = info, str(directory)
+        params.file_priorities = [4 if i == index else 0 for i in range(info.num_files())]
+        params.flags |= self.lt.torrent_flags.upload_mode | self.lt.torrent_flags.override_web_seeds
+        params.flags &= ~(self.lt.torrent_flags.auto_managed | self.lt.torrent_flags.paused)
+        params.url_seeds, params.http_seeds = [], []
+        session = self.session()
+        return session, session.add_torrent(params)
 
     def inspect(self, source, blob, directory, cancel):
         if blob is not None:
@@ -195,8 +217,24 @@ class TorrentManager:
         self.jobs = {}
         self.lock = RLock()
         self.engine_factory = TorrentEngine
+        self.seed_root = Path(app.config['UPLOAD_FOLDER']) / 'torrent_seeds'
+        self.seeds = {}
+        self.sharing = {}
 
     def recover(self):
+        if self.seed_root.exists():
+            for directory in self.seed_root.iterdir():
+                if not re.fullmatch(r'[a-f0-9]{32}', directory.name) or directory.is_symlink():
+                    continue
+                try:
+                    record = json.loads((directory / 'sharing.json').read_text())
+                    if type(record['account_id']) is not int or type(record['index']) is not int:
+                        continue
+                    self.seeds[directory.name] = record
+                    if record.get('enabled'):
+                        self.set_sharing(directory.name, record['account_id'], True)
+                except Exception:
+                    self.app.logger.warning('Could not restore a saved torrent sharing entry')
         # References are process-local. A restart invalidates unfinished imports.
         if self.root.exists():
             for path in self.root.iterdir():
@@ -287,12 +325,78 @@ class TorrentManager:
             with self.lock:
                 self.jobs.pop(job.id, None)
 
-    def finish(self, key, account_id):
+    def finish(self, key, account_id, *, seed=False):
         # Called after commit: an already discarded reference must not undo saved media.
         with self.lock:
             job = self.jobs.get(key)
         if job is not None and job.account_id == account_id:
+            retained = True
+            try:
+                with job.lock:
+                    if (job.directory / 'source.torrent').is_file():
+                        record = dict(account_id=account_id, index=job.selected, enabled=False,
+                                      name=next(f['name'] for f in job.files if f['index'] == job.selected))
+                        self.seed_root.mkdir(parents=True, exist_ok=True)
+                        destination = self.seed_root / key
+                        # The download engine has closed its session before publishing ready.
+                        job.directory.rename(destination)
+                        with self.lock:
+                            self.seeds[key] = record
+                            self._save_sharing(key)
+                        if seed:
+                            self.set_sharing(key, account_id, True)
+            except Exception:
+                retained = False
+                self.app.logger.warning('Could not retain or start torrent sharing job=%s', key)
             self._discard(job)
+            return retained
+        return True
+
+    def _save_sharing(self, key):
+        path = self.seed_root / key / 'sharing.json'
+        temporary = path.with_suffix('.tmp')
+        with temporary.open('w', encoding='utf-8') as stream:
+            json.dump(self.seeds[key], stream)
+        os.chmod(temporary, 0o600)
+        os.replace(temporary, path)
+
+    def set_sharing(self, key, account_id, enabled):
+        from dodo.web import abort
+        with self.lock:
+            record = self.seeds.get(key)
+            if record is None or record['account_id'] != account_id:
+                abort(404)
+            if enabled and key not in self.sharing and len(self.sharing) >= 16:
+                raise MediaError('At most 16 torrents can be shared at once. Stop another torrent first.')
+            previous = record['enabled']
+            record['enabled'] = enabled
+            try:
+                self._save_sharing(key)
+            except Exception:
+                record['enabled'] = previous
+                raise
+            if enabled and key not in self.sharing:
+                try:
+                    engine = self.engine_factory(180, 21600)
+                    self.sharing[key] = engine.seed(self.seed_root / key, record['index'])
+                except Exception:
+                    record['enabled'] = False
+                    self._save_sharing(key)
+                    raise
+            if not enabled and key in self.sharing:
+                session, handle = self.sharing.pop(key)
+                session.pause()
+                session.remove_torrent(handle)
+
+    def shared_torrents(self, account_id):
+        with self.lock:
+            result = []
+            for key, record in self.seeds.items():
+                if record['account_id'] == account_id:
+                    item = dict(record, id=key, active=key in self.sharing)
+                    item['peers'] = self.sharing[key][1].status().num_peers if item['active'] else 0
+                    result.append(item)
+            return result
 
     @contextmanager
     def video(self, key, account_id):
@@ -315,6 +419,8 @@ class TorrentManager:
                 raise MediaError('File selection expired. Inspect the torrent again.')
             if job.cancel.is_set():
                 return
+            if hasattr(engine, 'archive'):
+                engine.archive(info, job.directory, job.selected)
             def progress(downloaded, rate, peers):
                 with job.lock:
                     job.downloaded, job.rate, job.peers = downloaded, rate, peers
@@ -342,6 +448,19 @@ class TorrentManager:
 
 def register_torrent_routes(bp):
     from dodo.web import admin_only, current_app, jsonify, request
+
+    @bp.post('/torrents/<key>/sharing')
+    @admin_only
+    def torrent_sharing(key):
+        from dodo.web import flash, redirect, url_for
+        if request.form.get('enabled') not in {'true', 'false'}:
+            return jsonify(error='Choose whether to start or stop sharing.'), 400
+        try:
+            current_app.state['torrents'].set_sharing(key, request.shared_user['id'], request.form.get('enabled') == 'true')
+            flash('Torrent sharing updated.', 'success')
+        except (MediaError, OSError):
+            flash('Could not change torrent sharing. Check the torrent dependency and storage, then retry.', 'error')
+        return redirect(url_for('admin.media'))
 
     @bp.post('/torrents')
     @admin_only
