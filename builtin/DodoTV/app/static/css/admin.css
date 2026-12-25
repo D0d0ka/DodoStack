@@ -264,6 +264,10 @@
 .upload-track span { display: block; width: 0; height: 100%; border-radius: 8px; background: var(--gradient); transition: width .3s; }
 #processing-progress { margin-top: 20px; }
 #processing-progress[hidden] { display: none; }
+[data-torrent-import] [hidden] { display: none !important; }
+.torrent-actions { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+[data-torrent-status] { overflow-wrap: anywhere; }
+[data-torrent-progress] { width: 100%; accent-color: var(--accent-bright); }
 #processing-progress .upload-percent { margin-bottom: 8px; }
 #processing-detail { margin-top: 10px; }
 .upload-track.indeterminate span { width: 35% !important; animation: processing-slide 1.5s ease-in-out infinite alternate; }

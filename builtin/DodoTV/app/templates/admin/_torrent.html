@@ -1,0 +1,28 @@
+<section class="admin-panel" data-torrent-import data-account="{{ request.shared_user.id }}" data-api="{{ url_for('admin.torrent_create') }}">
+  <div class="admin-section">
+    <h2>Import from torrent</h2>
+    <p>Paste a magnet link or choose a .torrent file, inspect its contents and download one video. Then save this form to add it to the catalog.</p>
+  </div>
+  <input type="hidden" name="torrent_job" value="{{ form.torrent_job.data or '' }}">
+  <div class="field">
+    <label class="field-label" for="torrent-magnet">Magnet link</label>
+    <input class="input" id="torrent-magnet" type="text" placeholder="magnet:?xt=urn:btih:…" maxlength="8192" data-torrent-magnet>
+  </div>
+  <div class="field">
+    <label class="field-label" for="torrent-file">Torrent file</label>
+    <input id="torrent-file" type="file" accept=".torrent,application/x-bittorrent" data-torrent-file>
+  </div>
+  <div class="torrent-actions">
+    <button class="btn btn-ghost" type="button" data-torrent-inspect>Show files</button>
+    <button class="btn btn-ghost" type="button" data-torrent-discard hidden>Discard import</button>
+  </div>
+  <div class="field" data-torrent-choice hidden>
+    <label class="field-label" for="torrent-video">Video to download</label>
+    <select class="input" id="torrent-video" data-torrent-videos></select>
+    <p class="muted">Only supported videos within the upload size limit are listed. Other files stay unselected; shared boundary pieces may still be transferred.</p>
+    <button class="btn btn-primary" type="button" data-torrent-download>Download selected video</button>
+  </div>
+  <p data-torrent-status role="status" aria-live="polite"></p>
+  <progress data-torrent-progress max="100" value="0" hidden aria-label="Torrent download progress"></progress>
+  {% for error in form.torrent_job.errors %}<p class="field-error">{{ error }}</p>{% endfor %}
+</section>

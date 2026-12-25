@@ -107,6 +107,11 @@ class YouTubeSubtitlesForm(YouTubeForm):
 
 
 class MovieForm(YouTubeForm):
+    torrent_job = StringField("Torrent import", validators=[Optional(), Length(max=32)])
+
+    def validate_torrent_job(self, field):
+        validate_torrent_source(self, field)
+
     title = StringField("Title", validators=[DataRequired(), Length(max=255)])
     creator = StringField("Creator or production company", validators=[Optional(), Length(max=255)])
     description = TextAreaField("Description", validators=[Optional(), Length(max=8000)])
@@ -154,6 +159,11 @@ class SeasonForm(WebForm):
 
 
 class EpisodeForm(YouTubeForm):
+    torrent_job = StringField("Torrent import", validators=[Optional(), Length(max=32)])
+
+    def validate_torrent_job(self, field):
+        validate_torrent_source(self, field)
+
     season_id = SelectField("Season", coerce=int, validators=[DataRequired()])
     number = IntegerField("Episode number", validators=[DataRequired(), NumberRange(min=1, max=999)])
     title = StringField("Episode title", validators=[DataRequired(), Length(max=255)])
@@ -222,3 +232,14 @@ class SettingsForm(WebForm):
 
 def default_year() -> int:
     return datetime.now().year
+
+
+def validate_torrent_source(form, field):
+    if not field.data:
+        return
+    from dodo.web import current_app, request
+    if form.video.data or form.youtube_url.data:
+        raise ValidationError("Choose one video source: upload, YouTube or torrent.")
+    status = current_app.state['torrents'].status(field.data, request.shared_user['id'])
+    if status['state'] != 'ready':
+        raise ValidationError("Finish the torrent download before saving the video.")

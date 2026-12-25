@@ -393,7 +393,8 @@
     const fileInputs = Array.from(form.querySelectorAll('input[type="file"]'));
     const files = fileInputs.flatMap((input) => Array.from(input.files || []));
     const youtubeImport = Boolean(form.querySelector('[name="youtube_url"]')?.value.trim());
-    if (!files.length && !youtubeImport) return;
+    const torrentImport = Boolean(form.querySelector('[name="torrent_job"]')?.value);
+    if (!files.length && !youtubeImport && !torrentImport) return;
 
     event.preventDefault();
     if (form.dataset.uploading === "true") return;

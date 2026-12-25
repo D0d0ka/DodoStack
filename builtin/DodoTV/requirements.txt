@@ -1,1 +1,2 @@
 -r ../../requirements.txt
+libtorrent>=2.0.11,<3

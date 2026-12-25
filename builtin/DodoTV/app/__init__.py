@@ -129,10 +129,20 @@ def create_app(config_object=Config) -> WebApplication:
                 break
 
     db.init_app(app)
+    @app.before_request
+    def torrent_body_limit():
+        # Set before CSRF may parse a multipart form. Video uploads keep their normal limit.
+        if request.endpoint == 'admin.torrent_create':
+            from .utils.torrents import TORRENT_BYTES
+            request.max_content_length = min(app.config['MAX_CONTENT_LENGTH'], TORRENT_BYTES + 65536)
+
     app.before_request(verify_form_token)
     app.profile_loader = load_profile
     from .utils.episode_uploads import EpisodeUploadManager
     app.state['episode_uploads'] = EpisodeUploadManager(app)
+    from .utils.torrents import TorrentManager
+    app.state['torrents'] = TorrentManager(app)
+    app.state['torrents'].recover()
     from .utils.processing import ProcessingProgress
     app.state['processing_progress'] = ProcessingProgress()
     app.state['processing_progress'].install(app)

@@ -72,10 +72,12 @@ from ..utils.media import (
 from .media import can_view_movie, can_view_show
 from .uploads import register_upload_routes
 from ..utils.youtube import download_youtube
+from ..utils.torrents import register_torrent_routes
 from ..utils.embedded_subtitles import discard_pending, register_embedded_routes, stage_embedded
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/admin")
 register_upload_routes(admin_bp)
+register_torrent_routes(admin_bp)
 register_embedded_routes(admin_bp)
 
 
@@ -207,6 +209,29 @@ def _import_youtube(owner, form, category, new_files, old_files):
     return True
 
 
+def _import_torrent(owner, form, category, new_files, old_files):
+    if not form.torrent_job.data:
+        return False
+    from dodo.web import current_app
+    with current_app.state['torrents'].video(form.torrent_job.data, request.shared_user['id']) as video:
+        relative, info = save_video(video, category, keep_embedded=True)
+    new_files.append(relative)
+    stage_embedded(owner, relative, info, request.shared_user['id'], new_files, old_files, trailer=False)
+    if owner.video_path:
+        old_files.append(owner.video_path)
+    old_files.extend(_remove_frames(owner))
+    owner.video_path = relative
+    if not form.runtime.data:
+        owner.runtime = max(1, int(round(info['duration'])))
+    return True
+
+
+def _finish_torrent(form):
+    if form.torrent_job.data:
+        from dodo.web import current_app
+        current_app.state['torrents'].finish(form.torrent_job.data, request.shared_user['id'])
+
+
 # ---------------------------------------------------------------------------
 # Dashboard
 # ---------------------------------------------------------------------------
@@ -300,7 +325,8 @@ def movie_new():
         try:
             movie = Movie()
             _populate_movie(movie, form)
-            video_uploaded = _import_youtube(movie, form, "movies", new_files, [])
+            video_uploaded = (_import_torrent(movie, form, "movies", new_files, [])
+                              or _import_youtube(movie, form, "movies", new_files, []))
             if form.video.data:
                 relative, info = save_video(form.video.data, "movies", "movie video", keep_embedded=True)
                 new_files.append(relative)
@@ -338,6 +364,7 @@ def movie_new():
                     _flash_problems(problems, "Movie")
             db.session.commit()
             flash(f"“{movie.title}” was created.", "success")
+            _finish_torrent(form)
             if not movie.poster_path:
                 flash("Choose one of the generated frames below to set the poster.", "info")
             return redirect(url_for("admin.movie_edit", movie_id=movie.id))
@@ -374,7 +401,8 @@ def movie_edit(movie_id: int):
         old_files: list[str] = []
         new_files: list[str] = []
         try:
-            video_replaced = _import_youtube(movie, form, "movies", new_files, old_files)
+            video_replaced = (_import_torrent(movie, form, "movies", new_files, old_files)
+                              or _import_youtube(movie, form, "movies", new_files, old_files))
             if form.video.data:
                 relative, info = save_video(form.video.data, "movies", "movie video", keep_embedded=True)
                 new_files.append(relative)
@@ -418,6 +446,7 @@ def movie_edit(movie_id: int):
             db.session.commit()
             _delete_paths_after_commit([p for p in old_files if p])
             flash("Movie updated.", "success")
+            _finish_torrent(form)
             return redirect(url_for("admin.movie_edit", movie_id=movie.id))
         except MediaError as exc:
             db.session.rollback()
@@ -1174,7 +1203,8 @@ def episode_new(show_id: int):
             )
             if form.runtime.data:
                 episode.runtime = int(form.runtime.data) * 60
-            video_uploaded = _import_youtube(episode, form, "episodes", new_files, [])
+            video_uploaded = (_import_torrent(episode, form, "episodes", new_files, [])
+                              or _import_youtube(episode, form, "episodes", new_files, []))
             if form.video.data:
                 relative, info = save_video(form.video.data, "episodes", "episode video", keep_embedded=True)
                 new_files.append(relative)
@@ -1203,6 +1233,7 @@ def episode_new(show_id: int):
                     _flash_problems(problems, "Episode")
             db.session.commit()
             flash(f"Episode {episode.display_code} was created.", "success")
+            _finish_torrent(form)
             return redirect(url_for("admin.episode_edit", episode_id=episode.id))
         except MediaError as exc:
             db.session.rollback()
@@ -1251,7 +1282,8 @@ def episode_edit(episode_id: int):
         old_files: list[str] = []
         new_files: list[str] = []
         try:
-            video_replaced = _import_youtube(episode, form, "episodes", new_files, old_files)
+            video_replaced = (_import_torrent(episode, form, "episodes", new_files, old_files)
+                              or _import_youtube(episode, form, "episodes", new_files, old_files))
             if form.video.data:
                 relative, info = save_video(form.video.data, "episodes", "episode video", keep_embedded=True)
                 new_files.append(relative)
@@ -1295,6 +1327,7 @@ def episode_edit(episode_id: int):
             db.session.commit()
             _delete_paths_after_commit(old_files)
             flash("Episode updated.", "success")
+            _finish_torrent(form)
             return redirect(url_for("admin.episode_edit", episode_id=episode.id))
         except MediaError as exc:
             db.session.rollback()

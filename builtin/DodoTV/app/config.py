@@ -46,6 +46,9 @@ class Config:
     VIDEO_CONVERSION_TIMEOUT = int(os.getenv("VIDEO_CONVERSION_TIMEOUT", "7200"))
     FFMPEG_THREADS = max(1, min(8, int(os.getenv("FFMPEG_THREADS", "2"))))
 
+    TORRENT_METADATA_TIMEOUT = int(os.getenv("TORRENT_METADATA_TIMEOUT", "180"))
+    TORRENT_DOWNLOAD_TIMEOUT = int(os.getenv("TORRENT_DOWNLOAD_TIMEOUT", "21600"))
+
     # Presentation ---------------------------------------------------------
     SITE_NAME = os.getenv("SITE_NAME", "Dodo TV")
     ITEMS_PER_PAGE = int(os.getenv("ITEMS_PER_PAGE", "24"))
