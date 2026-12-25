@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 from .file_access import remove_tree
+import re
 import sqlite3
 import stat
 import sys
@@ -12,12 +13,14 @@ import tempfile
 import zipfile
 import zlib
 
+from dodo.services import discover_services
+
 from dodo.data_backup import (ROOT, INDEX, FORMAT, configuration, specifications,
                            resolved_paths, reject_symlinks, is_sqlite, is_sidecar, absolute_path, destination,
                            Progress, FileProgress, copy_stream)
 
 
-def validate_archive(archive, specs):
+def validate_archive(archive, specs, *, skipped_services=None, installed_services=None):
     """Validate the entire namespace before creating or replacing any data."""
     members = {}
     for member in archive.infolist():
@@ -47,6 +50,8 @@ def validate_archive(archive, specs):
             or not isinstance(metadata.get('roots'), list)):
         raise ValueError('Unsupported backup format')
     entries = list(metadata['roots'])
+    skipped_roots = set()
+    skipped = set()
     if metadata['version'] == 1:
         # Legacy ZIPs used workspace-relative member names.
         legacy_paths = {entry.get('path') for entry in entries if isinstance(entry, dict)
@@ -59,22 +64,48 @@ def validate_archive(archive, specs):
             # use the pre-Service-Store package directory.
             mapped[old if old in legacy_paths else target] = spec
         specs = mapped
+        validation_specs = dict(specs)
+        installed_packages = ({service.directory.name for service in installed_services.values()}
+                              if installed_services is not None else
+                              {spec['target_path'].split('/')[1] for spec in specs.values()
+                               if spec.get('target_path', '').startswith('services/')})
+        for entry in entries:
+            if not isinstance(entry, dict) or not isinstance(entry.get('path'), str):
+                continue  # The root validation below reports malformed entries.
+            name = entry['path']
+            parts = name.split('/')
+            if (name not in specs and len(parts) >= 3 and parts[0] in {'services', 'subsites'}
+                    and parts[1].isidentifier() and parts[1] not in installed_packages):
+                skipped.add(parts[1])
+                skipped_roots.add(name)
+                validation_specs[name] = {'kind': entry.get('kind')}
     else:
         services = metadata.get('services')
         if not isinstance(services, dict):
             raise ValueError('Invalid backup services')
-        known_services = {spec['service'] for spec in specs.values() if 'service' in spec}
+        known_services = (set(installed_services) if installed_services is not None else
+                          {spec['service'] for spec in specs.values() if 'service' in spec})
+        validation_specs = dict(specs)
         if any(not isinstance(entry, dict) or not isinstance(entry.get('path'), str)
                or entry['path'] not in specs
                or 'service' in specs[entry['path']] for entry in entries):
             raise ValueError('Service data must be grouped by service ID')
         for service_id, paths in services.items():
-            if service_id not in known_services or not isinstance(paths, dict):
-                raise ValueError(f'Unknown or invalid backup service: {service_id}')
+            if (not re.fullmatch(r'[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?', service_id)
+                    or not isinstance(paths, dict)):
+                raise ValueError(f'Invalid backup service: {service_id}')
+            missing = service_id not in known_services
+            if missing:
+                skipped.add(service_id)
             for relative, settings in paths.items():
-                name = f'services/{service_id}/{relative.removeprefix("/")}'
-                if (name not in specs or specs[name].get('relative') != relative
+                if (not isinstance(relative, str) or not relative.startswith('/')
                         or not isinstance(settings, dict) or set(settings) != {'kind', 'present'}):
+                    raise ValueError(f'Invalid backup path for service {service_id}')
+                name = f'services/{service_id}/{relative.removeprefix("/")}'
+                if missing:
+                    skipped_roots.add(name)
+                    validation_specs[name] = {'kind': settings['kind']}
+                elif name not in specs or specs[name].get('relative') != relative:
                     raise ValueError(f'Invalid backup path for service {service_id}')
                 entries.append(dict(settings, path=name))
     roots = {}
@@ -84,9 +115,15 @@ def validate_archive(archive, specs):
                 or type(entry['present']) is not bool):
             raise ValueError('Invalid backup root')
         name = entry['path']
-        if name not in specs or entry['kind'] != specs[name]['kind']:
+        if (not name or '\\' in name or ':' in name or '\x00' in name
+                or any(part in {'', '.', '..'} for part in name.split('/'))
+                or not isinstance(entry['kind'], str) or entry['kind'] not in {'file', 'directory', 'sqlite'}):
+            raise ValueError('Invalid backup root')
+        if name not in validation_specs or entry['kind'] != validation_specs[name]['kind']:
             raise ValueError(f'Backup path is not declared by this installation: {name}')
         roots[name] = entry
+    if any(str(parent) in roots for name in roots for parent in PurePosixPath(name).parents):
+        raise ValueError('Overlapping backup roots')
     grouped = {name: [] for name, entry in roots.items() if entry['present']}
     for name, member in members.items():
         if name == INDEX:
@@ -105,7 +142,9 @@ def validate_archive(archive, specs):
     for name, entries in grouped.items():
         if not entries:
             raise ValueError(f'Backup is missing its declared data: {name}')
-    return grouped, specs
+    if skipped_services is not None:
+        skipped_services.update(skipped)
+    return {name: entries for name, entries in grouped.items() if name not in skipped_roots}, specs
 
 
 def stage_root(archive, name, entries, spec, target, progress=None):
@@ -168,7 +207,11 @@ def restore_backup(root, source, config=None):
     try:
         with zipfile.ZipFile(source, 'r') as archive:
             with Progress('Validating backup index'):
-                grouped, specs = validate_archive(archive, specs)
+                skipped = set()
+                grouped, specs = validate_archive(archive, specs, skipped_services=skipped,
+                                                  installed_services=discover_services(root / 'services'))
+            for service in sorted(skipped):
+                print(f'Skipping unavailable service data: {service}', file=sys.stderr)
             targets = resolved_paths(root, specs, config)
             file_count = sum(not entry.is_dir() for entries in grouped.values() for entry in entries)
             with FileProgress('Extracting files', file_count) as progress:
@@ -243,7 +286,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=(
         'Restore DodoStack data from a ZIP backup. STOP the workspace and every '
         'standalone service first. Present backup roots replace their current contents. '
-        'Missing roots are left unchanged. Only restore trusted backups.'))
+        'Missing roots are left unchanged; data for unavailable services is skipped. Only restore trusted backups.'))
     parser.add_argument('backup', nargs='?', type=Path, default=Path('backup.bak'),
                         help='Backup file (default: backup.bak).')
     args = parser.parse_args(argv)

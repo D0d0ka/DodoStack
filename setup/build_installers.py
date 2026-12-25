@@ -7,7 +7,7 @@ import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 MARKER = '# BEGIN BUNDLED BOOTSTRAP\n'
-FILES = ('setup/python_runtime.py', 'start.sh', 'setup/configure.py', 'setup/new_start_code.sh', 'setup/new_start_code.bat', 'start.bat', 'dodo/start_code.py',
+FILES = ('setup/python_runtime.py', 'start.sh', 'setup/configure.py', 'setup/new_start_code.sh', 'setup/new_start_code.bat', 'start.bat', 'dodo/start_code.py', 'dodo/data_restore.py',
          'dodo/setup_wizard.py', 'static/setup-wizard.css')
 
 

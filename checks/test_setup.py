@@ -261,6 +261,33 @@ class InstallerTests(unittest.TestCase):
         run.assert_called_once()
         self.assertEqual((self.root / 'services/todo/instance/tasks.txt').read_text(), 'fixture task')
 
+    def test_restore_skips_missing_external_service_and_its_environment(self):
+        from contextlib import redirect_stderr
+        source = self.root / 'old'
+        package = source / 'services/unavailable'
+        package.mkdir(parents=True)
+        (package / 'app.py').write_text('raise RuntimeError("Do not import")')
+        (package / 'logo.png').write_bytes(b'png')
+        (package / 'service.json').write_text(json.dumps(dict(id='unavailable', name='Unavailable',
+            description='Fixture', entrypoint='app:app', logo='logo.png',
+            backup=dict(description='Fixture', paths=[dict(path='/.env', kind='file')]))))
+        # An unavailable service's dotenv must not be read or affect restore paths.
+        (package / '.env').write_bytes(b'\xff')
+        (source / '.env').write_text('DODO_PORT=8123\n')
+        (source / 'instance').mkdir()
+        (source / 'instance/marker.txt').write_text('shared backup state')
+        backup = self.root / 'missing-service.bak'
+        output = io.StringIO()
+        with redirect_stderr(output):
+            create_backup(source, backup, config={})
+            with patch.object(setup, 'run') as run, patch.dict(os.environ, {}, clear=True):
+                setup.restore(backup)
+        run.assert_not_called()
+        self.assertFalse((self.root / 'services/unavailable').exists())
+        self.assertEqual((self.root / 'instance/marker.txt').read_text(), 'shared backup state')
+        self.assertIn('DODO_PORT=8123', (self.root / '.env').read_text())
+        self.assertIn('Skipping unavailable service data: unavailable', output.getvalue())
+
     def test_real_http_first_signup_csrf_code_and_account_isolation(self):
         checkout = self.root / 'http-workspace'
         checkout.mkdir()

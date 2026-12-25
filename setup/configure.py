@@ -291,15 +291,11 @@ def restore(backup):
         for manifest in (ROOT / 'builtin').glob('*/service.json'):
             builtins[json.loads(manifest.read_text(encoding='utf-8'))['id']] = manifest.parent
         installed = discover_services(ROOT / 'services')
-        missing = [service for service in service_ids if service not in builtins and service not in installed]
-        if missing:
-            raise ValueError('Backups do not contain service source. Install these missing external services before restoring: '
-                             + ', '.join(missing))
         for service in service_ids:
-            if service not in installed:
+            if service not in installed and service in builtins:
                 run(sys.executable, 'data.py', 'services', 'install', service)
         specs = specifications(ROOT)
-        grouped, _ = validate_archive(archive, specs)
+        grouped, _ = validate_archive(archive, specs, installed_services=discover_services(ROOT / 'services'))
         # Only restore to this new installation. Never trust archived absolute paths.
         config = {}
         if '.env' in grouped:
@@ -309,7 +305,7 @@ def restore(backup):
             config.update(dotenv_values(stream=io.StringIO(archive.read(env).decode('utf-8')), interpolate=False))
         for service in service_ids:
             env_name = f'services/{service}/.env'
-            if env_name in archive.namelist():
+            if env_name in grouped:
                 env = archive.getinfo(env_name)
                 if env.file_size > 1024 * 1024:
                     raise ValueError('A backup service .env file exceeds its size limit.')
@@ -329,7 +325,8 @@ def restore(backup):
                     original = config[variable].replace('\\', '/')
                     # TLS already contained in a directory backup is not copied twice.
                     candidates = [member for member in archive.namelist()
-                                  if not member.endswith('/') and (original == member or original.endswith('/' + member))]
+                                  if not member.endswith('/') and (original == member or original.endswith('/' + member))
+                                  and any(member == root or member.startswith(root + '/') for root in grouped)]
                     if len(candidates) != 1:
                         raise ValueError('Cannot locate a backed-up TLS file.')
                     relocated[variable] = candidates[0]

@@ -587,7 +587,12 @@ Run these commands from the repository root using `.venv`:
 Both commands show progress on stderr. Packing and extraction display file
 counts and the active file's transferred MiB and percentage. Scanning and
 database checks show activity and elapsed time; SQLite snapshot copies show
-page progress when SQLite reports a total. Restore also shows data-root
+page progress when SQLite reports a total. If a backed-up service is unavailable,
+restore prints a skip notice and restores the shared workspace and available
+services. Skipped service data stays in the backup and is not extracted; install
+the service before a later restore if you need that data. Setup prepares available
+bundled service source as before and skips unavailable external services. Archive
+path/type validation still applies to skipped data. Restore also shows data-root
 installation and rollback progress. Terminals update the current line;
 redirected output receives periodic progress lines.
 
