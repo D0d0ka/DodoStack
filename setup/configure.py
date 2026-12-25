@@ -387,7 +387,8 @@ def main(argv=None):
     python = venv / ('Scripts/python.exe' if os.name == 'nt' else 'bin/python')
     if Path(sys.prefix).resolve() != venv.resolve():
         if not python.exists():
-            run(sys.executable, '-m', 'venv', venv)
+            from setup.python_runtime import choose
+            run(choose(ROOT), '-m', 'venv', venv)
         return subprocess.call([str(python), str(Path(__file__).resolve())], cwd=ROOT)
     run(sys.executable, '-m', 'pip', 'install', '-r', 'requirements.txt')
     if yes('Restore a previous DodoStack .bak backup?'):

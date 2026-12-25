@@ -26,7 +26,38 @@ On Windows, save [setup/setup.bat](../setup/setup.bat) and run
 have this checkout, use `sh setup/setup.sh` or
 `setup\setup.bat` from its root.
 The standalone script checks Python 3.11+ and Git, confirms the installation
-directory, clones DodoStack, creates `.venv` and installs the requirements.
+directory, clones DodoStack, offers Python 3.13.14 in `python/`, creates `.venv`
+and installs the requirements. The initial setup launcher still requires an existing
+Python 3.11+ with SSL, SQLite and venv support. Declining the download uses that
+interpreter. On Linux/macOS, the optional installation downloads the official
+source archive, checks its pinned SHA-256, and runs `configure`, parallel `make`
+and `make install` with the project-local prefix and ensurepip enabled. Install
+make, a C compiler and development headers for OpenSSL, SQLite and zlib first
+(for example, the corresponding development packages from your OS). On Windows,
+it downloads the matching official installer, checks SHA-256 and installs into
+`python/` without changing PATH or requiring an all-users installation. Downloads
+and temporary builds stay under `python-build/`; temporary files are removed after
+each attempt. Both directories are Git-ignored. If installation fails after
+creating `python/`, move the incomplete directory aside before retrying.
+
+To choose an external interpreter explicitly, set `DODO_PYTHON` to an executable
+name or absolute path before running setup or start, for example:
+
+```sh
+DODO_PYTHON=/usr/bin/python3 sh setup/setup.sh
+DODO_PYTHON=/usr/bin/python3 sh start.sh
+```
+
+```bat
+set "DODO_PYTHON=C:\Python313\python.exe"
+setup\setup.bat
+```
+
+An existing `.venv` is always reused. Without one, the start scripts use
+`DODO_PYTHON`, then `python/`, then an external Python found on PATH. The setup
+prompt is shown only when creating a new `.venv` and no `DODO_PYTHON` was supplied.
+To change the interpreter of an existing installation, stop DodoStack and move
+`.venv` aside before rerunning setup; user data and `.env` stay in place.
 Each standalone script contains its own bundled setup helper and first-account
 code support; the cloned repository does not need to contain `setup/configure.py`.
 It also recognizes an existing checkout left by an interrupted setup. To update

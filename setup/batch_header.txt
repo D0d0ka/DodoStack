@@ -1,5 +1,8 @@
 @echo off
 setlocal DisableDelayedExpansion
+if defined DODO_PYTHON goto run_external
+if exist "python\python.exe" set "DODO_PYTHON=%CD%\python\python.exe"
+if defined DODO_PYTHON goto run_external
 py -3 -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>&1
 if not errorlevel 1 goto run_py
 python -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>&1
@@ -8,6 +11,11 @@ python3 -c "import sys; sys.exit(sys.version_info < (3,11))" >nul 2>&1
 if not errorlevel 1 goto run_python3
 echo Install Python 3.11 or newer with venv, SSL and SQLite support. 1>&2
 exit /b 1
+:run_external
+"%DODO_PYTHON%" -c "import sys,venv,ssl,sqlite3; sys.exit(sys.version_info < (3,11))"
+if errorlevel 1 exit /b %errorlevel%
+"%DODO_PYTHON%" -c "import pathlib,sys;exec(compile(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8').split('# DODO_PYTHON_PAYLOAD\n',1)[1],sys.argv[1],'exec'))" "%~f0"
+exit /b %errorlevel%
 :run_py
 py -3 -c "import pathlib,sys;exec(compile(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8').split('# DODO_PYTHON_PAYLOAD\n',1)[1],sys.argv[1],'exec'))" "%~f0"
 exit /b %errorlevel%

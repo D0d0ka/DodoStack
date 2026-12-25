@@ -76,8 +76,8 @@ No PowerShell is needed. If `curl` is unavailable, download
 or [setup.bat](https://raw.githubusercontent.com/D0d0ka/DodoStack/HEAD/setup/setup.bat)
 manually, then run `sh setup.sh` or `setup.bat` respectively.
 
-The guided installer prepares DodoStack, asks about network access and optional
-HTTPS, then prints a **first-account start code** and starts the server.
+The guided installer offers a project-local Python 3.13.14 installation or uses
+your existing Python, asks about network access and optional HTTPS, then prints a **first-account start code** and starts the server.
 
 1. Open the workspace address printed by setup.
 2. Create your owner account using the start code.

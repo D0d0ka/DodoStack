@@ -1,5 +1,7 @@
 # Python virtual environment and cache
 .venv/
+/python/
+/python-build/
 .setup-tools/
 .setup-tls/
 __pycache__/
