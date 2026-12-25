@@ -7,6 +7,7 @@
   <a class="btn btn-primary btn-sm" href="{{ url_for('admin.movie_new') }}">+ Upload movie</a>
   <a class="btn btn-ghost btn-sm" href="{{ url_for('admin.shows') }}">Manage shows</a>
 {% endblock %}
+{% block scripts %}<script src="{{ url_for('static', filename='js/torrent-sharing.js') }}" defer></script>{% endblock %}
 
 {% block content %}
 <section class="admin-panel">
@@ -15,15 +16,32 @@
   {% for torrent in torrents %}
   <article class="field">
     <strong>{{ torrent.name }}</strong>
-    <span>{{ 'Sharing · ' ~ torrent.peers ~ ' peers' if torrent.active else 'Stopped' }}</span>
+    <span>{{ 'Sharing' if torrent.active else 'Stopped' }} · {{ torrent.peers }} connected · {{ torrent.known_peers }} known peers{% if torrent.seeds >= 0 %} · {{ torrent.seeds }} seeds reported by tracker{% endif %}{% if torrent.leechers >= 0 %} · {{ torrent.leechers }} downloading peers reported by tracker{% endif %}</span>
+    {% if torrent.info_hash %}<small>Info hash: {{ torrent.info_hash }}</small>{% endif %}
+    {% if torrent.magnet %}
+    <label class="field-label" for="magnet-{{ torrent.id }}">Magnet link</label>
+    <input class="input" id="magnet-{{ torrent.id }}" value="{{ torrent.magnet }}" readonly>
+    <button class="btn btn-ghost" type="button" data-copy-magnet="magnet-{{ torrent.id }}">Copy magnet</button>
+    {% endif %}
+    <a class="btn btn-ghost" href="{{ url_for('admin.torrent_file', key=torrent.id) }}">Download .torrent</a>
     <form method="post" action="{{ url_for('admin.torrent_sharing', key=torrent.id) }}" referrerpolicy="strict-origin">
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
       <input type="hidden" name="enabled" value="{{ 'false' if torrent.active else 'true' }}">
       <button class="btn btn-ghost" type="submit">{{ 'Stop sharing' if torrent.active else 'Start sharing' }}</button>
     </form>
+    <details>
+      <summary>Remove torrent and original data</summary>
+      <p>Permanently remove this sharing entry, its original video, metadata and partial pieces. The separately imported DodoTV video remains available.</p>
+      <form method="post" action="{{ url_for('admin.torrent_remove', key=torrent.id) }}" referrerpolicy="strict-origin">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label><input type="checkbox" name="confirm" value="delete-originals" required> Delete the original torrent data permanently</label>
+        <button class="btn btn-danger" type="submit">Remove torrent and original data</button>
+      </form>
+    </details>
   </article>
   {% else %}<p class="muted">No saved torrent imports yet.</p>{% endfor %}
 </section>
+<p class="muted">Connected peers are current connections, not the swarm size. Seeds can disconnect from other seeds when neither needs data. Discovery can take time after restarting; availability also depends on trackers, DHT, firewall and network connectivity.</p>
 {% if not ffmpeg %}
 <div class="ffmpeg-banner" role="alert">
   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 2 21h20L12 3Z"/><path d="M12 9v5M12 17h.01"/></svg>

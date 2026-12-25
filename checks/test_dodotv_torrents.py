@@ -9,6 +9,7 @@ from threading import Event
 from time import monotonic, sleep
 import unittest
 from unittest.mock import patch, MagicMock
+from types import SimpleNamespace
 
 from werkzeug.test import Client
 from werkzeug.wrappers import Response
@@ -52,6 +53,55 @@ class Manifest:
 
 
 class TorrentManifestTests(unittest.TestCase):
+    def test_archived_v1_v2_and_hybrid_torrents_keep_identity_trackers_and_magnet(self):
+        try:
+            import libtorrent as lt
+        except ImportError:
+            self.skipTest('Optional libtorrent dependency is not installed')
+        with tempfile.TemporaryDirectory(prefix='dodotv-torrent-identity-') as temp:
+            root = Path(temp)
+            (root / 'video.mp4').write_bytes(b'original fixture data' * 2000)
+            for flag in [lt.create_torrent.v1_only, lt.create_torrent.v2_only, 0]:
+                with self.subTest(flag=flag):
+                    files = lt.file_storage()
+                    files.add_file('video.mp4', (root / 'video.mp4').stat().st_size)
+                    builder = lt.create_torrent(files, 16384, flags=flag)
+                    lt.set_piece_hashes(builder, str(root))
+                    info = lt.torrent_info(builder.generate())
+                    info.add_tracker('https://tracker.example/announce', 0)
+                    info.add_tracker('udp://tracker.example:8080', 1)
+                    engine = TorrentEngine(1, 1)
+                    engine.archive(info, root, 0)
+                    restored = lt.torrent_info(str(root / 'source.torrent'))
+                    self.assertEqual(restored.info_hashes(), info.info_hashes())
+                    self.assertEqual([(t.url, t.tier) for t in restored.trackers()],
+                                     [(t.url, t.tier) for t in info.trackers()])
+                    self.assertEqual(lt.parse_magnet_uri(lt.make_magnet_uri(restored)).info_hashes, info.info_hashes())
+                    session = MagicMock()
+                    with patch.object(engine, 'session', return_value=session):
+                        engine.seed(root, 0)
+                    params = session.add_torrent.call_args.args[0]
+                    self.assertEqual(params.ti.info_hashes(), info.info_hashes())
+                    self.assertEqual(params.ti.files().file_path(0), 'file-0.mp4')
+
+    def test_discovered_public_peer_hints_survive_session_changes(self):
+        try:
+            engine = TorrentEngine(1, 1)
+        except MediaError:
+            self.skipTest('Optional libtorrent dependency is not installed')
+        with tempfile.TemporaryDirectory(prefix='dodotv-peer-hints-') as temp:
+            directory = Path(temp)
+            handle = MagicMock()
+            handle.get_peer_info.return_value = [SimpleNamespace(ip=('8.8.8.8', 5001)),
+                                                SimpleNamespace(ip=('127.0.0.1', 8000))]
+            engine.remember_peers(handle, directory)
+            restarted = TorrentEngine(1, 1)
+            fresh_handle = MagicMock()
+            restarted.discover(fresh_handle, directory)
+            fresh_handle.connect_peer.assert_called_once_with(('8.8.8.8', 5001))
+            fresh_handle.force_reannounce.assert_called_once()
+            fresh_handle.force_dht_announce.assert_called_once()
+
     def test_video_selection_and_size_limits(self):
         self.assertEqual([f['index'] for f in video_files(Manifest(), 100)], [0, 2])
         for manifest in (Manifest(size=101), Manifest(size=0), Manifest(['readme.txt']), Manifest(['video.exe'])):
@@ -464,6 +514,9 @@ class TorrentImportTests(unittest.TestCase):
         engine = MagicMock()
         session, handle = MagicMock(), MagicMock()
         handle.status.return_value.num_peers = 2
+        handle.status.return_value.list_peers = 5
+        handle.status.return_value.num_complete = -1
+        handle.status.return_value.num_incomplete = -1
         engine.seed.return_value = (session, handle)
         self.manager.engine_factory = lambda *args: engine
         response = self.save('/admin/movies/new', key, title='Shared torrent', torrent_seed='y')
@@ -497,6 +550,53 @@ class TorrentImportTests(unittest.TestCase):
         self.assertEqual(restored.shared_torrents(2), [])
         self.manager.set_sharing(key, 1, False)
         restored.set_sharing(key, 1, False)
+
+    def test_remove_originals_keeps_imported_movie_and_checks_permissions(self):
+        key = self.ready()
+        job = self.manager.jobs[key]
+        (job.directory / 'source.torrent').write_bytes(b'fixture metadata')
+        self.assertEqual(self.save('/admin/movies/new', key, title='Keep imported video').status_code, 302)
+        with self.app.app_context():
+            movie = Movie.query.filter_by(title='Keep imported video').one()
+            movie_id, video_path = movie.id, self.root / 'uploads' / movie.video_path
+        original_bytes = video_path.read_bytes()
+        download = f'/admin/torrents/{key}/file'
+        response = self.client.get(download)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.data, b'fixture metadata')
+        self.assertIn('attachment', response.headers['Content-Disposition'])
+        self.assertEqual(response.headers['Cache-Control'], 'no-store')
+        remove = f'/admin/torrents/{key}/remove'
+        self.assertEqual(self.client.post(remove, data={'confirm': 'delete-originals'}).status_code, 400)
+        self.assertEqual(self.client.post(remove, headers=self.headers).status_code, 400)
+        self.user = dict(self.owner, id=2)
+        self.assertEqual(self.client.get(download).status_code, 404)
+        self.assertEqual(self.client.post(remove, data={'confirm': 'delete-originals'}, headers=self.headers).status_code, 404)
+        self.user = None
+        self.assertEqual(self.client.get(download).status_code, 403)
+        self.user = self.owner
+        session, handle = MagicMock(), MagicMock()
+        self.manager.sharing[key] = (session, handle)
+        with patch('dodo.file_access.remove_tree', side_effect=OSError('fixture deletion failure')):
+            self.assertEqual(self.client.post(remove, data={'confirm': 'delete-originals'}, headers=self.headers).status_code, 302)
+        self.assertIn(key, self.manager.seeds)
+        self.assertNotIn(key, self.manager.sharing)
+        self.assertTrue((self.manager.seed_root / key).exists())
+        def delete_after_stopping(directory):
+            session.pause.assert_called_once()
+            session.remove_torrent.assert_called_once_with(handle)
+            shutil.rmtree(directory)
+        with patch('dodo.file_access.remove_tree', side_effect=delete_after_stopping) as deletion:
+            self.assertEqual(self.client.post(remove, data={'confirm': 'delete-originals'}, headers=self.headers).status_code, 302)
+            deletion.assert_called_once_with(self.manager.seed_root / key)
+        session.pause.assert_called_once()
+        session.remove_torrent.assert_called_once_with(handle)
+        self.assertNotIn(key, self.manager.seeds)
+        self.assertFalse((self.manager.seed_root / key).exists())
+        self.assertEqual(video_path.read_bytes(), original_bytes)
+        with self.app.app_context():
+            self.assertEqual(db.session.get(Movie, movie_id).video_path, str(video_path.relative_to(self.root / 'uploads')))
+        self.assertEqual(self.client.get(download).status_code, 404)
 
 
 if __name__ == '__main__':

@@ -5,6 +5,7 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 import re
 import json
 import os
+import ipaddress
 import shutil
 from threading import Event, RLock, Thread
 from time import monotonic
@@ -75,6 +76,34 @@ class TorrentEngine:
         self.lt = libtorrent()
         self.metadata_timeout = metadata_timeout
         self.download_timeout = download_timeout
+        self.peers = []
+
+    def remember_peers(self, handle, directory):
+        # Carry discovered public endpoints across the otherwise independent sessions.
+        peers = []
+        for peer in handle.get_peer_info():
+            host, port = peer.ip
+            if ipaddress.ip_address(host).is_global and 0 < port < 65536:
+                peers.append([host, port])
+        self.peers = peers[:40] or self.peers
+        path = directory / 'peers.json'
+        path.write_text(json.dumps(self.peers), encoding='utf-8')
+        os.chmod(path, 0o600)
+
+    def discover(self, handle, directory):
+        try:
+            peers = json.loads((directory / 'peers.json').read_text())
+        except (OSError, ValueError):
+            peers = self.peers
+        for endpoint in peers[:40]:
+            try:
+                host, port = endpoint
+                if ipaddress.ip_address(host).is_global and type(port) is int and 0 < port < 65536:
+                    handle.connect_peer((host, port))
+            except (ValueError, TypeError, RuntimeError):
+                continue
+        handle.force_reannounce()
+        handle.force_dht_announce()
 
     def session(self):
         return self.lt.session({
@@ -86,7 +115,11 @@ class TorrentEngine:
 
     def archive(self, info, directory, index):
         path = directory / 'source.torrent'
-        path.write_bytes(self.lt.bencode(self.lt.create_torrent(info).generate()))
+        blob = self.lt.bencode(self.lt.create_torrent(info).generate())
+        restored = self.lt.torrent_info(self.lt.bdecode(blob))
+        if restored.info_hashes() != info.info_hashes():
+            raise MediaError('Torrent identity could not be preserved.')
+        path.write_bytes(blob)
         os.chmod(path, 0o600)
 
     def seed(self, directory, index):
@@ -102,7 +135,9 @@ class TorrentEngine:
         params.flags &= ~(self.lt.torrent_flags.auto_managed | self.lt.torrent_flags.paused)
         params.url_seeds, params.http_seeds = [], []
         session = self.session()
-        return session, session.add_torrent(params)
+        handle = session.add_torrent(params)
+        self.discover(handle, directory)
+        return session, handle
 
     def inspect(self, source, blob, directory, cancel):
         if blob is not None:
@@ -123,9 +158,11 @@ class TorrentEngine:
                 if status.errc.value():
                     raise MediaError('Torrent metadata could not be retrieved. Check the link and try again.')
                 if status.has_metadata:
+                    self.remember_peers(handle, directory)
                     info = handle.torrent_file()
-                    for tracker in params.trackers:
-                        info.add_tracker(tracker)
+                    for index, tracker in enumerate(params.trackers):
+                        tier = params.tracker_tiers[index] if index < len(params.tracker_tiers) else 0
+                        info.add_tracker(tracker, tier)
                     return info
                 if monotonic() >= deadline:
                     raise MediaError('Torrent metadata timed out. No peers may be available; try again later.')
@@ -154,6 +191,7 @@ class TorrentEngine:
         session = self.session()
         handle = session.add_torrent(params)
         try:
+            self.discover(handle, directory)
             deadline = monotonic() + self.download_timeout
             while not cancel.is_set():
                 status = handle.status()
@@ -162,6 +200,7 @@ class TorrentEngine:
                 downloaded = min(size, handle.file_progress()[index])
                 progress(downloaded, max(0, status.download_rate), max(0, status.num_peers))
                 if downloaded >= size and status.is_finished:
+                    self.remember_peers(handle, directory)
                     handle.pause()
                     session.pause()
                     # Completion includes verified pieces; flush files before normal media validation.
@@ -394,9 +433,43 @@ class TorrentManager:
             for key, record in self.seeds.items():
                 if record['account_id'] == account_id:
                     item = dict(record, id=key, active=key in self.sharing)
-                    item['peers'] = self.sharing[key][1].status().num_peers if item['active'] else 0
+                    item.update(peers=0, known_peers=0, seeds=-1, leechers=-1, magnet='', info_hash='')
+                    if item['active']:
+                        status = self.sharing[key][1].status()
+                        item.update(peers=status.num_peers, known_peers=status.list_peers,
+                                    seeds=status.num_complete, leechers=status.num_incomplete)
+                    try:
+                        info = libtorrent().torrent_info(str(self.seed_root / key / 'source.torrent'))
+                        item.update(magnet=libtorrent().make_magnet_uri(info),
+                                    info_hash=str(info.info_hashes().v1) if info.info_hashes().has_v1() else str(info.info_hashes().v2))
+                    except (MediaError, RuntimeError, OSError):
+                        pass
                     result.append(item)
             return result
+
+    def owned_seed(self, key, account_id):
+        from dodo.web import abort
+        record = self.seeds.get(key)
+        if record is None or record['account_id'] != account_id:
+            abort(404)
+        return record
+
+    def torrent_file(self, key, account_id):
+        with self.lock:
+            self.owned_seed(key, account_id)
+            return (self.seed_root / key / 'source.torrent').read_bytes()
+
+    def remove_seed(self, key, account_id):
+        from dodo.file_access import remove_tree
+        with self.lock:
+            self.owned_seed(key, account_id)
+            self.set_sharing(key, account_id, False)
+            # set_sharing releases the last native session reference before deleting files.
+            directory = self.seed_root / key
+            if directory.is_symlink():
+                raise MediaError('Invalid torrent storage directory.')
+            remove_tree(directory)
+            self.seeds.pop(key, None)
 
     @contextmanager
     def video(self, key, account_id):
@@ -448,6 +521,30 @@ class TorrentManager:
 
 def register_torrent_routes(bp):
     from dodo.web import admin_only, current_app, jsonify, request
+
+    @bp.get('/torrents/<key>/file')
+    @admin_only
+    def torrent_file(key):
+        from dodo.web import send_file
+        from io import BytesIO
+        blob = current_app.state['torrents'].torrent_file(key, request.shared_user['id'])
+        response = send_file(BytesIO(blob), mimetype='application/x-bittorrent',
+                             as_attachment=True, download_name=f'{key}.torrent', conditional=False)
+        response.headers['Cache-Control'] = 'no-store'
+        return response
+
+    @bp.post('/torrents/<key>/remove')
+    @admin_only
+    def torrent_remove(key):
+        from dodo.web import flash, redirect, url_for
+        if request.form.get('confirm') != 'delete-originals':
+            return jsonify(error='Confirm deletion of the original torrent data.'), 400
+        try:
+            current_app.state['torrents'].remove_seed(key, request.shared_user['id'])
+            flash('Torrent and original data removed. The imported catalog video is unchanged.', 'success')
+        except (MediaError, OSError):
+            flash('Could not remove all torrent data. Sharing was stopped; retry removal.', 'error')
+        return redirect(url_for('admin.media'))
 
     @bp.post('/torrents/<key>/sharing')
     @admin_only
