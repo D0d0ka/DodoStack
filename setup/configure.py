@@ -405,6 +405,7 @@ def main(argv=None):
             from setup.python_runtime import choose
             run(choose(ROOT), '-m', 'venv', venv)
         return subprocess.call([str(python), str(Path(__file__).resolve())], cwd=ROOT)
+    run(sys.executable, '-m', 'pip', 'install', '--upgrade', 'pip')
     run(sys.executable, '-m', 'pip', 'install', '-r', 'requirements.txt')
     if yes('Restore a previous DodoStack .bak backup?'):
         while True:

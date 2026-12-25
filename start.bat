@@ -34,6 +34,8 @@ if exist ".env" goto dependencies
 copy /y ".env.example" ".env" >nul
 if errorlevel 1 goto failed
 :dependencies
+".venv\Scripts\python.exe" -m pip install --upgrade pip
+if errorlevel 1 goto failed
 ".venv\Scripts\python.exe" -m pip install -r requirements.txt
 if errorlevel 1 goto failed
 ".venv\Scripts\python.exe" server.py

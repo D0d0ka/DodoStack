@@ -149,7 +149,8 @@ if sys.argv[1:3] == ['-m', 'venv']:
             self.assertEqual(result.returncode, 0, result.stderr)
             calls = (root / 'calls').read_text()
             self.assertIn('["-m", "venv", ".venv"]', calls)
-            self.assertIn('["-m", "pip", "install", "-r", "requirements.txt"]', calls)
+            self.assertLess(calls.index('["-m", "pip", "install", "--upgrade", "pip"]'),
+                            calls.index('["-m", "pip", "install", "-r", "requirements.txt"]'))
             self.assertIn('["server.py"]', calls)
             # Reuse the environment without invoking the base interpreter again.
             (root / 'calls').unlink()
