@@ -589,6 +589,33 @@ python.chmod(0o700)
         self.assertEqual((checkout / 'server.py').read_bytes(), (REPO / 'server.py').read_bytes())
         self.assertEqual((checkout / 'dodo/certificates.py').read_bytes(), (REPO / 'dodo/certificates.py').read_bytes())
 
+    def test_old_bootstrap_bundle_preserves_newer_clean_tracked_helper(self):
+        spec = importlib.util.spec_from_file_location('setup_bootstrap', REPO / 'setup/bootstrap.py')
+        bootstrap = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bootstrap)
+        checkout = self.root / 'newer-checkout'
+        checkout.mkdir()
+        subprocess.run(['git', 'init', '-q', str(checkout)], check=True)
+        subprocess.run(['git', 'config', 'gc.auto', '0'], cwd=checkout, check=True)
+        helper = checkout / 'setup/configure.py'
+        helper.parent.mkdir()
+        for content in ('# older bundled helper\n', '# newer tracked helper\n'):
+            helper.write_text(content)
+            subprocess.run(['git', 'add', '.'], cwd=checkout, check=True)
+            subprocess.run(['git', '-c', 'user.name=Setup fixture', '-c', 'user.email=setup@example.com',
+                            '-c', 'commit.gpgsign=false', 'commit', '-qm', 'helper revision'], cwd=checkout, check=True)
+        bundle = {'files': {'setup/configure.py': {'content': '# older bundled helper\n',
+                   'previous_sha256': hashlib.sha256(b'').hexdigest()}},
+                  'start_code_patch': subprocess.check_output(['git', 'diff', 'HEAD^', 'HEAD'], cwd=checkout).decode()}
+        for _ in range(2):
+            bootstrap.install(checkout, bundle)
+            self.assertEqual(helper.read_text(), '# newer tracked helper\n')
+            self.assertEqual(subprocess.check_output(['git', 'status', '--porcelain'], cwd=checkout), b'')
+        helper.write_text('# local customization\n')
+        with self.assertRaisesRegex(ValueError, 'local changes'):
+            bootstrap.install(checkout, bundle)
+        self.assertEqual(helper.read_text(), '# local customization\n')
+
 
 if __name__ == '__main__':
     unittest.main()

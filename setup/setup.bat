@@ -56,6 +56,16 @@ def install(root, bundle):
                 tracked = subprocess.run(['git', 'show', f'HEAD:{name}'], cwd=root, capture_output=True)
                 if tracked.returncode or tracked.stdout.replace(b'\r\n', b'\n') != existing.replace(b'\r\n', b'\n'):
                     raise ValueError(f'Setup will not overwrite local changes in {name}.')
+                # A saved standalone installer can predate the checkout it
+                # just cloned. Keep the clean tracked helper if its bundled
+                # replacement already occurs in this checkout's history.
+                blob = subprocess.run(['git', 'hash-object', '--stdin'], input=content,
+                                      cwd=root, capture_output=True, check=True).stdout.decode('ascii').strip()
+                history = subprocess.run(['git', 'log', '-1', '--format=%H',
+                                          f'--find-object={blob}', 'HEAD', '--', name],
+                                         cwd=root, capture_output=True, check=True)
+                if tracked.stdout != content and history.stdout.strip():
+                    continue
         pending.append((path, content))
     # Older upstream checkouts do not yet have first-account admission. Carry
     # that reviewed patch with the installer, and refuse incompatible sources.
