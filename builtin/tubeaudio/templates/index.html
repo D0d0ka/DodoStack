@@ -62,7 +62,10 @@
                  placeholder="https://www.youtube.com/watch?v=..." autocomplete="url">
           <button type="submit" data-submit-label>Convert to MP3</button>
         </div>
-        <p class="hint">Individual videos only, up to three hours and 1 GB.</p>
+        <p class="hint">
+          Individual videos only, up to {{ limits.max_duration_minutes }} minutes
+          and {{ limits.max_media_mb }} MB.
+        </p>
       </form>
       {% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
       {% for message in messages %}<div class="notice success" role="status">{{ message }}</div>{% endfor %}
@@ -78,7 +81,7 @@
           <p class="eyebrow">Your library</p>
           <h2>Recent downloads</h2>
         </div>
-        <span>{{ downloads|length }}/{{ 12 }}</span>
+        <span>{{ downloads|length }}/{{ limits.max_downloads }}</span>
       </div>
       {% if downloads %}
         <div class="download-list">

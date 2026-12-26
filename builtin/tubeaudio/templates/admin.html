@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin">
+  <title>TubeAudio settings</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo.png') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="stylesheet" href="/static/account-menu.css">
+</head>
+<body>
+  {{ admin_navigation }}
+  <header class="site-header">
+    <a class="brand" href="{{ workspace_url }}/">← DodoStack</a>
+    {{ account_menu() }}
+  </header>
+
+  <main>
+    <section class="hero admin-hero">
+      <div class="hero-copy">
+        <img class="logo" src="{{ url_for('static', filename='logo.png') }}" alt="">
+        <div>
+          <p class="eyebrow">Administration</p>
+          <h1>Download limits</h1>
+        </div>
+      </div>
+      <p>These limits apply to every TubeAudio account. Lowering the download count immediately removes the oldest excess files.</p>
+      <form class="admin-form" method="post" action="{{ url_for('admin_settings') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label>
+          <span>Downloads per account</span>
+          <input type="number" name="max_downloads" min="1" max="100" required
+                 value="{{ form.get('max_downloads', limits.max_downloads) }}">
+          <small>1 to 100 completed files</small>
+        </label>
+        <label>
+          <span>Maximum file size</span>
+          <div class="unit-input">
+            <input type="number" name="max_media_mb" min="1" max="4096" required
+                   value="{{ form.get('max_media_mb', limits.max_media_mb) }}">
+            <span>MB</span>
+          </div>
+          <small>1 to 4096 MB per MP3 or MP4</small>
+        </label>
+        <label>
+          <span>Maximum video duration</span>
+          <div class="unit-input">
+            <input type="number" name="max_duration_minutes" min="1" max="720" required
+                   value="{{ form.get('max_duration_minutes', limits.max_duration_minutes) }}">
+            <span>minutes</span>
+          </div>
+          <small>1 to 720 minutes; live streams remain blocked</small>
+        </label>
+        {% if error %}<div class="notice error" role="alert">{{ error }}</div>{% endif %}
+        {% for message in get_flashed_messages() %}
+          <div class="notice success" role="status">{{ message }}</div>
+        {% endfor %}
+        <button type="submit">Save limits</button>
+      </form>
+    </section>
+  </main>
+</body>
+</html>

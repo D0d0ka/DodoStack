@@ -164,6 +164,36 @@ button, .download-button {
 .delete-button:hover { color: #ff9e9e; }
 .empty { padding: 44px 20px; text-align: center; color: #938b84; }
 .empty p { margin-bottom: 6px; color: #d9d2cb; font-weight: 750; }
+.admin-hero h1 { font-size: clamp(2rem, 7vw, 4rem); }
+.admin-form { display: grid; gap: 16px; max-width: 680px; margin-top: 30px; }
+.admin-form > label {
+  display: grid;
+  grid-template-columns: minmax(180px, 1fr) minmax(180px, 1fr);
+  align-items: center;
+  gap: 6px 24px;
+  padding: 18px;
+  border: 1px solid rgba(255, 255, 255, .1);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, .025);
+}
+.admin-form label > span:first-child { font-weight: 800; }
+.admin-form input {
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid #5b524b;
+  border-radius: 10px;
+  color: white;
+  background: #11100f;
+}
+.admin-form small { grid-column: 1 / -1; color: #918980; }
+.unit-input { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 8px; }
+.unit-input span { color: #bdb6ae; font-size: .9rem; }
+.admin-form > button {
+  justify-self: start;
+  padding: 14px 22px;
+  color: #22130e;
+  background: #ef865f;
+}
 :focus-visible { outline: 3px solid #f2a489; outline-offset: 3px; }
 @media (max-width: 650px) {
   .site-header, main { width: min(100% - 24px, 980px); }
@@ -174,4 +204,5 @@ button, .download-button {
   .download .delete-button { grid-column: 3; }
   .download form { grid-column: 3; }
   .download-button { grid-column: 3; }
+  .admin-form > label { grid-template-columns: 1fr; }
 }

@@ -12,6 +12,7 @@ from dodo.storage import SQLiteStore
 from dodo.web import (
     WebApplication,
     abort,
+    admin_only,
     current_user,
     flash,
     get_flashed_messages,
@@ -30,9 +31,14 @@ DATABASE = Path(app.instance_path) / "tubeaudio.sqlite3"
 DOWNLOADS = Path(app.instance_path) / "downloads"
 STAGING = Path(app.instance_path) / "staging"
 MAX_URL_LENGTH = 2048
-MAX_MEDIA_BYTES = 1024 * 1024 * 1024
-MAX_DURATION_SECONDS = 3 * 60 * 60
-MAX_HISTORY = 12
+DEFAULT_MAX_DOWNLOADS = 12
+DEFAULT_MAX_MEDIA_MB = 1024
+DEFAULT_MAX_DURATION_MINUTES = 180
+LIMIT_BOUNDS = {
+    "max_downloads": (1, 100),
+    "max_media_mb": (1, 4096),
+    "max_duration_minutes": (1, 720),
+}
 FORMATS = {
     "audio": {"128": "128", "192": "192", "320": "320"},
     "video": {"360": "360", "720": "720", "1080": "1080"},
@@ -45,6 +51,13 @@ CONVERSION_LOCK = Lock()
 class ConversionError(RuntimeError):
     pass
 
+
+app.admin_tab(
+    "TubeAudio",
+    "/settings",
+    endpoints=("admin_settings",),
+    assets=("static",),
+)
 
 store = SQLiteStore(
     DATABASE,
@@ -67,6 +80,18 @@ store = SQLiteStore(
             "ADD COLUMN media_type TEXT NOT NULL DEFAULT 'audio'",
             "ALTER TABLE downloads "
             "ADD COLUMN quality TEXT NOT NULL DEFAULT '192'",
+        ),
+        (
+            "CREATE TABLE settings ("
+            "id INTEGER PRIMARY KEY CHECK (id=1),"
+            "max_downloads INTEGER NOT NULL,"
+            "max_media_mb INTEGER NOT NULL,"
+            "max_duration_minutes INTEGER NOT NULL"
+            ")",
+            "INSERT INTO settings"
+            "(id,max_downloads,max_media_mb,max_duration_minutes) "
+            f"VALUES (1,{DEFAULT_MAX_DOWNLOADS},{DEFAULT_MAX_MEDIA_MB},"
+            f"{DEFAULT_MAX_DURATION_MINUTES})",
         ),
     ),
 )
@@ -154,7 +179,18 @@ def conversion_settings(media_type, quality):
     )
 
 
-def convert_video(video_url, staging, media_type, quality):
+def current_settings():
+    with store.transaction() as db:
+        row = db.execute(
+            "SELECT max_downloads,max_media_mb,max_duration_minutes "
+            "FROM settings WHERE id=1"
+        ).fetchone()
+    if row is None:
+        raise RuntimeError("TubeAudio settings are unavailable.")
+    return dict(row)
+
+
+def convert_video(video_url, staging, media_type, quality, limits):
     """Download one video and return its metadata and converted media."""
     try:
         import yt_dlp
@@ -165,8 +201,8 @@ def convert_video(video_url, staging, media_type, quality):
         if info.get("is_live"):
             return "Live streams are not supported."
         duration = info.get("duration")
-        if duration and duration > MAX_DURATION_SECONDS:
-            return "This video is longer than the three-hour limit."
+        if duration and duration > limits["max_duration_minutes"] * 60:
+            return "This video is longer than the configured limit."
         return None
 
     class QuietLogger:
@@ -198,7 +234,7 @@ def convert_video(video_url, staging, media_type, quality):
         "retries": 2,
         "fragment_retries": 2,
         "concurrent_fragment_downloads": 1,
-        "max_filesize": MAX_MEDIA_BYTES,
+        "max_filesize": limits["max_media_mb"] * 1024 * 1024,
         "match_filter": length_limit,
         "logger": QuietLogger(),
     }
@@ -212,12 +248,12 @@ def convert_video(video_url, staging, media_type, quality):
         raise ConversionError("No media output was produced.")
     output = outputs[0]
     size = output.stat().st_size
-    if not 128 <= size <= MAX_MEDIA_BYTES:
+    if not 128 <= size <= limits["max_media_mb"] * 1024 * 1024:
         raise ConversionError("The generated media is empty or too large.")
     return info, output
 
 
-def history():
+def history(limit):
     with store.transaction() as db:
         return [
             dict(row)
@@ -225,7 +261,7 @@ def history():
                 "SELECT id, video_id, title, size, created, media_type, quality "
                 "FROM downloads WHERE account_id=? "
                 "ORDER BY created DESC, id DESC LIMIT ?",
-                (current_user.id, MAX_HISTORY),
+                (current_user.id, limit),
             ).fetchall()
         ]
 
@@ -245,13 +281,13 @@ def _remove_file(path):
         app.logger.warning("Could not remove an expired TubeAudio file")
 
 
-def _prune_history(account_id):
+def _prune_history(account_id, limit):
     expired = []
     with store.transaction() as db:
         rows = db.execute(
             "SELECT id, file_name FROM downloads "
             "WHERE account_id=? ORDER BY created DESC, id DESC LIMIT -1 OFFSET ?",
-            (account_id, MAX_HISTORY),
+            (account_id, limit),
         ).fetchall()
         for row in rows:
             db.execute(
@@ -273,15 +309,17 @@ def readable_size(size):
     return f"{int(size) / 1024 / 1024:.1f} MB"
 
 
-def render_index(url="", error="", media_type="audio", quality="192"):
+def render_index(url="", error="", media_type="audio", quality="192", limits=None):
+    limits = limits or current_settings()
     return render_template(
         "index.html",
         url=url,
         error=error,
-        downloads=history(),
+        downloads=history(limits["max_downloads"]),
         messages=get_flashed_messages(),
         media_type=media_type,
         quality=quality,
+        limits=limits,
     )
 
 
@@ -298,6 +336,7 @@ def convert():
     submitted = request.form.get("url", "")
     media_type = request.form.get("media_type", "audio")
     quality = request.form.get("quality", "192")
+    limits = current_settings()
     try:
         video_id, video_url = normalize_youtube_url(submitted)
         conversion_settings(media_type, quality)
@@ -307,6 +346,7 @@ def convert():
             error=str(error),
             media_type=media_type if media_type in FORMATS else "audio",
             quality=quality,
+            limits=limits,
         ), 400
 
     if not CONVERSION_LOCK.acquire(blocking=False):
@@ -315,6 +355,7 @@ def convert():
             error="Another conversion is running. Wait for it to finish, then try again.",
             media_type=media_type,
             quality=quality,
+            limits=limits,
         ), 429
 
     download_id = secrets.token_hex(16)
@@ -322,17 +363,21 @@ def convert():
     try:
         staging.mkdir(parents=True, mode=0o700, exist_ok=False)
         try:
-            info, output = convert_video(video_url, staging, media_type, quality)
+            info, output = convert_video(
+                video_url, staging, media_type, quality, limits
+            )
         except (ConversionError, OSError) as error:
             app.logger.warning("TubeAudio conversion failed type=%s", type(error).__name__)
             return render_index(
                 url=submitted,
                 error=(
                     "The video could not be converted. Check the link and make sure "
-                    "the video is public, under three hours, and available in your region."
+                    "the video is public, within the configured duration and size "
+                    "limits, and available in your region."
                 ),
                 media_type=media_type,
                 quality=quality,
+                limits=limits,
             ), 422
 
         title = str(info.get("title") or f"YouTube {media_type} {video_id}")[:300]
@@ -360,7 +405,7 @@ def convert():
                     quality,
                 ),
             )
-        _prune_history(current_user.id)
+        _prune_history(current_user.id, limits["max_downloads"])
         flash(f"{download_name} is ready to download.")
         return redirect(url_for("index"), 303)
     finally:
@@ -423,3 +468,79 @@ def remove(download_id):
         )
     flash("Download deleted.")
     return redirect(url_for("index"), 303)
+
+
+def parse_limit(form, name, label):
+    raw = form.get(name, "")
+    minimum, maximum = LIMIT_BOUNDS[name]
+    if not raw.isascii() or not raw.isdecimal() or len(raw) > 6:
+        raise ValueError(f"{label} must be a whole number from {minimum} to {maximum}.")
+    value = int(raw)
+    if not minimum <= value <= maximum:
+        raise ValueError(f"{label} must be from {minimum} to {maximum}.")
+    return value
+
+
+def admin_page(*, error="", form=None, limits=None):
+    return render_template(
+        "admin.html",
+        error=error,
+        form=form or {},
+        limits=limits or current_settings(),
+    )
+
+
+@app.route("/settings", methods=("GET", "POST"))
+@admin_only
+def admin_settings():
+    if request.method == "GET":
+        return admin_page()
+
+    verify_form_token()
+    values = {}
+    try:
+        values = {
+            "max_downloads": parse_limit(
+                request.form, "max_downloads", "Downloads per account"
+            ),
+            "max_media_mb": parse_limit(
+                request.form, "max_media_mb", "Maximum file size"
+            ),
+            "max_duration_minutes": parse_limit(
+                request.form, "max_duration_minutes", "Maximum duration"
+            ),
+        }
+    except ValueError as error:
+        return admin_page(error=str(error), form=request.form), 400
+
+    expired = []
+    with store.transaction() as db:
+        db.execute(
+            "UPDATE settings SET max_downloads=?,max_media_mb=?,"
+            "max_duration_minutes=? WHERE id=1",
+            (
+                values["max_downloads"],
+                values["max_media_mb"],
+                values["max_duration_minutes"],
+            ),
+        )
+        accounts = db.execute(
+            "SELECT DISTINCT account_id FROM downloads"
+        ).fetchall()
+        for account in accounts:
+            account_id = account["account_id"]
+            rows = db.execute(
+                "SELECT id,file_name FROM downloads WHERE account_id=? "
+                "ORDER BY created DESC,id DESC LIMIT -1 OFFSET ?",
+                (account_id, values["max_downloads"]),
+            ).fetchall()
+            for row in rows:
+                db.execute(
+                    "DELETE FROM downloads WHERE id=? AND account_id=?",
+                    (row["id"], account_id),
+                )
+                expired.append(_download_path(row["file_name"]))
+    for path in expired:
+        _remove_file(path)
+    flash("TubeAudio limits saved.")
+    return redirect(url_for("admin_settings"), 303)

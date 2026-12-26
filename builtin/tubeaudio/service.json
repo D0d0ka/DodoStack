@@ -4,6 +4,7 @@
   "description": "Convert individual YouTube videos into private MP3 or MP4 downloads.",
   "entrypoint": "app:app",
   "logo": "static/logo.png",
+  "admin_label": "TubeAudio",
   "search_aliases": ["youtube", "mp3", "audio", "download"],
   "order": 145,
   "backup": {
