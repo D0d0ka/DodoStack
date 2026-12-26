@@ -27,7 +27,10 @@ MEDIA = Path(app.instance_path) / 'media'
 imports = ImportQueue(store, MEDIA)
 app.admin_tab('Dodo Music', '/imports', endpoints=('admin_imports', 'admin_enqueue', 'admin_retry'), assets=('static',))
 
-VISIBLE = "(t.visibility='public' OR t.owner_id=?)"
+VISIBLE = """(t.visibility='public' OR ? IN (
+    SELECT t.owner_id UNION ALL SELECT f.account_id FROM channel_follows f
+    JOIN channels fc ON fc.id=f.channel_id
+    WHERE fc.owner_id=t.owner_id AND t.followers_only=1))"""
 TRACK_SELECT = "SELECT t.*,coalesce((SELECT group_concat(ac.name, ', ') FROM track_artists ta JOIN channels ac ON ac.id=ta.channel_id WHERE ta.track_id=t.id),c.name) AS artist FROM tracks t JOIN channels c ON c.id=t.channel_id "
 
 
@@ -82,9 +85,9 @@ def field(name, maximum, *, default='', required=False):
     return value
 
 
-def visibility(default='private'):
+def visibility(default='private', *, allow_followers=False):
     value = request.form.get('visibility', default)
-    if value not in {'public', 'private'}:
+    if value not in ({'public', 'private', 'followers'} if allow_followers else {'public', 'private'}):
         abort(400)
     return value
 
@@ -168,7 +171,46 @@ def channel(channel_id):
             abort(404)
         tracks, paging = page_tracks(db, '(t.channel_id=? OR EXISTS (SELECT 1 FROM track_artists a WHERE a.track_id=t.id AND a.channel_id=?)) AND ' + VISIBLE, [channel_id, channel_id, current_user.id])
         lists = db.execute("SELECT * FROM playlists WHERE owner_id=? AND visibility='public' ORDER BY id DESC LIMIT 100",(row['owner_id'],)).fetchall()
-    return render_template('channel.html', channel=row, playlists=lists, tracks=tracks, paging=paging, page_data=[packed(t) for t in tracks])
+        following = db.execute('SELECT 1 FROM channel_follows WHERE account_id=? AND channel_id=?',
+                               (current_user.id, channel_id)).fetchone() is not None
+        follower_count = db.execute('SELECT count(*) FROM channel_follows WHERE channel_id=?', (channel_id,)).fetchone()[0]
+    return render_template('channel.html', channel=row, following=following, follower_count=follower_count, playlists=lists, tracks=tracks, paging=paging, page_data=[packed(t) for t in tracks])
+
+
+@app.get('/following')
+@require_login
+def following_channels():
+    with store.transaction() as db:
+        total = db.execute('SELECT count(*) FROM channel_follows WHERE account_id=?', (current_user.id,)).fetchone()[0]
+        paging = paginate(total, page=request.args.get('page'), per_page=24, max_per_page=24)
+        channels = db.execute('''SELECT c.*,
+            (SELECT count(*) FROM channel_follows cf WHERE cf.channel_id=c.id) AS follower_count
+            FROM channels c JOIN channel_follows f ON f.channel_id=c.id
+            WHERE f.account_id=? ORDER BY c.name COLLATE NOCASE,c.id LIMIT ? OFFSET ?''',
+            (current_user.id, paging.per_page, paging.offset)).fetchall()
+    return render_template('following.html', channels=channels, paging=paging)
+
+
+@app.post('/channel/<int:channel_id>/follow')
+@require_login
+@form_errors
+def channel_follow(channel_id):
+    following = request.form.get('following')
+    if following not in {'0', '1'}:
+        abort(400)
+    with store.transaction() as db:
+        row = db.execute('SELECT owner_id FROM channels WHERE id=?', (channel_id,)).fetchone()
+        if not row:
+            abort(404)
+        if row['owner_id'] == current_user.id:
+            abort(400)
+        if following == '1':
+            db.execute('INSERT OR IGNORE INTO channel_follows(account_id,channel_id) VALUES (?,?)',
+                       (current_user.id, channel_id))
+        else:
+            db.execute('DELETE FROM channel_follows WHERE account_id=? AND channel_id=?',
+                       (current_user.id, channel_id))
+    return redirect(url_for('channel', channel_id=channel_id), 303)
 
 
 @app.get('/channel/edit')
@@ -237,7 +279,9 @@ def track_save():
     track_id = int(raw_id) if raw_id else None
     with store.transaction() as db:
         old = get_track(db, track_id, own=True) if track_id else None
-    access = visibility(old['visibility'] if old else 'public')
+    access = visibility(('followers' if old['followers_only'] else old['visibility']) if old else 'public', allow_followers=True)
+    followers_only = int(access == 'followers')
+    stored_access = 'private' if followers_only else access
     allow_download = int(bool(old and old['source_id']) or request.form.get('download_enabled') == '1')
     with files() as created:
         cover = uploaded_cover(created, old['cover'] if old else None)
@@ -253,16 +297,19 @@ def track_save():
         if not audio:
             raise MediaError()
         with store.transaction() as db:
+            if followers_only:
+                db.execute('INSERT INTO channels(owner_id,name) VALUES (?,?) ON CONFLICT(owner_id) DO NOTHING',
+                           (current_user.id, current_user.username[:120]))
             if old:
                 get_track(db, track_id, own=True)
-                db.execute('UPDATE tracks SET title=?,description=?,visibility=?,audio=?,cover=?,duration=?,download_enabled=? WHERE id=? AND owner_id=?',
-                           (title, description, access, audio, cover, duration, allow_download, track_id, current_user.id))
+                db.execute('UPDATE tracks SET title=?,description=?,visibility=?,followers_only=?,audio=?,cover=?,duration=?,download_enabled=? WHERE id=? AND owner_id=?',
+                           (title, description, stored_access, followers_only, audio, cover, duration, allow_download, track_id, current_user.id))
             else:
                 db.execute('INSERT INTO channels(owner_id,name) VALUES (?,?) ON CONFLICT(owner_id) DO NOTHING',
                            (current_user.id, current_user.username[:120]))
                 channel_id = db.execute('SELECT id FROM channels WHERE owner_id=?', (current_user.id,)).fetchone()[0]
-                track_id = db.execute('INSERT INTO tracks(owner_id,channel_id,title,description,visibility,audio,cover,duration,download_enabled) '
-                    'VALUES (?,?,?,?,?,?,?,?,?)', (current_user.id, channel_id, title, description, access, audio, cover, duration, allow_download)).lastrowid
+                track_id = db.execute('INSERT INTO tracks(owner_id,channel_id,title,description,visibility,followers_only,audio,cover,duration,download_enabled) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?)', (current_user.id, channel_id, title, description, stored_access, followers_only, audio, cover, duration, allow_download)).lastrowid
     if old:
         discard(MEDIA, [old[key] for key, new in [('audio', audio), ('cover', cover)] if old[key] and old[key] != new])
     return redirect(url_for('track', track_id=track_id), 303)
@@ -493,14 +540,18 @@ def admin_imports():
 @import_allowed
 @form_errors
 def admin_enqueue():
-    video_id, access = youtube_id(field('url', 2048, required=True)), visibility('public')
+    video_id, access = youtube_id(field('url', 2048, required=True)), visibility('public', allow_followers=True)
     with store.transaction() as db:
         if db.execute('SELECT 1 FROM tracks WHERE source_id=?', (video_id,)).fetchone():
             raise MediaError('duplicate')
         if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0] >= 20:
             abort(429)
         if not db.execute("SELECT 1 FROM import_jobs WHERE video_id=? AND state IN ('queued','running')", (video_id,)).fetchone():
-            db.execute('INSERT INTO import_jobs(owner_id,video_id,visibility) VALUES (?,?,?)', (current_user.id, video_id, access))
+            if access == 'followers':
+                db.execute('INSERT INTO channels(owner_id,name) VALUES (?,?) ON CONFLICT(owner_id) DO NOTHING',
+                           (current_user.id, current_user.username[:120]))
+            db.execute('INSERT INTO import_jobs(owner_id,video_id,visibility,followers_only) VALUES (?,?,?,?)',
+                       (current_user.id, video_id, 'private' if access == 'followers' else access, int(access == 'followers')))
     wake_imports()
     return redirect(url_for('admin_imports' if request.admin_mount else 'member_imports'), 303)
 
@@ -516,6 +567,9 @@ def admin_retry(job_id):
             abort(404)
         if db.execute("SELECT count(*) FROM import_jobs WHERE state IN ('queued','running')").fetchone()[0] >= 20:
             abort(429)
+        if job['followers_only']:
+            db.execute('INSERT INTO channels(owner_id,name) VALUES (?,?) ON CONFLICT(owner_id) DO NOTHING',
+                       (current_user.id, current_user.username[:120]))
         db.execute("UPDATE import_jobs SET state='queued',code='',owner_id=? WHERE id=?", (current_user.id, job_id))
     wake_imports()
     return redirect(url_for('admin_imports' if request.admin_mount else 'member_imports'), 303)
@@ -597,18 +651,27 @@ def feed():
         popular=select('AND EXISTS (SELECT 1 FROM play_events e WHERE e.account_id=? AND e.track_id=t.id AND e.played_at>=?)',(account,time.time()-30*86400),
             order='(SELECT count(*) FROM play_events e WHERE e.account_id='+str(int(account))+' AND e.track_id=t.id AND e.played_at>='+str(time.time()-30*86400)+') DESC,t.id DESC',exclude_dislikes=False)
         random_tracks=select(order='random()',limit=12)
+        has_following = db.execute('SELECT 1 FROM channel_follows WHERE account_id=? LIMIT 1', (account,)).fetchone() is not None
+        followed_tracks = select('''AND EXISTS (
+            SELECT 1 FROM channel_follows f WHERE f.account_id=? AND
+            (f.channel_id=t.channel_id OR EXISTS (SELECT 1 FROM track_artists a
+                WHERE a.track_id=t.id AND a.channel_id=f.channel_id)
+             OR (t.followers_only=1 AND EXISTS (SELECT 1 FROM channels fc
+                WHERE fc.id=f.channel_id AND fc.owner_id=t.owner_id))))''', (account,)) if has_following else []
         # Score only visible, non-disliked playlist entries using this account's listening.
         playlists=db.execute("""WITH affinity AS (
             SELECT t.id,1+count(DISTINCT l.track_id) AS score FROM tracks t
             LEFT JOIN listening l ON l.account_id=? AND (l.track_id=t.id OR EXISTS (
               SELECT 1 FROM track_artists a JOIN track_artists b ON a.channel_id=b.channel_id WHERE a.track_id=t.id AND b.track_id=l.track_id)
               OR l.track_id IN (SELECT id FROM tracks WHERE channel_id=t.channel_id))
-            WHERE (t.visibility='public' OR t.owner_id=?) AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1)
+            WHERE """ + VISIBLE + """ AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1)
             GROUP BY t.id
         ) SELECT p.*,sum(a.score) AS relevance FROM playlists p JOIN playlist_tracks pt ON pt.playlist_id=p.id
           JOIN affinity a ON a.id=pt.track_id WHERE (p.visibility='public' OR p.owner_id=?)
           GROUP BY p.id HAVING max(a.score)>1 ORDER BY relevance DESC,p.id DESC LIMIT 8""",(account,account,account,account)).fetchall()
     sections=[('Last listened','Your recent listens · always from the beginning',recent),('Most listened','Your most played tracks in the last 30 days',popular),('Try these','A fresh random selection on every visit',random_tracks)]
+    if has_following:
+        sections.insert(0, ('Following', 'Latest tracks from channels you follow', followed_tracks))
     tracks={t['id']:t for _,_,rows in sections for t in rows}
     return render_template('feed.html',sections=sections,playlists=playlists,page_data=[packed(t) for t in tracks.values()])
 
@@ -691,7 +754,7 @@ def catalog_search(query, account_id, limit=12):
     """Search visible tracks without borrowing the calling service's profile."""
     with store.transaction() as db:
         rows = db.execute(TRACK_SELECT +
-            "WHERE (t.visibility='public' OR t.owner_id=?) "
+            "WHERE " + VISIBLE + " "
             "AND (instr(lower(t.title),lower(?))>0 OR instr(lower(c.name),lower(?))>0 "
             "OR EXISTS (SELECT 1 FROM track_artists ta JOIN channels ac ON ac.id=ta.channel_id "
             "WHERE ta.track_id=t.id AND instr(lower(ac.name),lower(?))>0)) "
@@ -707,7 +770,7 @@ def linked_media(kind, content_id, account_id, action='stream'):
     if kind != 'track':
         abort(404)
     with store.transaction() as db:
-        row = db.execute("SELECT audio,title,cover FROM tracks WHERE id=? AND (visibility='public' OR owner_id=?)",
+        row = db.execute("SELECT t.audio,t.title,t.cover FROM tracks t WHERE t.id=? AND " + VISIBLE,
                          (content_id, account_id)).fetchone()
     if not row:
         abort(404)

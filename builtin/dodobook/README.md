@@ -18,6 +18,20 @@ Sign in with your shared DodoStack account. Your email comes from that account. 
 
 On your first visit, DodoBook opens a welcome screen to choose your DodoBook name and an optional profile picture. Save to continue to the feed. This setup is remembered for your shared account across browsers; existing DodoBook profiles keep their current settings without repeating setup.
 
+Click a post or comment author’s name to open their profile and see their visible posts. From there you can send or respond to a friend request and follow or unfollow them. Profiles show their follower count. Switch between **All posts**, **Following** posts and **Followed profiles** above the feed; the last tab lists the profiles you follow. When creating a post, choose **Everyone**, **Friends only** or **Followers only**. Followers-only posts and attachments are visible to the author and current followers; unfollowing removes access. Following is separate from friendship; friends-only posts still require an accepted friendship, and friendship alone does not grant follower-only access.
+
 Open **Moderation** from the DodoBook user menu. Administrators can assign DodoBook roles and delete posts and comments. Moderators can delete posts and comments they can see. Owners and administrators with the DodoBook permission can also open **Admin → DodoBook** in the workspace.
 
 DodoBook stores social data in `instance/dodobook.db` and files in `static/uploads/` under this directory.
+
+In **dodoYap**, open your profile menu or **User settings → Enable notifications**
+to opt in on this browser. New private and group messages can notify you while the
+tab is hidden or closed; a focused, visible dodoYap page suppresses notifications.
+Clicking a notification opens its chat. Message content is not included in the
+notification. You can turn notifications off from the same control.
+
+Use HTTPS and allow notifications in your browser. On iPhone/iPad, add dodoYap to
+the Home Screen and enable notifications from that app. Delivery depends on your
+browser/OS background settings and a valid signed-in session. Logout requires an
+explicit opt-in again. Update the installed DodoBook package through Service Store
+after updating the host to receive this integration.

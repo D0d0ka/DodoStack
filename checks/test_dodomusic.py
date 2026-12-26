@@ -8,9 +8,43 @@ import tempfile
 import unittest
 
 from checks.workspace_fixture import copy_workspace
+from builtin.dodomusic.models import music_store
+from dodo.storage import SQLiteStore
 
 
 class MusicTests(unittest.TestCase):
+    def test_followers_audience_migration_preserves_data(self):
+        with tempfile.TemporaryDirectory(prefix='dodo-music-audience-') as directory:
+            store = music_store(Path(directory) / 'music.sqlite3')
+            previous = SQLiteStore(store.path, migrations=store.migrations[:6])
+            with previous.transaction() as db:
+                channel = db.execute("INSERT INTO channels(owner_id,name) VALUES (41,'Existing')").lastrowid
+                track = db.execute("INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,duration) VALUES (41,?,'Existing track','private','audio/test.m4a',10)", (channel,)).lastrowid
+                db.execute('INSERT INTO channel_follows VALUES (42,?)', (channel,))
+                db.execute("INSERT INTO import_jobs(owner_id,video_id,visibility) VALUES (41,'existing001','public')")
+            with store.transaction() as db:
+                self.assertEqual(db.execute('SELECT followers_only FROM tracks WHERE id=?', (track,)).fetchone()[0], 0)
+                self.assertEqual(db.execute('SELECT followers_only FROM import_jobs').fetchone()[0], 0)
+                self.assertEqual(db.execute('SELECT channel_id FROM channel_follows WHERE account_id=42').fetchone()[0], channel)
+                db.execute('UPDATE tracks SET followers_only=1 WHERE id=?', (track,))
+            with store.transaction() as db:
+                self.assertEqual(db.execute('SELECT followers_only FROM tracks WHERE id=?', (track,)).fetchone()[0], 1)
+
+    def test_follow_migration_preserves_existing_channels(self):
+        with tempfile.TemporaryDirectory(prefix='dodo-music-migration-') as directory:
+            store = music_store(Path(directory) / 'music.sqlite3')
+            previous = SQLiteStore(store.path, migrations=store.migrations[:5])
+            with previous.transaction() as db:
+                channel = db.execute("INSERT INTO channels(owner_id,name) VALUES (41,'Existing channel')").lastrowid
+            with store.transaction() as db:
+                self.assertEqual(db.execute('SELECT name FROM channels WHERE id=?', (channel,)).fetchone()[0], 'Existing channel')
+                self.assertEqual(db.execute('SELECT count(*) FROM channel_follows').fetchone()[0], 0)
+                db.execute('INSERT INTO channel_follows VALUES (?,?)', (42, channel))
+            with store.transaction() as db:
+                self.assertEqual(db.execute('SELECT channel_id FROM channel_follows WHERE account_id=42').fetchone()[0], channel)
+                db.execute('DELETE FROM channels WHERE id=?', (channel,))
+                self.assertEqual(db.execute('SELECT count(*) FROM channel_follows').fetchone()[0], 0)
+
     def test_isolated_music_service(self):
         if not shutil.which('ffmpeg') or not shutil.which('ffprobe'):
             self.skipTest('FFmpeg and FFprobe are required for real audio checks')

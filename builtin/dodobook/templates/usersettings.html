@@ -3,6 +3,7 @@
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta charset="UTF-8">
+    {% if chat_only %}<link rel="manifest" href="/static/yap.webmanifest"><link rel="apple-touch-icon" href="/static/dodoYap.png">{% endif %}
     <link rel="icon" href="{{ url_for('static', filename=service_logo) }}">
     <title>{{ 'Welcome to ' ~ service_name if onboarding else 'User Settings' }} - {{ service_name }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='workspace-link.css') }}">
@@ -91,6 +92,7 @@
                     </div>
                 </div>
             </form>
+            {% if not onboarding %}{% include "_notifications.html" %}{% endif %}
         </div>
     </main>
 

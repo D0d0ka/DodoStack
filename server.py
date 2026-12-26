@@ -35,6 +35,7 @@ if __name__ == '__main__':
 
 from dodo import federation, federation_ui
 from dodo import security_keys
+from dodo.notifications import PushNotifications
 from dodo.auth import AccountStore, AuthRateLimit, Identity, can_admin, ADMIN_PERMISSIONS
 from dodo import pages
 from dodo.services import SERVICES
@@ -262,6 +263,19 @@ def host_routes(config, *, port=PORT, https=HTTPS, localhost_enabled=LOCALHOST_E
 
 
 HOST_ROUTES = host_routes(os.environ.get("DODO_WORKSPACE_HOSTS", ""))
+
+
+def push_identity(service, origin):
+    for identity, routed_service in HOST_ROUTES.values():
+        if routed_service == service and identity.service_url(service).rstrip('/') == origin:
+            return identity
+    return None
+
+
+notifications = PushNotifications(accounts, push_identity)
+for loaded_app in service_apps.values():
+    if isinstance(loaded_app, WebApplication):
+        loaded_app.state['notifications'] = notifications
 
 # Optional host integration for administrative development tools. Applications
 # must not import server.py (which initializes shared accounts and listeners).
@@ -1119,6 +1133,8 @@ def main():
         restarting = True
         server.shutdown()
 
+    notifications.start()
+
     # Only the supervised entrypoint can restart while retaining the listener.
     updates.start(restart if "_DODO_WORKER_FD" in os.environ else None)
     from dodo.certificates import CertificateRenewal
@@ -1136,6 +1152,7 @@ def main():
         print("\nStopping DodoStack...")
     finally:
         updates.stopped.set()
+        notifications.stop()
         server.server_close()
     return RESTART_EXIT if restarting else 0
 

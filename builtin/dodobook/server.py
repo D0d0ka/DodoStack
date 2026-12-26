@@ -7,6 +7,7 @@ from dodo.web import (
     shared_signin, shared_signout, verify_form_token,
 )
 from dodo.orm import Database, Profiles
+from dodo import notifications
 from werkzeug.utils import secure_filename
 from markupsafe import Markup, escape as html_escape
 from collections import defaultdict
@@ -41,7 +42,8 @@ def service_brand():
 
 @app.before_request
 def restrict_chat_service():
-    if chat_only() and (request.path == '/makeapost' or request.path.startswith('/api/posts/')
+    if chat_only() and (request.path == '/makeapost' or request.path.startswith('/users/')
+                        or request.path.startswith('/api/follows/') or request.path.startswith('/api/posts/')
                         or app.is_admin_endpoint(request.endpoint)):
         abort(404)
 
@@ -136,6 +138,11 @@ class Friendship(db.Model):
     __table_args__ = (db.UniqueConstraint('requester_id', 'addressee_id', name='uq_friendship'),)
 
 
+class Follow(db.Model):
+    follower_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+    followed_id = db.Column(db.Integer, db.ForeignKey('user.id'), primary_key=True)
+
+
 class Group(db.Model):
     id = db.Column(db.Integer, primary_key=True)
     name = db.Column(db.String(100), nullable=False)
@@ -196,7 +203,7 @@ class Post(db.Model):
     title = db.Column(db.String(200), nullable=False)
     subtitle = db.Column(db.String(200), default='')
     content = db.Column(db.Text, nullable=False, default='')
-    visibility = db.Column(db.String(20), default='public')  # public | friends
+    visibility = db.Column(db.String(20), default='public')  # public | friends | followers
     created_at = db.Column(db.DateTime, default=datetime.utcnow)
 
     images = db.relationship('PostImage', backref='post', lazy='dynamic',
@@ -265,6 +272,56 @@ class ChatLastRead(db.Model):
     __table_args__ = (
         db.UniqueConstraint('user_id', 'chat_type', 'chat_id', name='uq_clr'),
     )
+
+
+def push_message_allowed(account_id, data):
+    """Read-only membership/unread check for both background sends and display."""
+    kind = data.get('chat_type')
+    try:
+        chat_id = int(data.get('chat_id', 0))
+        message_id = int(data.get('message_id', 0))
+    except (TypeError, ValueError):
+        return False
+    if not (0 < chat_id < 2**63 and 0 < message_id < 2**63):
+        return False
+    profile_id = db.session.execute(db.select(profiles.links.c.profile_id).where(
+        profiles.links.c.account_id == account_id)).scalar()
+    user = db.session.get(User, profile_id) if profile_id is not None else None
+    if not chat_id or not message_id or user is None or user.is_deleted or not user.profile_completed:
+        return False
+    if kind == 'direct':
+        message = db.session.get(DirectMessage, message_id)
+        allowed = (message and message.receiver_id == user.id and message.sender_id == chat_id
+                   and friendship_between(user.id, chat_id))
+    elif kind == 'group':
+        message = db.session.get(GroupMessage, message_id)
+        allowed = (message and message.group_id == chat_id and message.user_id != user.id
+                   and not message.is_system and GroupMember.query.filter_by(
+                       group_id=chat_id, user_id=user.id, status='member').first())
+    else:
+        return False
+    read = ChatLastRead.query.filter_by(user_id=user.id, chat_type=kind, chat_id=chat_id).first()
+    return bool(allowed and (read is None or (read.last_read_id or 0) < message_id))
+
+
+notifications.install(app, services={'dodoyap'}, authorize=push_message_allowed)
+
+
+def notify_chat_message(message, kind, chat_id):
+    links = profiles.links
+    recipients = db.select(links.c.account_id).join(User, User.id == links.c.profile_id).where(
+        User.is_deleted == False)
+    if kind == 'direct':
+        recipients = recipients.where(User.id == chat_id)
+        target_chat = message.sender_id
+    else:
+        recipients = recipients.join(GroupMember, GroupMember.user_id == User.id).where(
+            GroupMember.group_id == chat_id, GroupMember.status == 'member', User.id != message.user_id)
+        target_chat = chat_id
+    notifications.notify(app, 'dodoyap', db.session.execute(recipients).scalars(),
+        title='dodoYap', body='You have a new message.',
+        url=f'/?chat_type={kind}&chat_id={target_chat}',
+        data={'chat_type': kind, 'chat_id': target_chat, 'message_id': message.id})
 
 
 # ── Auth helpers ──────────────────────────────────────────────────────────────
@@ -379,10 +436,13 @@ def friendship_between(user_id, other_id):
 def visible_posts(friends=None):
     if friends is None:
         friends = current_user.get_friends()
-    friend_ids = [friend.id for friend in friends] + [current_user.id]
+    friend_ids = [friend.id for friend in friends]
+    followed_ids = db.select(Follow.followed_id).where(Follow.follower_id == current_user.id)
     return Post.query.filter(db.or_(
-        Post.user_id.in_(friend_ids),
+        Post.user_id == current_user.id,
         Post.visibility == 'public',
+        db.and_(Post.visibility == 'friends', Post.user_id.in_(friend_ids)),
+        db.and_(Post.visibility == 'followers', Post.user_id.in_(followed_ids)),
     ))
 
 
@@ -620,8 +680,9 @@ def video_embed_filter(url):
 # ── Page routes ───────────────────────────────────────────────────────────────
 
 @app.route('/')
+@app.route('/users/<int:user_id>')
 @require_login
-def index():
+def index(user_id=None):
     friends = current_user.get_friends()
     groups = current_user.get_groups()
 
@@ -634,7 +695,36 @@ def index():
                          .filter_by(user_id=current_user.id, status='invited')
                          .all())
 
-    posts = [] if chat_only() else (visible_posts(friends)
+    profile_user = None
+    profile_friendship = None
+    is_following = False
+    feed_mode = request.args.get('feed', 'all')
+    if feed_mode not in ('all', 'following', 'profiles'):
+        feed_mode = 'all'
+    followed_profiles = []
+    follower_count = 0
+    post_query = visible_posts(friends)
+    if user_id is not None:
+        profile_user = User.query.filter_by(id=user_id, is_deleted=False).first()
+        if profile_user is None:
+            abort(404)
+        profile_friendship = Friendship.query.filter(db.or_(
+            db.and_(Friendship.requester_id == current_user.id, Friendship.addressee_id == user_id),
+            db.and_(Friendship.requester_id == user_id, Friendship.addressee_id == current_user.id),
+        )).first()
+        is_following = db.session.get(Follow, (current_user.id, user_id)) is not None
+        follower_count = (db.session.query(Follow).join(User, User.id == Follow.follower_id)
+                          .filter(Follow.followed_id == user_id, User.is_deleted == False).count())
+        post_query = post_query.filter(Post.user_id == user_id)
+    elif feed_mode == 'profiles' and not chat_only():
+        followed_profiles = (User.query.join(Follow, Follow.followed_id == User.id)
+                             .filter(Follow.follower_id == current_user.id, User.is_deleted == False)
+                             .order_by(User.username, User.id).all())
+    elif feed_mode == 'following':
+        followed_ids = db.select(Follow.followed_id).where(Follow.follower_id == current_user.id)
+        post_query = post_query.filter(Post.user_id.in_(followed_ids))
+
+    posts = [] if chat_only() or (feed_mode == 'profiles' and profile_user is None) else (post_query
              .options(joinedload(Post.author))
              .order_by(Post.created_at.desc())
              .limit(50)
@@ -669,6 +759,12 @@ def index():
         pending_requests=pending_requests,
         group_invitations=group_invitations,
         post_data=post_data,
+        profile_user=profile_user,
+        profile_friendship=profile_friendship,
+        is_following=is_following,
+        feed_mode=feed_mode,
+        follower_count=follower_count,
+        followed_profiles=followed_profiles,
         can_moderate=can_moderate(),
     )
 
@@ -821,6 +917,7 @@ def soft_delete_user(user):
     Friendship.query.filter(
         (Friendship.requester_id == user.id) | (Friendship.addressee_id == user.id)
     ).delete(synchronize_session=False)
+    Follow.query.filter(db.or_(Follow.follower_id == user.id, Follow.followed_id == user.id)).delete(synchronize_session=False)
     GroupMember.query.filter_by(user_id=user.id).delete(synchronize_session=False)
 
 
@@ -833,7 +930,7 @@ def create_post():
     subtitle = request.form.get('subtitle', '').strip()
     content = request.form.get('content', '').strip()
     visibility = request.form.get('visibility', 'public')
-    if visibility not in ('public', 'friends'):
+    if visibility not in ('public', 'friends', 'followers'):
         visibility = 'public'
 
     if not title or not content:
@@ -917,6 +1014,7 @@ def add_comment(post_id):
         'comment': {
             'id': comment.id,
             'author': current_user.display_name,
+            'author_id': current_user.id,
             'text': comment.text,
         }
     })
@@ -932,6 +1030,24 @@ def delete_post(post_id):
     if post.user_id != current_user.id and not can_moderate():
         return jsonify({'success': False, 'message': 'Permission denied.'}), 403
     db.session.delete(post)
+    db.session.commit()
+    return jsonify({'success': True})
+
+
+# Following grants follower-only post access, independently of friendship.
+@app.route('/api/follows/<int:user_id>', methods=['POST', 'DELETE'])
+@require_login
+def follow_user(user_id):
+    target = User.query.filter_by(id=user_id, is_deleted=False).first()
+    if target is None:
+        abort(404)
+    if target.id == current_user.id:
+        return jsonify({'success': False, 'message': 'You cannot follow yourself.'}), 400
+    if request.method == 'POST':
+        db.session.execute(insert(Follow).values(
+            follower_id=current_user.id, followed_id=user_id).on_conflict_do_nothing())
+    else:
+        Follow.query.filter_by(follower_id=current_user.id, followed_id=user_id).delete()
     db.session.commit()
     return jsonify({'success': True})
 
@@ -988,6 +1104,9 @@ def send_friend_request():
     target = db.session.get(User, user_id)
     if not target or target.is_deleted:
         return jsonify({'success': False, 'message': 'User not found.'}), 404
+
+    if target.id == current_user.id:
+        return jsonify({'success': False, 'message': 'You cannot add yourself.'}), 400
 
     existing = Friendship.query.filter(
         ((Friendship.requester_id == current_user.id) & (Friendship.addressee_id == user_id)) |
@@ -1329,6 +1448,12 @@ def send_chat_message():
                 app.logger.exception('Could not remove an unsaved chat attachment')
         raise
 
+    # Both DodoBook and dodoYap write to this chat; deliver only after commit.
+    try:
+        notify_chat_message(msg, chat_type, chat_id)
+    except Exception:
+        app.logger.exception('Could not enqueue chat notification')
+
     return jsonify({
         'success': True,
         'message': {
@@ -1441,6 +1566,7 @@ def init_db():
                 ('book_gm_group_id', 'group_message', 'group_id, id'),
                 ('book_gm_file_path', 'group_message', 'file_path'),
                 ('book_friend_addressee', 'friendship', 'addressee_id, status'),
+                ('book_follow_followed', 'follow', 'followed_id, follower_id'),
                 ('book_group_user_status', 'group_member', 'user_id, status, group_id'),
                 ('book_like_post', 'like', 'post_id'),
                 ('book_comment_post', 'comment', 'post_id, created_at'),

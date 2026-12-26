@@ -13,6 +13,10 @@
 html, body { background: var(--bg); }
 body > header { background: #fff; border-bottom: 1px solid var(--yap-border); }
 header h1 { font-size: 18px; }
+.user-dropdown { width: min(320px, calc(100vw - 32px)); }
+.user-dropdown [aria-label="Notifications"] { padding: 8px 16px; }
+.user-dropdown [aria-label="Notifications"] button { padding: 10px 0; }
+.user-dropdown [aria-label="Notifications"] p { margin: 0 0 8px; line-height: 1.5; color: var(--muted-text); }
 header button, .workspace-link {
     background: #f5f8fd;
     border: 1px solid var(--yap-border);

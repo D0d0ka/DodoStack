@@ -15,7 +15,7 @@ def cleanup(context, base=BASE):
     with database(base / 'instance/music.sqlite3', context) as db:
         if db is None:
             return
-        if db.execute('PRAGMA user_version').fetchone()[0] not in {1, 2, 3, 4, 5}:
+        if db.execute('PRAGMA user_version').fetchone()[0] not in {1, 2, 3, 4, 5, 6, 7}:
             raise ValueError('Unsupported Dodo Music schema')
         keep = references(db, {'tracks': ('audio', 'cover'), 'channels': ('cover',),
                                'playlists': ('cover',)}, context)

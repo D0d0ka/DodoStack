@@ -384,7 +384,18 @@ class ServiceChecks(unittest.TestCase):
 
         self.assertNotEqual(self.call('dodobook', path, user=None)[0], 200)
         with store.transaction() as db:
-            db.execute("UPDATE tracks SET visibility='public' WHERE id=?", (track,))
+            db.execute('UPDATE tracks SET followers_only=1 WHERE id=?', (track,))
+            db.execute('INSERT INTO channel_follows VALUES (?,?)', (self.users[1]['id'], channel))
+        for route in (path, info, cover):
+            self.assertEqual(self.call('dodobook', route, user=1)[0], 200, route)
+        self.assertEqual(self.call('doodle', result['cover_url'], user=1)[0], 200)
+        with store.transaction() as db:
+            db.execute('DELETE FROM channel_follows WHERE account_id=? AND channel_id=?', (self.users[1]['id'], channel))
+        for route in (path, info, cover):
+            self.assertEqual(self.call('dodobook', route, user=1)[0], 404, route)
+        self.assertEqual(self.call('doodle', result['cover_url'], user=1)[0], 404)
+        with store.transaction() as db:
+            db.execute("UPDATE tracks SET visibility='public',followers_only=0 WHERE id=?", (track,))
         self.assertEqual(self.call('dodobook', path, user=1)[0], 200)
         with book.app.app_context():
             post = book.Post(user_id=self.profiles[0], title='Linked media fixture',

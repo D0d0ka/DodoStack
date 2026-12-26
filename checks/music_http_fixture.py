@@ -18,6 +18,7 @@ from urllib.parse import urlencode
 import wave
 
 from PIL import Image
+from werkzeug.exceptions import NotFound
 
 import server
 from dodo.cleanup import Cleanup
@@ -380,7 +381,7 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertNotIn(b'Paging song', self.call('/?q=%25')[1])
         fresh = music.music_store(music.store.path)
         with fresh.transaction() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 5)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 7)
         orphan = music.MEDIA / 'audio' / ('f'*32 + '.m4a')
         orphan.write_bytes(b'orphan')
         os.utime(orphan, (time.time()-3*86400,)*2)
@@ -516,6 +517,164 @@ class MusicHTTPChecks(unittest.TestCase):
         with music.store.transaction() as db:
             db.execute("UPDATE playlists SET visibility='private' WHERE id=?",(playlist,))
         self.assertNotIn(b'Recommended public mix',self.call('/feed')[1])
+
+    def test_079b_channel_follows_and_conditional_feed(self):
+        public = self.upload('Following public track', visibility='public')
+        private = self.upload('Following private track', visibility='private')
+        with music.store.transaction() as db:
+            channel = db.execute('SELECT channel_id FROM tracks WHERE id=?', (public,)).fetchone()[0]
+            artist = db.execute("INSERT INTO channels(source_key,name) VALUES ('fixture:follow','Followed artist')").lastrowid
+            db.execute('INSERT INTO track_artists(track_id,channel_id) VALUES (?,?)', (public, artist))
+        path = f'/channel/{channel}/follow'
+        bob = self.token(user=2)
+        following_section = b'<h2>Following</h2>'
+        self.assertNotIn(following_section, self.call('/feed', user=2)[1])
+        self.assertIn(b'>Follow</button>', self.call(f'/channel/{channel}', user=2)[1])
+        self.assertNotIn(b'>Follow</button>', self.call(f'/channel/{channel}')[1])
+        self.assertEqual(self.call(path, user=None, form={'following':'1'})[0], 401)
+        self.assertEqual(self.call(path, user=2, form={'following':'1'})[0], 400)
+        self.assertEqual(self.call(path, user=2, form=dict(csrf_token=bob, following='invalid'))[0], 400)
+        self.assertEqual(self.call(path, form=dict(csrf_token=self.token(), following='1'))[0], 400)
+        self.assertEqual(self.call('/channel/999999/follow', user=2, form=dict(csrf_token=bob, following='1'))[0], 404)
+        for _ in range(2):
+            self.assertEqual(self.call(path, user=2, form=dict(csrf_token=bob, following='1'))[0], 303)
+        with music.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM channel_follows WHERE account_id=?', (self.users[2]['id'],)).fetchone()[0], 1)
+        self.assertIn(b'>Unfollow</button>', self.call(f'/channel/{channel}', user=2)[1])
+        self.assertNotIn(following_section, self.call('/feed')[1])
+
+        def shelf():
+            body = self.call('/feed', user=2)[1]
+            self.assertIn(following_section, body)
+            return body.split(following_section, 1)[1].split(b'</section>', 1)[0]
+
+        self.assertIn(b'Following public track', shelf())
+        self.assertNotIn(b'Following private track', shelf())
+        self.assertEqual(self.call(f'/channel/{artist}/follow', user=2, form=dict(csrf_token=bob, following='1'))[0], 303)
+        self.assertEqual(shelf().count(f'data-track-menu="{public}"'.encode()), 1)
+        self.call(path, user=2, form=dict(csrf_token=bob, following='0'))
+        self.assertIn(b'Following public track', shelf())  # Secondary artist still followed.
+        self.call(f'/track/{public}/reaction', user=2, form=dict(csrf_token=bob, value='-1'))
+        self.assertNotIn(b'Following public track', shelf())
+        self.call(f'/track/{public}/reaction', user=2, form=dict(csrf_token=bob, value='0'))
+        with music.store.transaction() as db:
+            db.execute("UPDATE tracks SET visibility='private' WHERE id=?", (public,))
+        self.assertNotIn(b'Following public track', shelf())
+        self.assertIn(b'No new tracks from channels you follow yet.', shelf())
+        self.assertEqual(self.call(f'/media/track/{private}/audio', user=2)[0], 404)
+        self.assertEqual(self.call(f'/channel/{artist}/follow', user=2, form=dict(csrf_token=bob, following='0'))[0], 303)
+        self.assertNotIn(following_section, self.call('/feed', user=2)[1])
+        with music.store.transaction() as db:
+            db.execute('DELETE FROM track_artists WHERE channel_id=?', (artist,))
+            db.execute('DELETE FROM channels WHERE id=?', (artist,))
+
+    def test_079c_followers_only_visibility_and_followed_channels(self):
+        title = 'Only followers can hear this'
+        track = self.upload(title, visibility='followers')
+        private = self.upload('Private even for followers')
+        alice, bob = self.token(), self.token(user=2)
+        with music.store.transaction() as db:
+            channel = db.execute('SELECT channel_id FROM tracks WHERE id=?', (track,)).fetchone()[0]
+        follow = f'/channel/{channel}/follow'
+        self.assertIn(b'0 followers', self.call(f'/channel/{channel}')[1])
+        self.assertEqual(self.call('/following', user=None)[0], 303)
+        self.assertIn(b"aren't following any channels", self.call('/following', user=2)[1])
+        self.assertIn(b'value="followers" selected', self.call(f'/track/{track}/edit')[1])
+        self.assertNotIn(b'value="followers"', self.call('/playlist/new')[1])
+        self.assertEqual(self.call('/playlist/save', form=dict(csrf_token=alice, title='Invalid audience', visibility='followers'))[0], 400)
+        self.call('/track/save', form=dict(csrf_token=alice, id=track, title=title, download_enabled='1'))
+        self.assertIn(b'FOLLOWERS ONLY', self.call(f'/track/{track}')[1])
+        playlist = self.new_playlist('Followers visibility intersection', visibility='public')
+        self.call(f'/track/{track}/playlist', form=dict(csrf_token=alice, playlist_id=playlist))
+
+        def verify_access(allowed):
+            status = 200 if allowed else 404
+            for path in (f'/track/{track}', f'/media/track/{track}/audio',
+                         f'/media/track/{track}/cover', f'/track/{track}/download',
+                         f'/api/progress/{track}', f'/api/reaction/{track}'):
+                self.assertEqual(self.call(path, user=2)[0], status, path)
+            self.assertEqual(self.call(f'/media/track/{track}/audio', user=2, method='HEAD')[0], status)
+            self.assertEqual(self.call(f'/media/track/{track}/audio', user=2, extra={'Range':'bytes=0-31'})[0], 206 if allowed else 404)
+            self.assertEqual(self.call(f'/track/{track}/reaction', user=2, form=dict(csrf_token=bob, value='1'))[0], 303 if allowed else 404)
+            self.assertEqual(self.call(f'/api/progress/{track}', user=2, form=dict(csrf_token=bob, position='0.5'))[0], status)
+            for path in ('/feed', '/liked', '/?q=Only+followers', f'/playlist/{playlist}'):
+                body = self.call(path, user=2)[1]
+                self.assertEqual(title.encode() in body, allowed, path)
+            queue = json.loads(self.call(f'/api/playlist/{playlist}/queue', user=2)[1])['tracks']
+            self.assertEqual(any(t['id'] == track for t in queue), allowed)
+            self.assertEqual(bool(music.catalog_search(title, self.users[2]['id'])), allowed)
+            if allowed:
+                self.assertEqual(music.linked_media('track', track, self.users[2]['id'], action='metadata')['title'], title)
+            else:
+                for action in ('metadata', 'cover', 'stream'):
+                    with self.assertRaises(NotFound):
+                        music.linked_media('track', track, self.users[2]['id'], action=action)
+
+        verify_access(False)
+        self.assertEqual(self.call(follow, user=2, form=dict(csrf_token=bob, following='1'))[0], 303)
+        self.assertIn(b'1 follower', self.call(f'/channel/{channel}', user=2)[1])
+        self.assertIn(b'Alice tunes', self.call('/following', user=2)[1])
+        self.assertNotIn(b'Alice tunes', self.call('/following', user=0)[1])
+        self.assertIn(b'/following', self.call('/feed', user=2)[1])
+        verify_access(True)
+        self.assertEqual(self.call(f'/track/{private}', user=2)[0], 404)
+        self.assertEqual(self.call(follow, user=2, form=dict(csrf_token=bob, following='0'))[0], 303)
+        verify_access(False)
+        self.assertNotIn(b'/following', self.call('/feed', user=2)[1])
+        self.assertIn(b'0 followers', self.call(f'/channel/{channel}')[1])
+        # Changing from followers-only to public/private must clear the flag.
+        self.call('/track/save', form=dict(csrf_token=alice, id=track, title=title, visibility='public'))
+        self.assertEqual(self.call(f'/track/{track}', user=2)[0], 200)
+        self.call('/track/save', form=dict(csrf_token=alice, id=track, title=title, visibility='private'))
+        self.assertEqual(self.call(f'/track/{track}', user=2)[0], 404)
+
+    def test_079d_followed_channels_pagination_and_account_isolation(self):
+        account = self.users[2]['id']
+        with music.store.transaction() as db:
+            for number in range(26):
+                channel = db.execute('INSERT INTO channels(source_key,name) VALUES (?,?)',
+                    (f'fixture:page-follow:{number}', f'Follow page {number:02}')).lastrowid
+                db.execute('INSERT INTO channel_follows VALUES (?,?)', (account, channel))
+        try:
+            page1 = self.call('/following', user=2)[1]
+            page2 = self.call('/following?page=2', user=2)[1]
+            self.assertIn(b'Follow page 00', page1)
+            self.assertNotIn(b'Follow page 25', page1)
+            self.assertIn(b'Follow page 25', page2)
+            self.assertIn(b'2 / 2', page2)
+            self.assertNotIn(b'Follow page', self.call('/following', user=1)[1])
+        finally:
+            with music.store.transaction() as db:
+                db.execute("DELETE FROM channels WHERE source_key LIKE 'fixture:page-follow:%'")
+
+    def test_079e_import_followers_audience_uses_uploader_channel(self):
+        token = self.token(user=3, admin=True)
+        with music.store.transaction() as db:
+            sample = db.execute('SELECT audio,duration FROM tracks LIMIT 1').fetchone()
+        result = dict(title='Followers imported fixture', artist='Restricted fixture artist',
+                      source_key='fixture:restricted-artist', audio=sample['audio'], cover=None,
+                      duration=sample['duration'])
+        with patch.object(downloads, 'download', return_value=result):
+            self.assertEqual(self.call('/admin/dodomusic/imports', user=3, admin=True,
+                form=dict(csrf_token=token, url='https://youtu.be/follow00001', visibility='followers'))[0], 303)
+            music.imports.thread.join(10)
+            self.assertFalse(music.imports.thread.is_alive())
+        with music.store.transaction() as db:
+            track = db.execute("SELECT * FROM tracks WHERE source_id='follow00001'").fetchone()
+            self.assertEqual((track['visibility'], track['followers_only']), ('private', 1))
+            owner_channel = db.execute('SELECT id FROM channels WHERE owner_id=?', (self.users[3]['id'],)).fetchone()[0]
+        bob = self.token(user=2)
+        try:
+            self.call(f"/channel/{track['channel_id']}/follow", user=2, form=dict(csrf_token=bob, following='1'))
+            self.assertEqual(self.call(f"/track/{track['id']}", user=2)[0], 404)
+            self.call(f'/channel/{owner_channel}/follow', user=2, form=dict(csrf_token=bob, following='1'))
+            self.assertEqual(self.call(f"/track/{track['id']}", user=2)[0], 200)
+            shelf = self.call('/feed', user=2)[1].split(b'<h2>Following</h2>', 1)[1].split(b'</section>', 1)[0]
+            self.assertIn(b'Followers imported fixture', shelf)
+            self.call(f'/channel/{owner_channel}/follow', user=2, form=dict(csrf_token=bob, following='0'))
+            self.assertEqual(self.call(f"/track/{track['id']}", user=2)[0], 404)
+        finally:
+            self.call(f"/channel/{track['channel_id']}/follow", user=2, form=dict(csrf_token=bob, following='0'))
 
     def test_08_downloader_canonicalizes_and_validates_actual_media(self):
         with music.store.transaction() as db:

@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "name": "dodoYap",
+  "short_name": "dodoYap",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#ffffff",
+  "theme_color": "#ffffff",
+  "icons": [{"src": "/static/dodoYap.png", "sizes": "300x300", "type": "image/png"}]
+}

@@ -80,4 +80,12 @@ def music_store(path):
         "INSERT INTO play_events SELECT account_id,track_id,'legacy:'||track_id,updated FROM listening",
         "CREATE INDEX reaction_totals ON reactions(track_id,value)",
         "UPDATE listening SET position=0",
+    ), (
+        "CREATE TABLE channel_follows(account_id INTEGER NOT NULL,channel_id INTEGER NOT NULL REFERENCES channels(id) ON DELETE CASCADE,PRIMARY KEY(account_id,channel_id))",
+        "CREATE INDEX channel_followers ON channel_follows(channel_id,account_id)",
+    ), (
+        # Keep legacy visibility constraints; restricted tracks remain private to
+        # older readers. The extra flag grants access only through current follows.
+        "ALTER TABLE tracks ADD COLUMN followers_only INTEGER NOT NULL DEFAULT 0 CHECK(followers_only IN (0,1) AND (followers_only=0 OR visibility='private'))",
+        "ALTER TABLE import_jobs ADD COLUMN followers_only INTEGER NOT NULL DEFAULT 0 CHECK(followers_only IN (0,1) AND (followers_only=0 OR visibility='private'))",
     )))

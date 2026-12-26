@@ -66,7 +66,7 @@
                     <img class="result-avatar" src="{{ url_for('static', filename='default-avatar.svg') }}" alt="{{ req.requester.display_name }}">
                 {% endif %}
                 <div class="fr-info">
-                    <div class="fr-name">{{ req.requester.display_name }}</div>
+                    <div class="fr-name">{% if not chat_only %}<a style="color:inherit" href="/users/{{ req.requester.id }}">{{ req.requester.display_name }}</a>{% else %}{{ req.requester.display_name }}{% endif %}</div>
                     <div style="color:var(--muted-text);font-size:12px">Wants to be your friend</div>
                 </div>
                 <div class="fr-actions">
@@ -87,7 +87,7 @@
                     <img class="result-avatar" src="{{ url_for('static', filename='default-avatar.svg') }}" alt="{{ req.addressee.display_name }}">
                 {% endif %}
                 <div class="fr-info">
-                    <div class="fr-name">{{ req.addressee.display_name }}</div>
+                    <div class="fr-name">{% if not chat_only %}<a style="color:inherit" href="/users/{{ req.addressee.id }}">{{ req.addressee.display_name }}</a>{% else %}{{ req.addressee.display_name }}{% endif %}</div>
                     <div style="color:var(--muted-text);font-size:12px">Request pending</div>
                 </div>
                 <div class="fr-actions">
@@ -147,7 +147,7 @@
             div.innerHTML = `
                 <img class="result-avatar" src="${u.profile_pic}" alt="${escapeHtml(u.username)}">
                 <div class="result-info">
-                    <div class="result-name">${escapeHtml(u.username)}</div>
+                    <div class="result-name">{% if not chat_only %}<a style="color:inherit" href="/users/${u.id}">${escapeHtml(u.username)}</a>{% else %}${escapeHtml(u.username)}{% endif %}</div>
                 </div>
                 ${action}
             `;

@@ -1,0 +1,11 @@
+{% if chat_only %}
+<section class="form-section" aria-label="Notifications" style="padding:12px 0">
+    <button type="button" class="pill" id="push-toggle" aria-pressed="false" disabled>Enable notifications</button>
+    <p id="push-status" role="status" style="font-size:13px;max-width:38ch;white-space:normal">Off by default. Choose whether to receive notifications on this browser, even with the tab closed.</p>
+</section>
+<script src="/_push/client.js"></script>
+<script>
+    DodoNotifications.mount({button: document.getElementById('push-toggle'),
+        status: document.getElementById('push-status'), csrfToken: {{ csrf_token() | tojson }}, name: 'dodoYap'});
+</script>
+{% endif %}

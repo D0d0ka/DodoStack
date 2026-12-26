@@ -1,7 +1,7 @@
 {% macro icon(name) -%}<svg class="icon" aria-hidden="true"><use href="#i-{{ name }}"></use></svg>{%- endmacro %}
 {% macro csrf() -%}<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">{%- endmacro %}
-{% macro privacy(value='private') %}
-<label>Visibility<select name="visibility"><option value="private" {% if value != 'public' %}selected{% endif %}>Private · only me</option><option value="public" {% if value == 'public' %}selected{% endif %}>Everyone · all signed-in members</option></select></label>
+{% macro privacy(value='private', allow_followers=false) %}
+<label>Visibility<select name="visibility"><option value="private" {% if value == 'private' %}selected{% endif %}>Private · only me</option><option value="public" {% if value == 'public' %}selected{% endif %}>Everyone · all signed-in members</option>{% if allow_followers %}<option value="followers" {% if value == 'followers' %}selected{% endif %}>Followers only · followers of your channel</option>{% endif %}</select></label>
 {% endmacro %}
 {% macro cover_input() %}<label>Cover image<input type="file" name="cover" accept="image/jpeg,image/png,image/webp"><small>JPG, PNG or WebP, up to 12 MiB. Without an image, the Dodo Music logo is used.</small></label>{% endmacro %}
 {% macro pagination(paging) %}
@@ -20,7 +20,7 @@
 <div class="track-list">{% for item in tracks %}<div class="track-row" data-track-menu="{{ item.id }}">
 <button class="track-art" type="button" data-play="{{ item.id }}" aria-label="Play {{ item.title }}"><img src="{{ url_for('track_cover', track_id=item.id) }}" alt="" loading="lazy">{{ icon('play') }}</button>
 <div class="track-text"><a data-nav href="{{ url_for('track', track_id=item.id) }}">{{ item.title }}</a><a class="muted" data-nav href="{{ url_for('channel', channel_id=item.channel_id) }}">{{ item.artist }}</a></div>
-{% if item.visibility == 'private' %}<span class="private-tag" title="Only you">{{ icon('lock') }}<span>Private</span></span>{% endif %}
+{% if item.visibility == 'private' %}<span class="private-tag" title="{{ 'Followers of the uploader' if item.followers_only else 'Only you' }}">{{ icon('lock') }}<span>{{ 'Followers only' if item.followers_only else 'Private' }}</span></span>{% endif %}
 <span class="duration">{{ format_time(item.duration) }}</span>
 {% if playlist and playlist.owner_id == current_user.id %}<div class="row-actions">{% for action,label in [('up','Move up'),('down','Move down'),('remove','Remove from playlist')] %}<form method="post" action="{{ url_for('playlist_track', playlist_id=playlist.id, track_id=item.id, action=action) }}">{{ csrf() }}<button class="icon-button" aria-label="{{ label }}" title="{{ label }}">{{ icon('up' if action == 'up' else 'down' if action == 'down' else 'close') }}</button></form>{% endfor %}</div>{% endif %}
 <a class="icon-button" data-nav href="{{ url_for('track', track_id=item.id) }}" data-open-menu="{{ item.id }}" aria-label="More actions for {{ item.title }}">{{ icon('more') }}</a>

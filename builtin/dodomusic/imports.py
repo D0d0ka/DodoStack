@@ -165,8 +165,8 @@ class ImportQueue:
                     db.execute('INSERT INTO channels(source_key,name,cover) VALUES (?,?,?) ON CONFLICT(source_key) DO NOTHING',
                                (result['source_key'], result['artist'], channel_cover))
                     channel = db.execute('SELECT id FROM channels WHERE source_key=?', (result['source_key'],)).fetchone()[0]
-                    track = db.execute('INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,cover,duration,source_id) '
-                        'VALUES (?,?,?,?,?,?,?,?)', (job['owner_id'], channel, result['title'], job['visibility'],
+                    track = db.execute('INSERT INTO tracks(owner_id,channel_id,title,visibility,followers_only,audio,cover,duration,source_id) '
+                        'VALUES (?,?,?,?,?,?,?,?,?)', (job['owner_id'], channel, result['title'], job['visibility'], job['followers_only'],
                             result['audio'], result['cover'], result['duration'], job['video_id'])).lastrowid
                     names = result.get('artists') or [result['artist']]
                     for name in names:

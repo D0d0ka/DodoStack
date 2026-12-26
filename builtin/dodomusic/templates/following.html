@@ -1,0 +1,10 @@
+{% extends 'base.html' %}
+{% from 'macros.html' import pagination with context %}
+{% block title %}Channels you follow · Dodo Music{% endblock %}
+{% block content %}
+<div class="page-heading"><span class="eyebrow">YOUR MUSIC CIRCLE</span><h1>Channels you follow</h1><p class="muted">{{ paging.total }} channels · <a data-nav href="{{ url_for('feed') }}">Back to feed</a></p></div>
+<div class="artist-results">{% for channel in channels %}
+<a class="artist-result" data-nav href="{{ url_for('channel', channel_id=channel.id) }}"><img src="{{ url_for('channel_cover', channel_id=channel.id) }}" alt="" loading="lazy"><span><strong>{{ channel.name }}</strong><small>{{ channel.follower_count }} {{ 'follower' if channel.follower_count == 1 else 'followers' }}</small></span></a>
+{% else %}<p class="muted">You aren't following any channels yet. <a data-nav href="{{ url_for('index', view='explore') }}">Explore music</a> and follow a channel.</p>{% endfor %}</div>
+{{ pagination(paging) }}
+{% endblock %}

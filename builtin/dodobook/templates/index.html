@@ -3,6 +3,7 @@
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
     <meta charset="UTF-8">
+    {% if chat_only %}<link rel="manifest" href="/static/yap.webmanifest"><link rel="apple-touch-icon" href="/static/dodoYap.png">{% endif %}
     <link rel="icon" href="{{ url_for('static', filename=service_logo) }}">
     <title>{{ service_name }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='workspace-link.css') }}">
@@ -216,7 +217,9 @@
                     {% endif %}
                 </button>
                 <div id="user-dropdown" class="user-dropdown">
+                    {% if not chat_only %}<a href="/users/{{ current_user.id }}">My profile</a>{% endif %}
                     <a href="/profile">User settings</a>
+                    {% include "_notifications.html" %}
                     {% if not chat_only %}
                     {% if can_moderate %}<a href="{{ url_for('adminboard') }}">Moderation</a>{% endif %}
                     <a href="/makeapost">Make a post</a>
@@ -258,7 +261,7 @@
                     {% endif %}
                     <div class="meta">
                         <h5 class="invitation-label">Friend Invitation</h5>
-                        <div class="name">{{ req.requester.username }}</div>
+                        <div class="name">{% if not chat_only %}<a class="profile-link" href="/users/{{ req.requester.id }}">{{ req.requester.display_name }}</a>{% else %}{{ req.requester.display_name }}{% endif %}</div>
                         <div class="invitation-actions">
                             <button class="pill" onclick="respondFriendReq({{ req.id }}, 'accept', this)">Accept</button>
                             <button class="pill" onclick="respondFriendReq({{ req.id }}, 'decline', this)">Decline</button>
@@ -286,11 +289,11 @@
                 {% endfor %}
 
                 {% for friend in friends %}
-                <button type="button" class="friend list-item" data-id="{{ friend.id }}" data-type="direct" data-name="{{ friend.display_name }}"
-                     onclick="openChat('direct', {{ friend.id }}, this)">
+                <{{ 'button' if chat_only else 'div' }} {% if chat_only %}type="button"{% endif %} class="friend list-item" data-id="{{ friend.id }}" data-type="direct" data-name="{{ friend.display_name }}"
+                     {% if chat_only %}onclick="openChat('direct', {{ friend.id }}, this)"{% endif %}>
                     <img src="{{ friend.profile_pic_url() }}" alt="{{ friend.display_name }}">
                     <span class="meta">
-                        <span class="name">{{ friend.display_name }}</span>
+                        <span class="name">{% if not chat_only %}<a class="profile-link" href="/users/{{ friend.id }}">{{ friend.display_name }}</a>{% else %}{{ friend.display_name }}{% endif %}</span>
                         <span class="status" id="online-status-{{ friend.id }}">
                             {% if friend.is_online %}
                             <span class="dot"></span><span>Online</span>
@@ -299,7 +302,8 @@
                             {% endif %}
                         </span>
                     </span>
-                </button>
+                    {% if not chat_only %}<button type="button" class="pill friend-chat" aria-label="Chat with {{ friend.display_name }}" onclick="openChat('direct', {{ friend.id }}, this.closest('.friend'))">Chat</button>{% endif %}
+                </{{ 'button' if chat_only else 'div' }}>
                 {% endfor %}
 
                 {% for group in groups %}
@@ -329,10 +333,54 @@
         {% if not chat_only %}
         <section id="feed">
             <div class="panel feed-heading">
-                <h2 class="muted">Posts</h2>
+                <nav class="feed-tabs" aria-label="Post feed">
+                    <a class="pill" href="/"{% if not profile_user and feed_mode == 'all' %} aria-current="page"{% endif %}>All posts</a>
+                    <a class="pill" href="/?feed=following"{% if not profile_user and feed_mode == 'following' %} aria-current="page"{% endif %}>Following</a>
+                    <a class="pill" href="/?feed=profiles"{% if not profile_user and feed_mode == 'profiles' %} aria-current="page"{% endif %}>Followed profiles</a>
+                </nav>
                 <a class="pill mobile-make-post" href="/makeapost">Make a post</a>
             </div>
 
+            {% if profile_user %}
+            <div class="panel profile-card">
+                <img class="profile-avatar" src="{{ profile_user.profile_pic_url() }}" alt="">
+                <h2>{{ profile_user.display_name }}</h2>
+                <p class="muted follower-count">{{ follower_count }} {{ 'follower' if follower_count == 1 else 'followers' }}</p>
+                {% if profile_user.bio %}<p class="profile-bio">{{ profile_user.bio }}</p>{% endif %}
+                <div class="profile-actions">
+                {% if profile_user.id == current_user.id %}
+                    <a class="pill" href="/profile">Edit profile</a>
+                {% else %}
+                    <button class="pill" onclick="profileAction('/api/follows/{{ profile_user.id }}', '{{ 'DELETE' if is_following else 'POST' }}', null, this)">{{ 'Unfollow' if is_following else 'Follow' }}</button>
+                    {% if not profile_friendship %}
+                    <button class="pill" onclick="profileAction('/api/friends/request', 'POST', {user_id: {{ profile_user.id }}}, this)">Add friend</button>
+                    {% elif profile_friendship.status == 'accepted' %}
+                    <span>Friends</span>
+                    {% elif profile_friendship.requester_id == current_user.id %}
+                    <button class="pill" onclick="profileAction('/api/friends/cancel/{{ profile_friendship.id }}', 'DELETE', null, this)">Cancel friend request</button>
+                    {% else %}
+                    <button class="pill" onclick="profileAction('/api/friends/respond', 'POST', {friendship_id: {{ profile_friendship.id }}, action: 'accept'}, this)">Accept friend request</button>
+                    <button class="pill" onclick="profileAction('/api/friends/respond', 'POST', {friendship_id: {{ profile_friendship.id }}, action: 'decline'}, this)">Decline</button>
+                    {% endif %}
+                {% endif %}
+                </div>
+                <p class="muted">Posts by {{ profile_user.display_name }}</p>
+            </div>
+            {% endif %}
+            {% if feed_mode == 'profiles' and not profile_user %}
+            <div class="panel">
+                <h2>Profiles you follow</h2>
+                <p class="muted">{{ followed_profiles | length }} followed</p>
+                {% for followed in followed_profiles %}
+                <a class="followed-profile profile-link" href="/users/{{ followed.id }}">
+                    <img src="{{ followed.profile_pic_url() }}" alt="">
+                    <span>{{ followed.display_name }}</span>
+                </a>
+                {% else %}
+                <p class="muted">You aren't following anyone yet. Open a user's profile to follow them.</p>
+                {% endfor %}
+            </div>
+            {% else %}
             {% for item in post_data %}
             <article class="post panel" id="post-{{ item.post.id }}">
                 <div style="display:flex;align-items:center;gap:8px;margin-bottom:8px">
@@ -341,9 +389,11 @@
                     {% else %}
                         <img src="{{ url_for('static', filename='default-avatar.svg') }}" alt="{{ item.post.author.username }}" style="width:32px;height:32px;border-radius:8px">
                     {% endif %}
-                    <div class="muted" style="font-size:12px">Posted by {{ item.post.author.username }}</div>
+                    <div class="muted" style="font-size:12px">Posted by {% if not item.post.author.is_deleted %}<a class="profile-link" href="/users/{{ item.post.author.id }}">{{ item.post.author.display_name }}</a>{% else %}{{ item.post.author.display_name }}{% endif %}</div>
                     {% if item.post.visibility == 'friends' %}
                     <span style="font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(30,102,176,0.12);color:var(--muted-text);border:1px solid rgba(30,102,176,0.2);margin-left:auto">👥 Friends only</span>
+                    {% elif item.post.visibility == 'followers' %}
+                    <span class="followers-badge">Followers only</span>
                     {% else %}
                     <span style="font-size:11px;padding:2px 7px;border-radius:999px;background:rgba(55,214,122,0.08);color:var(--muted-text);border:1px solid rgba(55,214,122,0.2);margin-left:auto">🌐 Public</span>
                     {% endif %}
@@ -428,7 +478,7 @@
                             <div class="comments-items">
                                 {% for comment in item.comments %}
                                 <div class="comment-item">
-                                    <div class="comment-author">{{ comment.author.username }}</div>
+                                    <div class="comment-author">{% if not comment.author.is_deleted %}<a class="profile-link" href="/users/{{ comment.author.id }}">{{ comment.author.display_name }}</a>{% else %}{{ comment.author.display_name }}{% endif %}</div>
                                     <div class="comment-text">{{ comment.text }}</div>
                                 </div>
                                 {% endfor %}
@@ -439,9 +489,10 @@
             </article>
             {% else %}
             <div class="panel" style="color:var(--muted-text);font-size:14px;text-align:center;padding:32px">
-                No posts yet. Add friends or make a post to get started!
+                {{ 'No visible posts from this user yet.' if profile_user else ('No posts yet. Follow users to see their posts here.' if feed_mode == 'following' else 'No posts yet. Add friends or make a post to get started!') }}
             </div>
             {% endfor %}
+            {% endif %}
         </section>
         {% endif %}
 
@@ -534,6 +585,22 @@
 
         const mobileBook = window.matchMedia('(max-width: 820px)');
         const bookPanels = document.getElementById('book-panels');
+        async function profileAction(url, method, data, button) {
+            button.disabled = true;
+            try {
+                const response = await bookFetch(url, {
+                    method, headers: {'Content-Type': 'application/json'},
+                    ...(data ? {body: JSON.stringify(data)} : {})
+                });
+                const result = await response.json();
+                if (!response.ok || !result.success) throw new Error(result.message || 'Unable to save. Please try again.');
+                location.reload();
+            } catch (error) {
+                alert(error.message);
+                button.disabled = false;
+            }
+        }
+
         const bookViewOrder = {{ (['chat', 'friends'] if chat_only else ['chat', 'feed', 'friends']) | tojson }};
         const viewButtons = document.querySelectorAll('.mobile-views [data-view]');
 
@@ -705,7 +772,7 @@
         }
 
         async function fetchMessages() {
-            if (!isChatVisible() || !activeChatType || !activeChatId || chatPoll) return;
+            if (document.hidden || !document.hasFocus() || !isChatVisible() || !activeChatType || !activeChatId || chatPoll) return;
             const poll = new AbortController();
             chatPoll = poll;
             try {
@@ -887,13 +954,20 @@
         }
 
         // Restore last chat on page load
+        document.addEventListener('visibilitychange', () => {
+            if (document.hidden) { chatPoll?.abort(); chatPoll = null; }
+            else fetchMessages();
+        });
+        window.addEventListener('focus', fetchMessages);
         document.addEventListener('DOMContentLoaded', () => {
             const savedType = localStorage.getItem('dodobook_chat_type');
             const savedId = localStorage.getItem('dodobook_chat_id');
             const chats = Array.from(document.querySelectorAll('#mainList .list-item'));
             const saved = chats.find(el => el.dataset.type === savedType && el.dataset.id === savedId);
-            const initial = saved || (bookPanels.classList.contains('chat-only') ? chats[0] : null);
-            if (initial) openChat(initial.dataset.type, Number(initial.dataset.id), initial, false);
+            const params = new URLSearchParams(location.search);
+            const target = chats.find(el => el.dataset.type === params.get('chat_type') && el.dataset.id === params.get('chat_id'));
+            const initial = target || saved || (bookPanels.classList.contains('chat-only') ? chats[0] : null);
+            if (initial) openChat(initial.dataset.type, Number(initial.dataset.id), initial, Boolean(target));
         });
 
         // ── Leave / unfriend ──────────────────────────────────────────────────
@@ -1159,7 +1233,7 @@
                     const commentsItems = btn.closest('.comments-list').querySelector('.comments-items');
                     const div = document.createElement('div');
                     div.className = 'comment-item';
-                    div.innerHTML = `<div class="comment-author">${escapeHtml(data.comment.author)}</div><div class="comment-text">${escapeHtml(data.comment.text)}</div>`;
+                    div.innerHTML = `<div class="comment-author"><a class="profile-link" href="/users/${data.comment.author_id}">${escapeHtml(data.comment.author)}</a></div><div class="comment-text">${escapeHtml(data.comment.text)}</div>`;
                     commentsItems.insertBefore(div, commentsItems.firstChild);
                     input.value = '';
                     input.focus();
