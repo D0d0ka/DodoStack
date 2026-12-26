@@ -158,6 +158,8 @@ class YapPushTests(unittest.TestCase):
 
     def test_controls_manifest_assets_and_signed_out_access(self):
         self.assertIn('id="push-toggle"', self.client.get('/').text)
+        self.assertIn('id="push-test"', self.client.get('/').text)
+        self.assertIn('crossorigin="use-credentials"', self.client.get('/').text)
         self.assertIn('id="push-toggle"', self.client.get('/profile').text)
         response = self.client.get('/_push/worker.js')
         self.assertEqual(response.headers['Service-Worker-Allowed'], '/')

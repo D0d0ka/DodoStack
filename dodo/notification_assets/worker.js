@@ -13,6 +13,7 @@ self.addEventListener('push', event => {
         const device = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
         if (device !== message.device) return;
         const params = new URLSearchParams({...message.data, device});
+        if (message.test === true) params.set('test', 'yes');
         let check;
         try {
             const response = await fetch('/_push/check?' + params, {
@@ -23,7 +24,7 @@ self.addEventListener('push', event => {
         } catch (_) { return; }
         if (!check.allowed || check.account !== message.account || check.version !== message.version) return;
         const windows = await self.clients.matchAll({type: 'window', includeUncontrolled: true});
-        if (windows.some(client => client.visibilityState === 'visible' && client.focused)) return;
+        if (message.test !== true && windows.some(client => client.visibilityState === 'visible' && client.focused)) return;
         const url = new URL(message.url || '/', self.location.origin);
         if (url.origin !== self.location.origin) return;
         await self.registration.showNotification(message.title, {

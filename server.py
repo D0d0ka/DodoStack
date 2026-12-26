@@ -56,6 +56,7 @@ from wsproto.events import AcceptConnection
 BASE_DIR = Path(__file__).resolve().parent
 LAUNCH_ENVIRONMENT = dict(os.environ)
 load_dotenv(BASE_DIR / ".env")
+PUSH_SUBJECT = os.environ.get('DODO_PUSH_SUBJECT', '')
 DEBUG = os.environ.get("DODO_DEBUG", "false").strip().lower() in {"true", "1", "yes", "on"}
 log = logging.getLogger("dodo.server")
 if __name__ == "__main__":
@@ -272,7 +273,7 @@ def push_identity(service, origin):
     return None
 
 
-notifications = PushNotifications(accounts, push_identity)
+notifications = PushNotifications(accounts, push_identity, subject=PUSH_SUBJECT)
 for loaded_app in service_apps.values():
     if isinstance(loaded_app, WebApplication):
         loaded_app.state['notifications'] = notifications

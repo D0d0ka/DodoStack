@@ -1,6 +1,6 @@
 /* Shared opt-in controls. No permission prompts or subscriptions on page load. */
 window.DodoNotifications = {
-    async mount({button, status, csrfToken, label = 'Notifications', name = 'this app'}) {
+    async mount({button, testButton, status, csrfToken, label = 'Notifications', name = 'this app'}) {
         const supported = window.isSecureContext && 'serviceWorker' in navigator &&
             'PushManager' in window && 'Notification' in window;
         let enabled = false;
@@ -9,6 +9,7 @@ window.DodoNotifications = {
         const render = () => {
             button.textContent = `${enabled ? 'Turn off' : 'Enable'} ${label.toLowerCase()}`;
             button.setAttribute('aria-pressed', String(enabled));
+            if (testButton) testButton.disabled = !enabled;
         };
         const request = async (action, extra) => {
             const response = await fetch('/_push/subscription', {
@@ -16,8 +17,20 @@ window.DodoNotifications = {
                 headers: {'Content-Type': 'application/json', 'X-CSRFToken': csrfToken},
                 body: JSON.stringify({action, ...extra}), keepalive: action === 'presence'
             });
-            if (!response.ok) throw new Error('Could not save notification settings. Try again.');
-            return response.json();
+            const result = await response.json().catch(() => ({}));
+            if (!response.ok) {
+                const error = new Error('Could not save notification settings. Try again.');
+                error.code = result.result;
+                throw error;
+            }
+            return result;
+        };
+        const deliveryStatus = code => {
+            if (code === 'sent') return 'The push service accepted the test. If no notification appears, check your browser and system notification settings and Do Not Disturb/Focus.';
+            if (code === 'provider_401' || code === 'provider_403') return 'The push service rejected authentication. Ask the server owner to check Web Push contact settings and delivery diagnostics.';
+            if (code === 'provider_429') return 'The push service is busy. Wait before trying again.';
+            if (code && (code.startsWith('provider_') || code === 'send_error')) return 'The server could not deliver the notification. Ask the server owner to check Web Push delivery diagnostics.';
+            return 'Waiting for the push service. Check again in a moment.';
         };
         render();
         if (!supported) {
@@ -38,6 +51,33 @@ window.DodoNotifications = {
         }
         render();
         button.disabled = false;
+        if (testButton) testButton.addEventListener('click', async () => {
+            testButton.disabled = true;
+            try {
+                await request('test', {endpoint});
+                status.textContent = 'Sending a test notification to this browser…';
+                for (let attempt = 0; attempt < 12; attempt++) {
+                    await new Promise(resolve => setTimeout(resolve, 750));
+                    const result = await request('status', {endpoint});
+                    if (!result.enabled) {
+                        enabled = false;
+                        status.textContent = 'This subscription expired. Enable notifications again.';
+                        break;
+                    }
+                    if (!['queued', 'sending'].includes(result.last_result)) {
+                        status.textContent = deliveryStatus(result.last_result);
+                        break;
+                    }
+                    if (attempt === 11) status.textContent = deliveryStatus('pending');
+                }
+            } catch (error) {
+                status.textContent = error.code === 'cooldown'
+                    ? 'Wait one minute between test notifications.'
+                    : 'Could not send the test notification. Check your connection and try again.';
+            } finally {
+                render();
+            }
+        });
         const presence = () => {
             if (enabled && endpoint) request('presence', {
                 endpoint, active: !document.hidden && document.hasFocus()

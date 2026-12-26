@@ -1,9 +1,10 @@
-"""Opt-in Web Push for host-routed services. See notifications.md for integration."""
+"""Opt-in Web Push for host-routed services. See .md/notifications.md for integration."""
 import base64
 from contextlib import closing
 import hashlib
 import heapq
 import itertools
+import ipaddress
 import json
 import logging
 from pathlib import Path
@@ -23,6 +24,33 @@ PREFIX = '/_push/'
 ASSETS = Path(__file__).with_name('notification_assets')
 MAX_DEVICES = 10
 TTL = 300
+TEST_COOLDOWN = 60
+PROJECT_CONTACT = 'https://github.com/D0d0ka/DodoStack'
+
+
+def vapid_subject(workspace_url, configured=''):
+    """Apple rejects localhost VAPID contacts, even for valid local subscriptions."""
+    if configured:
+        value = configured.strip()
+    else:
+        host = urlsplit(workspace_url).hostname or ''
+        local = host == 'localhost' or host.endswith(('.localhost', '.local'))
+        try:
+            local = local or not ipaddress.ip_address(host).is_global
+        except ValueError:
+            pass
+        value = PROJECT_CONTACT if local else workspace_url.rstrip('/')
+    if len(value) > 512 or any(ord(char) < 33 or ord(char) > 126 for char in value):
+        raise ValueError('Invalid Web Push contact.')
+    if re.fullmatch(r'mailto:[^@\s]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,63}', value):
+        return value
+    parsed = urlsplit(value)
+    if (parsed.scheme != 'https' or not parsed.hostname or parsed.username or parsed.password
+            or parsed.fragment or parsed.hostname == 'localhost' or parsed.hostname.endswith(('.localhost', '.local'))):
+        raise ValueError('Use a public HTTPS URL or mailto address for Web Push contact.')
+    if parsed.port is not None and not 1 <= parsed.port <= 65535:
+        raise ValueError('Invalid Web Push contact port.')
+    return value
 
 
 def encode(value):
@@ -85,15 +113,22 @@ class PinnedSession:
 
 def send_webpush(info, payload, private_key, subject):
     from pywebpush import webpush
+    from py_vapid import Vapid
+    # py-vapid's contact regex rejects valid HTTPS paths/ports. Validate the URI
+    # ourselves; its VAPID signing, audience and expiry handling stay in place.
+    subject = vapid_subject('', subject)
+    vapid = Vapid.from_string(private_key)
+    vapid.conf['no-strict'] = True
     return webpush(subscription_info=info, data=json.dumps(payload),
-                   vapid_private_key=private_key, vapid_claims={'sub': subject},
+                   vapid_private_key=vapid, vapid_claims={'sub': subject},
                    ttl=TTL, timeout=5, requests_session=PinnedSession())
 
 
 class PushNotifications:
     """Shared storage and a bounded best-effort sender; no network on request threads."""
-    def __init__(self, accounts, resolve_identity, *, sender=send_webpush):
+    def __init__(self, accounts, resolve_identity, *, sender=send_webpush, subject=''):
         self.accounts, self.resolve_identity, self.sender = accounts, resolve_identity, sender
+        self.subject = vapid_subject('', subject) if subject else ''
         self.queue = Queue(maxsize=256)
         self.slots = BoundedSemaphore(256)
         self.stopped = Event()
@@ -107,6 +142,12 @@ class PushNotifications:
                 service TEXT NOT NULL, origin TEXT NOT NULL, subscription TEXT NOT NULL,
                 session_version INTEGER NOT NULL, created INTEGER NOT NULL,
                 visible_until INTEGER NOT NULL DEFAULT 0)''')
+            columns = {row[1] for row in db.execute('PRAGMA table_info(push_subscriptions)')}
+            for name, declaration in (('last_result', "TEXT NOT NULL DEFAULT 'never'"),
+                                      ('last_attempt', 'INTEGER NOT NULL DEFAULT 0'),
+                                      ('last_test', 'INTEGER NOT NULL DEFAULT 0')):
+                if name not in columns:
+                    db.execute(f'ALTER TABLE push_subscriptions ADD COLUMN {name} {declaration}')
             db.execute('CREATE INDEX IF NOT EXISTS push_recipient ON push_subscriptions(account_id,service,origin)')
             row = db.execute('SELECT private_key FROM push_keys WHERE id=1').fetchone()
             if row is None:
@@ -164,6 +205,49 @@ class PushNotifications:
             db.execute('UPDATE push_subscriptions SET visible_until=? WHERE account_id=? AND service=? '
                        'AND origin=? AND endpoint=?',
                        (int(time.time()) + 20 if active else 0, account_id, service, origin, endpoint))
+
+    def status(self, account_id, service, origin, endpoint):
+        with closing(self.accounts.connect()) as db:
+            row = db.execute('SELECT session_version,last_result,last_attempt,last_test FROM push_subscriptions '
+                             'WHERE account_id=? AND service=? AND origin=? AND endpoint=?',
+                             (account_id, service, origin, endpoint)).fetchone()
+        enabled = bool(row and row['session_version'] == self.accounts.session_version(account_id))
+        return {'enabled': enabled, 'last_result': row['last_result'] if enabled else 'never',
+                'last_attempt': row['last_attempt'] if enabled else 0}
+
+    def test(self, account_id, service, origin, endpoint):
+        """Send only to the requesting account's current opted-in browser."""
+        if not self.slots.acquire(blocking=False):
+            return 'queue_full'
+        queued = False
+        try:
+            with closing(self.accounts.connect()) as db, db:
+                db.execute('BEGIN IMMEDIATE')
+                row = db.execute('SELECT session_version,last_test FROM push_subscriptions '
+                                 'WHERE account_id=? AND service=? AND origin=? AND endpoint=?',
+                                 (account_id, service, origin, endpoint)).fetchone()
+                if not row or row['session_version'] != self.accounts.session_version(account_id):
+                    return 'disabled'
+                now = int(time.time())
+                if now - row['last_test'] < TEST_COOLDOWN:
+                    return 'cooldown'
+                db.execute("UPDATE push_subscriptions SET last_test=?,last_result='queued',last_attempt=? "
+                           'WHERE endpoint=?', (now, now, endpoint))
+            payload = {'title': 'DodoStack', 'body': 'This is your test notification.', 'url': '/', 'data': {},
+                       'test': True, '_target': hashlib.sha256(endpoint.encode()).hexdigest(), '_origin': origin}
+            self.queue.put_nowait((now, account_id, service, payload, None))
+            queued = True
+            return 'queued'
+        finally:
+            if not queued:
+                self.slots.release()
+
+    def record_result(self, row, result):
+        with closing(self.accounts.connect()) as db, db:
+            db.execute('UPDATE push_subscriptions SET last_result=?,last_attempt=? '
+                       'WHERE endpoint=? AND account_id=? AND session_version=? AND subscription=?',
+                       (result, int(time.time()), row['endpoint'], row['account_id'],
+                        row['session_version'], row['subscription']))
 
     def notify(self, service, account_ids, *, title, body, url='/', data=None, authorize=None):
         """Trusted service API. Call after committing; use generic, non-private text."""
@@ -235,9 +319,12 @@ class PushNotifications:
             rows = db.execute('SELECT * FROM push_subscriptions WHERE account_id=? AND service=?',
                               (account_id, service)).fetchall()
         for row in rows:
+            device = hashlib.sha256(row['endpoint'].encode()).hexdigest()
+            if payload.get('test') and (payload.get('_target') != device or payload.get('_origin') != row['origin']):
+                continue
             if row['endpoint'] in completed:
                 continue
-            if row['visible_until'] > time.time():
+            if not payload.get('test') and row['visible_until'] > time.time():
                 # Defer instead of losing a push if a focused browser crashes or
                 # closes without a final visibility update. Other devices proceed.
                 due = min(row['visible_until'] + 0.1, created + TTL + 1)
@@ -251,18 +338,23 @@ class PushNotifications:
                     or row['session_version'] != self.accounts.session_version(account_id)
                     or not self.enabled(account_id, service, row['origin'], row['endpoint'])):
                 continue
-            message = dict(payload, account=account_id, version=row['session_version'],
-                           device=hashlib.sha256(row['endpoint'].encode()).hexdigest(), created=created)
-            subject = 'https://' + urlsplit(identity.workspace_url).hostname
+            message = dict({key: value for key, value in payload.items() if not key.startswith('_')},
+                           account=account_id, version=row['session_version'], device=device, created=created)
             try:
+                self.record_result(row, 'sending')
+                subject = vapid_subject(identity.workspace_url, self.subject)
                 self.sender(json.loads(row['subscription']), message, self.private_key, subject)
+                self.record_result(row, 'sent')
             except Exception as error:
                 response = getattr(error, 'response', None)
-                if response is not None and response.status_code in {404, 410}:
+                status = getattr(response, 'status_code', None)
+                code = f'provider_{status}' if isinstance(status, int) and 100 <= status <= 599 else 'send_error'
+                if status in {404, 410}:
                     self.remove(account_id, service, row['origin'], row['endpoint'])
                 else:
-                    # Do not log provider exceptions: they may contain endpoint credentials.
-                    log.warning('Push provider delivery failed')
+                    self.record_result(row, code)
+                # Only a fixed code/status; provider exceptions may contain credentials.
+                log.error('Push provider delivery failed code=%s', code)
         return retry_at
 
 
@@ -334,7 +426,11 @@ def install(app, *, services, authorize=None):
                 manager.remove(user['id'], request.service, origin, endpoint)
                 return jsonify(enabled=False)
             if action == 'status':
-                return jsonify(enabled=manager.enabled(user['id'], request.service, origin, endpoint))
+                return jsonify(manager.status(user['id'], request.service, origin, endpoint))
+            if action == 'test':
+                result = manager.test(user['id'], request.service, origin, endpoint)
+                status = {'queued': 202, 'cooldown': 429, 'disabled': 403, 'queue_full': 503}[result]
+                return jsonify(result=result), status
             if action == 'presence' and isinstance(value.get('active'), bool):
                 manager.presence(user['id'], request.service, origin, endpoint, value['active'])
                 return jsonify(ok=True)
@@ -352,7 +448,8 @@ def install(app, *, services, authorize=None):
                               (user['id'], request.service, origin)).fetchall()
         enabled = any(hashlib.sha256(row['endpoint'].encode()).hexdigest() == device
                       and row['session_version'] == manager.accounts.session_version(user['id']) for row in rows)
-        allowed = enabled and (authorize is None or bool(authorize(user['id'], request.args.to_dict())))
+        allowed = enabled and (request.args.get('test') == 'yes' or authorize is None
+                               or bool(authorize(user['id'], request.args.to_dict())))
         return jsonify(allowed=allowed, account=user['id'], version=manager.accounts.session_version(user['id']))
 
 

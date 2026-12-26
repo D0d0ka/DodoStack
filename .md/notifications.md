@@ -5,6 +5,9 @@ The host creates and persists one VAPID key pair in the shared account database,
 injects a shared manager into `app.state['notifications']`, and runs one bounded
 background sender. No Firebase account, API key or manual key generation is needed.
 Install the root `requirements.txt` dependencies and restart the host after updating.
+`DODO_PUSH_SUBJECT` optionally sets a public HTTPS contact URL or `mailto:` address.
+With a local workspace, the default is the DodoStack project URL: Safari rejects
+`https://localhost` as a VAPID contact even when subscribing locally succeeds.
 
 ## Add notifications to a service
 
@@ -93,6 +96,14 @@ minutes, failures are not retried, and queued events do not survive a host resta
 Subscriptions and VAPID keys survive restarts and are included in account backups.
 The service's own unread records remain the source of truth.
 
+The optional `testButton` argument to `DodoNotifications.mount` provides an
+explicit current-browser test (one per minute). It bypasses focused-page
+suppression so the user can see the test immediately, while retaining identity,
+service access and opt-in checks. The user sees whether the provider accepted or
+rejected the send; acceptance does not prove that the OS displayed it. Provider
+HTTP failures are recorded as fixed codes in subscription status and sanitized
+error logs, without endpoints, keys or provider response text.
+
 ## Browser requirements
 
 Use HTTPS on the browser-facing service address. Browsers can also treat localhost
@@ -101,16 +112,31 @@ Internet access from the host are needed; closed-tab delivery depends on the
 browser and OS allowing background notifications. It does not depend on an open
 WebSocket, polling page or workspace tab.
 
+On Android, the browser can be woken to handle Web Push even when its windows are
+closed. Browser/system notification permissions, background restrictions and
+force-stop settings still apply. The phone must reach the server through its
+HTTPS address; `localhost` on the phone refers to the phone itself.
+
+On Mac, Chrome can receive pushes with its windows closed while the Chrome
+process remains running. Quitting with Command-Q stops that background delivery.
+Safari on supported macOS versions also supports delivery when Safari is not
+running. Check macOS notification permissions and Focus if the provider accepts
+the test but nothing appears.
+
 On iPhone/iPad, use a supported iOS/iPadOS version (16.4 or newer), add the service
 to the Home Screen, open that app and enable notifications from its button.
 Supply a web app manifest with `display: standalone`, a same-origin start URL and
 icons. dodoYap includes this manifest and its existing app icon. If the browser
 blocks permission, the user must change the site's browser settings before
 enabling again. A new hostname/origin requires a new browser opt-in.
+Authenticated manifest links must specify `crossorigin="use-credentials"` so the
+browser sends the shared service session; keep the existing sign-in gates.
 
 References: [Push API](https://developer.mozilla.org/en-US/docs/Web/API/Push_API),
 [pywebpush](https://github.com/web-push-libs/pywebpush), and
 [WebKit Web Push for web apps](https://webkit.org/blog/13878/web-push-for-web-apps-on-ios-and-ipados/).
+See also [Chrome background delivery](https://web.dev/articles/push-notifications-faq)
+and [Safari background delivery](https://webkit.org/blog/12945/meet-web-push/).
 
 Verification uses temporary stores and mocked providers:
 

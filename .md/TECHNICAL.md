@@ -201,7 +201,7 @@ or local personal stores are used by its tests.
 ## Push notifications
 
 Services can add opt-in, closed-tab Web Push using the shared
-[`dodo.notifications` module](../dodo/notifications.md). dodoYap uses it for private
+[`dodo.notifications` module](notifications.md). dodoYap uses it for private
 and group messages, with controls in its profile menu and user settings.
 
 ## Multiplayer and 3D games

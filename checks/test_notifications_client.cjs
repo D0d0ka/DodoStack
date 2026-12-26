@@ -60,6 +60,12 @@ test('a hidden or unfocused tab allows notifications; a focused visible tab supp
     }
 });
 
+test('an explicit test notification displays in a focused page for troubleshooting', async () => {
+    const app = await worker({windows: [{visibilityState: 'visible', focused: true}]});
+    await app.push({test: true});
+    assert.equal(app.shown.length, 1);
+});
+
 test('disabled, switched, revoked, offline, stale and wrong-device pushes stay silent', async () => {
     for (const config of [{allowed: false}, {account: 8}, {version: 3}, {fail: true}]) {
         const app = await worker(config);
@@ -86,11 +92,14 @@ test('click reuses an existing service tab and refuses an external destination',
 });
 
 async function control({permission = 'default', subscribed = false, enabled = false, supported = true,
-                        saveFails = false} = {}) {
+                        saveFails = false, delivery = 'sent', cooldown = false} = {}) {
     const actions = [], clicks = {}, events = {}, status = {textContent: ''};
+    const testClicks = {};
+    let tested = false;
     let prompts = 0, subscriptions = 0, unsubscriptions = 0;
     const button = {textContent: '', disabled: false, setAttribute() {},
         addEventListener: (name, callback) => clicks[name] = callback};
+    const testButton = {disabled: true, addEventListener: (name, callback) => testClicks[name] = callback};
     const subscription = {endpoint: 'https://push.example.test/device',
         toJSON: () => ({endpoint: 'https://push.example.test/device', keys: {}}),
         unsubscribe: async () => { unsubscriptions++; }};
@@ -108,11 +117,13 @@ async function control({permission = 'default', subscribed = false, enabled = fa
             if (url === '/_push/status') return {ok: true, json: async () => ({public_key: 'AQID'})};
             const body = JSON.parse(options.body);
             actions.push(body.action);
-            return {ok: !(saveFails && body.action === 'enable'), json: async () => ({enabled})};
-        }, atob, Uint8Array, setInterval() {}});
+            if (body.action === 'test') tested = true;
+            return {ok: !(saveFails && body.action === 'enable') && !(cooldown && body.action === 'test'),
+                json: async () => ({enabled, last_result: tested ? delivery : 'never', result: cooldown ? 'cooldown' : 'queued'})};
+        }, atob, Uint8Array, setInterval() {}, setTimeout(callback) {callback();}});
     vm.runInContext(fs.readFileSync(path.join(assets, 'client.js'), 'utf8'), context);
-    await window.DodoNotifications.mount({button, status, csrfToken: 'test-token', name: 'dodoYap'});
-    return {button, status, actions, events, click: async () => clicks.click(),
+    await window.DodoNotifications.mount({button, testButton, status, csrfToken: 'test-token', name: 'dodoYap'});
+    return {button, testButton, status, actions, events, click: async () => clicks.click(), testClick: async () => testClicks.click(),
         counts: () => ({prompts, subscriptions, unsubscriptions})};
 }
 
@@ -152,4 +163,17 @@ test('disable removes server opt-in and unsubscribes; a failed enable never clai
     await failed.click();
     assert.equal(failed.button.textContent, 'Enable notifications');
     assert.match(failed.status.textContent, /Could not change/);
+});
+
+test('test controls expose provider acceptance, authentication failures and cooldown', async () => {
+    for (const [delivery, expected] of [['sent', /accepted/], ['provider_403', /rejected authentication/], ['send_error', /could not deliver/]]) {
+        const app = await control({permission: 'granted', subscribed: true, enabled: true, delivery});
+        assert.equal(app.testButton.disabled, false);
+        await app.testClick();
+        assert.ok(app.actions.includes('test'));
+        assert.match(app.status.textContent, expected);
+    }
+    const limited = await control({permission: 'granted', subscribed: true, enabled: true, cooldown: true});
+    await limited.testClick();
+    assert.match(limited.status.textContent, /one minute/);
 });

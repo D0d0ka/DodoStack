@@ -1,5 +1,6 @@
 """Web Push uses disposable accounts, mocked providers and real payload encryption."""
 from contextlib import closing
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -17,7 +18,7 @@ from werkzeug.test import Client
 from werkzeug.wrappers import Response
 
 from dodo.auth import AccountStore, Identity
-from dodo.notifications import PushNotifications, PinnedSession, encode, install, send_webpush, subscription
+from dodo.notifications import PushNotifications, PinnedSession, encode, install, send_webpush, subscription, vapid_subject, PROJECT_CONTACT
 from dodo.web import WebApplication, csrf_token
 
 
@@ -158,6 +159,23 @@ class PushTests(unittest.TestCase):
         with closing(self.accounts.connect()) as db, db:
             self.assertEqual(db.execute('SELECT count(*) FROM push_subscriptions').fetchone()[0], 0)
 
+    def test_delivery_status_migration_preserves_existing_opt_in_and_keys(self):
+        self.save()
+        with closing(self.accounts.connect()) as db, db:
+            db.execute('ALTER TABLE push_subscriptions RENAME TO legacy_push_subscriptions')
+            db.execute('''CREATE TABLE push_subscriptions (
+                endpoint TEXT PRIMARY KEY, account_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                service TEXT NOT NULL, origin TEXT NOT NULL, subscription TEXT NOT NULL,
+                session_version INTEGER NOT NULL, created INTEGER NOT NULL,
+                visible_until INTEGER NOT NULL DEFAULT 0)''')
+            db.execute('INSERT INTO push_subscriptions SELECT endpoint,account_id,service,origin,subscription,'
+                       'session_version,created,visible_until FROM legacy_push_subscriptions')
+            db.execute('DROP TABLE legacy_push_subscriptions')
+        upgraded = PushNotifications(self.accounts, lambda *_: self.identity, sender=self.sender)
+        self.assertEqual(upgraded.public_key, self.manager.public_key)
+        self.assertEqual(upgraded.status(self.alice, 'dodoyap', self.origin, self.info['endpoint']),
+                         {'enabled': True, 'last_result': 'never', 'last_attempt': 0})
+
     def test_bounded_queue_and_device_count(self):
         for number in range(10):
             self.save(info=browser_subscription(str(number)))
@@ -204,13 +222,45 @@ class PushTests(unittest.TestCase):
         reply.status_code = 201
         reply._content = b''
         with patch.object(PinnedSession, 'post', return_value=reply) as post:
-            send_webpush(info, {'body': 'Functional encryption test'}, self.manager.private_key, 'https://example.test')
+            send_webpush(info, {'body': 'Functional encryption test'}, self.manager.private_key, PROJECT_CONTACT)
         args, kwargs = post.call_args
         self.assertEqual(args[0], info['endpoint'])
         self.assertIn('vapid ', kwargs['headers']['authorization'].lower())
         plaintext = http_ece.decrypt(kwargs['data'], private_key=private,
                                      auth_secret=b'0123456789abcdef', version='aes128gcm')
         self.assertEqual(json.loads(plaintext), {'body': 'Functional encryption test'})
+
+    def test_local_contact_works_with_safari_and_public_contact_keeps_port(self):
+        self.assertEqual(vapid_subject('http://localhost:8000'), PROJECT_CONTACT)
+        self.assertEqual(vapid_subject('http://dodoyap.localhost:8000'), PROJECT_CONTACT)
+        self.assertEqual(vapid_subject('https://workspace.example.com:8443/'), 'https://workspace.example.com:8443')
+        self.assertEqual(vapid_subject('', 'mailto:owner@example.com'), 'mailto:owner@example.com')
+        for value in ('https://localhost', 'http://example.com', 'https://name:password@example.com'):
+            with self.assertRaises(ValueError):
+                vapid_subject('', value)
+
+    def test_explicit_browser_test_scope_cooldown_and_provider_status(self):
+        self.save()
+        other = browser_subscription('other')
+        self.save(info=other)
+        self.manager.presence(self.alice, 'dodoyap', self.origin, self.info['endpoint'], True)
+        self.assertEqual(self.manager.test(self.bob, 'dodoyap', self.origin, self.info['endpoint']), 'disabled')
+        self.assertEqual(self.manager.test(self.alice, 'dodoyap', self.origin, self.info['endpoint']), 'queued')
+        self.assertEqual(self.manager.test(self.alice, 'dodoyap', self.origin, self.info['endpoint']), 'cooldown')
+        self.manager.deliver(*self.manager.queue.get_nowait())
+        self.assertEqual(self.sender.call_count, 1)
+        self.assertTrue(self.sender.call_args.args[1]['test'])
+        self.assertNotIn('_target', self.sender.call_args.args[1])
+        self.assertEqual(self.manager.status(self.alice, 'dodoyap', self.origin, self.info['endpoint'])['last_result'], 'sent')
+        failure = RuntimeError('must not leak provider details')
+        failure.response = Mock(status_code=403)
+        self.sender.side_effect = failure
+        self.manager.presence(self.alice, 'dodoyap', self.origin, self.info['endpoint'], False)
+        with self.assertLogs('dodo.notifications', level='ERROR') as logs:
+            self.deliver()
+        self.assertEqual(self.manager.status(self.alice, 'dodoyap', self.origin, self.info['endpoint'])['last_result'], 'provider_403')
+        self.assertNotIn('must not leak', str(logs.output))
+        self.assertNotIn(self.info['endpoint'], str(logs.output))
 
     def test_private_dns_and_redirects_never_followed(self):
         from dodo.federation import FederationError
@@ -244,6 +294,11 @@ class PushTests(unittest.TestCase):
         response = client.post('/_push/subscription', json=data, headers={'X-CSRFToken': csrf})
         self.assertEqual(response.status_code, 200)
         self.assertTrue(response.json['enabled'])
+        response = client.post('/_push/subscription', json={'action': 'test', 'endpoint': self.info['endpoint']},
+                               headers={'X-CSRFToken': csrf})
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(client.get('/_push/check?device=' + hashlib.sha256(
+            self.info['endpoint'].encode()).hexdigest() + '&test=yes').json['allowed'], True)
         worker = client.get('/_push/worker.js')
         self.assertEqual(worker.headers['Service-Worker-Allowed'], '/')
         self.assertIn('text/javascript', worker.content_type)
