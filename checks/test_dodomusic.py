@@ -13,6 +13,18 @@ from dodo.storage import SQLiteStore
 
 
 class MusicTests(unittest.TestCase):
+    def test_lyrics_migration_preserves_existing_tracks(self):
+        with tempfile.TemporaryDirectory(prefix='dodo-music-lyrics-') as directory:
+            store = music_store(Path(directory) / 'music.sqlite3')
+            previous = SQLiteStore(store.path, migrations=store.migrations[:7])
+            with previous.transaction() as db:
+                channel = db.execute("INSERT INTO channels(owner_id,name) VALUES (41,'Existing')").lastrowid
+                track = db.execute("INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,duration) VALUES (41,?,'Existing track','private','audio/test.m4a',10)", (channel,)).lastrowid
+            with store.transaction() as db:
+                row = db.execute('SELECT title,lyrics FROM tracks WHERE id=?', (track,)).fetchone()
+                self.assertEqual(tuple(row), ('Existing track', ''))
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
+
     def test_followers_audience_migration_preserves_data(self):
         with tempfile.TemporaryDirectory(prefix='dodo-music-audience-') as directory:
             store = music_store(Path(directory) / 'music.sqlite3')

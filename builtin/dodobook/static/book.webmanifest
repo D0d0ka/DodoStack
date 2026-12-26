@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "name": "DodoBook",
+  "short_name": "DodoBook",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#071428",
+  "theme_color": "#071428",
+  "icons": [{"src": "/static/dodobook.png", "sizes": "300x300", "type": "image/png"}]
+}

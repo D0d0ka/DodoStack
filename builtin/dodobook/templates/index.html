@@ -3,7 +3,7 @@
 <head>
     <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
     <meta charset="UTF-8">
-    {% if chat_only %}<link rel="manifest" href="/static/yap.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="/static/dodoYap.png">{% endif %}
+    <link rel="manifest" href="/static/{{ 'yap' if chat_only else 'book' }}.webmanifest" crossorigin="use-credentials"><link rel="apple-touch-icon" href="{{ url_for('static', filename=service_logo) }}">
     <link rel="icon" href="{{ url_for('static', filename=service_logo) }}">
     <title>{{ service_name }}</title>
     <link rel="stylesheet" href="{{ url_for('static', filename='workspace-link.css') }}">
@@ -334,9 +334,9 @@
         <section id="feed">
             <div class="panel feed-heading">
                 <nav class="feed-tabs" aria-label="Post feed">
-                    <a class="pill" href="/"{% if not profile_user and feed_mode == 'all' %} aria-current="page"{% endif %}>All posts</a>
-                    <a class="pill" href="/?feed=following"{% if not profile_user and feed_mode == 'following' %} aria-current="page"{% endif %}>Following</a>
-                    <a class="pill" href="/?feed=profiles"{% if not profile_user and feed_mode == 'profiles' %} aria-current="page"{% endif %}>Followed profiles</a>
+                    <a class="pill" href="/"{% if not profile_user and not single_post and feed_mode == 'all' %} aria-current="page"{% endif %}>All posts</a>
+                    <a class="pill" href="/?feed=following"{% if not profile_user and not single_post and feed_mode == 'following' %} aria-current="page"{% endif %}>Following</a>
+                    <a class="pill" href="/?feed=profiles"{% if not profile_user and not single_post and feed_mode == 'profiles' %} aria-current="page"{% endif %}>Followed profiles</a>
                 </nav>
                 <a class="pill mobile-make-post" href="/makeapost">Make a post</a>
             </div>
@@ -367,7 +367,7 @@
                 <p class="muted">Posts by {{ profile_user.display_name }}</p>
             </div>
             {% endif %}
-            {% if feed_mode == 'profiles' and not profile_user %}
+            {% if feed_mode == 'profiles' and not profile_user and not single_post %}
             <div class="panel">
                 <h2>Profiles you follow</h2>
                 <p class="muted">{{ followed_profiles | length }} followed</p>

@@ -43,7 +43,8 @@ def service_brand():
 @app.before_request
 def restrict_chat_service():
     if chat_only() and (request.path == '/makeapost' or request.path.startswith('/users/')
-                        or request.path.startswith('/api/follows/') or request.path.startswith('/api/posts/')
+                        or request.path.startswith('/posts/') or request.path.startswith('/api/follows/')
+                        or request.path.startswith('/api/posts/')
                         or app.is_admin_endpoint(request.endpoint)):
         abort(404)
 
@@ -304,7 +305,52 @@ def push_message_allowed(account_id, data):
     return bool(allowed and (read is None or (read.last_read_id or 0) < message_id))
 
 
-notifications.install(app, services={'dodoyap'}, authorize=push_message_allowed)
+def push_post_allowed(account_id, data):
+    """Recheck the current follower and post visibility without request globals."""
+    try:
+        post_id = int(data.get('post_id', 0))
+    except (TypeError, ValueError):
+        return False
+    if not 0 < post_id < 2**63:
+        return False
+    profile_id = db.session.execute(db.select(profiles.links.c.profile_id).where(
+        profiles.links.c.account_id == account_id)).scalar()
+    user = db.session.get(User, profile_id) if profile_id is not None else None
+    if user is None or user.is_deleted or not user.profile_completed:
+        return False
+    post = visible_posts(user=user).filter(Post.id == post_id).first()
+    if post is None or post.user_id == user.id:
+        return False
+    author = db.session.get(User, post.user_id)
+    return bool(author and not author.is_deleted and
+                db.session.get(Follow, (user.id, post.user_id)) is not None)
+
+
+def push_notification_allowed(account_id, data):
+    if data.get('event') == 'post':
+        return push_post_allowed(account_id, data)
+    return push_message_allowed(account_id, data)
+
+
+notifications.install(app, services={'dodobook', 'dodoyap'}, authorize=push_notification_allowed)
+
+
+def notify_followers(post):
+    if post.visibility not in ('public', 'friends', 'followers'):
+        return
+    recipients = (db.select(profiles.links.c.account_id)
+                  .join(User, User.id == profiles.links.c.profile_id)
+                  .join(Follow, Follow.follower_id == User.id)
+                  .where(Follow.followed_id == post.user_id, User.id != post.user_id,
+                         User.is_deleted == False, User.profile_completed == True))
+    if post.visibility == 'friends':
+        recipients = recipients.where(db.exists().where(
+            Friendship.status == 'accepted', db.or_(
+                db.and_(Friendship.requester_id == post.user_id, Friendship.addressee_id == User.id),
+                db.and_(Friendship.addressee_id == post.user_id, Friendship.requester_id == User.id))))
+    notifications.notify(app, 'dodobook', db.session.execute(recipients).scalars(),
+        title='DodoBook', body='Someone you follow has a new post.',
+        url=f'/posts/{post.id}', data={'event': 'post', 'post_id': post.id})
 
 
 def notify_chat_message(message, kind, chat_id):
@@ -433,13 +479,15 @@ def friendship_between(user_id, other_id):
     ).filter_by(status='accepted').first()
 
 
-def visible_posts(friends=None):
+def visible_posts(friends=None, *, user=None):
+    if user is None:
+        user = current_user
     if friends is None:
-        friends = current_user.get_friends()
+        friends = user.get_friends()
     friend_ids = [friend.id for friend in friends]
-    followed_ids = db.select(Follow.followed_id).where(Follow.follower_id == current_user.id)
+    followed_ids = db.select(Follow.followed_id).where(Follow.follower_id == user.id)
     return Post.query.filter(db.or_(
-        Post.user_id == current_user.id,
+        Post.user_id == user.id,
         Post.visibility == 'public',
         db.and_(Post.visibility == 'friends', Post.user_id.in_(friend_ids)),
         db.and_(Post.visibility == 'followers', Post.user_id.in_(followed_ids)),
@@ -681,8 +729,9 @@ def video_embed_filter(url):
 
 @app.route('/')
 @app.route('/users/<int:user_id>')
+@app.route('/posts/<int:post_id>')
 @require_login
-def index(user_id=None):
+def index(user_id=None, post_id=None):
     friends = current_user.get_friends()
     groups = current_user.get_groups()
 
@@ -704,7 +753,12 @@ def index(user_id=None):
     followed_profiles = []
     follower_count = 0
     post_query = visible_posts(friends)
-    if user_id is not None:
+    if post_id is not None:
+        post_query = post_query.join(User, User.id == Post.user_id).filter(
+            Post.id == post_id, User.is_deleted == False)
+        if post_query.first() is None:
+            abort(404)
+    elif user_id is not None:
         profile_user = User.query.filter_by(id=user_id, is_deleted=False).first()
         if profile_user is None:
             abort(404)
@@ -724,7 +778,7 @@ def index(user_id=None):
         followed_ids = db.select(Follow.followed_id).where(Follow.follower_id == current_user.id)
         post_query = post_query.filter(Post.user_id.in_(followed_ids))
 
-    posts = [] if chat_only() or (feed_mode == 'profiles' and profile_user is None) else (post_query
+    posts = [] if chat_only() or (feed_mode == 'profiles' and profile_user is None and post_id is None) else (post_query
              .options(joinedload(Post.author))
              .order_by(Post.created_at.desc())
              .limit(50)
@@ -765,6 +819,7 @@ def index(user_id=None):
         feed_mode=feed_mode,
         follower_count=follower_count,
         followed_profiles=followed_profiles,
+        single_post=post_id is not None,
         can_moderate=can_moderate(),
     )
 
@@ -972,6 +1027,10 @@ def create_post():
             db.session.add(PostVideoLink(post_id=post.id, url=url_raw, order=idx))
 
     db.session.commit()
+    try:
+        notify_followers(post)
+    except Exception:
+        app.logger.exception('Could not enqueue post notification')
     return redirect(url_for('index'))
 
 

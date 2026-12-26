@@ -131,6 +131,76 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertEqual(status, 303, body[:300])
         return int(headers['Location'].rsplit('/', 1)[-1])
 
+    def test_lyrics_upload_view_replace_remove_and_authorization(self):
+        token = self.token()
+        fields = dict(csrf_token=token, title='Lyrics fixture', visibility='private')
+        text = 'Original fixture words õäöü\n<script>fixture</script>\nLast line'
+        status, body, headers = self.call('/track/save', form={**fields, 'lyrics_text': 'File takes precedence'}, uploads={
+            'audio': ('song.wav', self.wav, 'audio/wav'),
+            'lyrics': ('words.TXT', ('\ufeff' + text.replace('\n', '\r\n')).encode(), 'text/plain')})
+        self.assertEqual(status, 303, body[:300])
+        path = headers['Location']
+        track = int(path.rsplit('/', 1)[-1])
+        status, body, _ = self.call(path)
+        self.assertEqual(status, 200)
+        self.assertIn('Original fixture words õäöü\n&lt;script&gt;fixture&lt;/script&gt;\nLast line'.encode(), body)
+        self.assertNotIn(b'<script>fixture</script>', body)
+        self.assertEqual(self.call(path, user=None)[0], 303)
+        self.assertEqual(self.call(path, user=2)[0], 404)
+        self.assertIn(b'name="remove_lyrics"', self.call(path + '/edit')[1])
+        fields.update(id=track, visibility='public')
+        self.assertEqual(self.call('/track/save', form=fields)[0], 303)
+        self.assertIn(b'Original fixture words', self.call(path, user=2)[1])
+        self.assertEqual(self.call('/track/save', form={**fields, 'csrf_token': self.token(user=2)},
+            user=2, uploads={'lyrics': ('words.txt', b'Unauthorized replacement', 'text/plain')})[0], 404)
+        self.assertEqual(self.call('/track/save', form={**fields, 'csrf_token': 'bad'},
+            uploads={'lyrics': ('words.txt', b'Bad CSRF', 'text/plain')})[0], 400)
+        for filename, payload in [('words.html', b'text'), ('words.txt', b'\xff'),
+                                  ('words.txt', b'a\x00b'), ('words.txt', b' \n'),
+                                  ('words.txt', b'x' * (256 * 1024 + 1))]:
+            status, body, _ = self.call('/track/save', form=fields,
+                uploads={'lyrics': (filename, payload, 'text/plain')})
+            self.assertEqual(status, 400, body[:300])
+            self.assertIn(b'UTF-8 TXT', body)
+        with music.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT lyrics FROM tracks WHERE id=?', (track,)).fetchone()[0], text)
+        self.assertEqual(self.call('/track/save', form=fields,
+            uploads={'lyrics': ('replacement.txt', b'Replacement fixture\nSecond line', 'text/plain')})[0], 303)
+        self.assertIn(b'Replacement fixture\nSecond line', self.call(path, user=2)[1])
+        self.assertNotIn(b'Original fixture words', self.call(path)[1])
+        fields['visibility'] = 'followers'
+        self.assertEqual(self.call('/track/save', form=fields)[0], 303)
+        self.assertEqual(self.call(path, user=2)[0], 404)
+        with music.store.transaction() as db:
+            channel = db.execute('SELECT id FROM channels WHERE owner_id=?', (self.users[1]['id'],)).fetchone()[0]
+        follow = f'/channel/{channel}/follow'
+        self.assertEqual(self.call(follow, user=2, form=dict(csrf_token=self.token(user=2), following='1'))[0], 303)
+        self.assertIn(b'Replacement fixture', self.call(path, user=2)[1])
+        self.assertEqual(self.call(follow, user=2, form=dict(csrf_token=self.token(user=2), following='0'))[0], 303)
+        self.assertEqual(self.call(path, user=2)[0], 404)
+        self.assertEqual(self.call('/track/save', form={**fields, 'remove_lyrics': '1'})[0], 303)
+        self.assertNotIn(b'id="lyrics-heading"', self.call(path)[1])
+
+    def test_lyrics_written_or_pasted_on_upload_and_edit(self):
+        fields = dict(csrf_token=self.token(), title='Typed lyrics fixture', visibility='public',
+                      lyrics_text='Written fixture õäöü\r\n<em>Plain text</em>')
+        status, body, headers = self.call('/track/save', form=fields,
+            uploads={'audio': ('song.wav', self.wav, 'audio/wav')})
+        self.assertEqual(status, 303, body[:300])
+        path = headers['Location']
+        fields['id'] = int(path.rsplit('/', 1)[-1])
+        self.assertIn('Written fixture õäöü\n&lt;em&gt;Plain text&lt;/em&gt;'.encode(), self.call(path, user=2)[1])
+        self.assertIn(b'name="lyrics_text"', self.call(path + '/edit')[1])
+        self.assertIn(b'&lt;em&gt;Plain text&lt;/em&gt;</textarea>', self.call(path + '/edit')[1])
+        fields['lyrics_text'] = 'Pasted fixture\nAnother line'
+        self.assertEqual(self.call('/track/save', form=fields)[0], 303)
+        self.assertIn(b'Pasted fixture\nAnother line', self.call(path)[1])
+        for invalid in ('x' * (256 * 1024 + 1), 'õ' * (128 * 1024 + 1), 'Null\x00byte'):
+            self.assertEqual(self.call('/track/save', form={**fields, 'lyrics_text': invalid})[0], 400)
+        self.assertIn(b'Pasted fixture', self.call(path)[1])
+        self.assertEqual(self.call('/track/save', form={**fields, 'lyrics_text': ''})[0], 303)
+        self.assertNotIn(b'id="lyrics-heading"', self.call(path)[1])
+
     def test_01_pages_assets_and_signed_out_access(self):
         for path in ('/', '/upload', '/playlists', '/channel', '/track/1', '/media/track/1/audio', '/media/track/1/cover', '/media/playlist/1/cover'):
             self.assertEqual(self.call(path, user=None)[0], 303, path)
@@ -381,7 +451,7 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertNotIn(b'Paging song', self.call('/?q=%25')[1])
         fresh = music.music_store(music.store.path)
         with fresh.transaction() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 7)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
         orphan = music.MEDIA / 'audio' / ('f'*32 + '.m4a')
         orphan.write_bytes(b'orphan')
         os.utime(orphan, (time.time()-3*86400,)*2)

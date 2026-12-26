@@ -24,13 +24,15 @@ Open **Moderation** from the DodoBook user menu. Administrators can assign DodoB
 
 DodoBook stores social data in `instance/dodobook.db` and files in `static/uploads/` under this directory.
 
+In **DodoBook**, open the user menu or **User settings → Enable notifications** to opt in on this browser. New posts from profiles you follow can notify you while the tab is hidden or closed. Friends-only posts also require an accepted friendship. Delivery and display recheck following and visibility; unfollowing or deleting a post cancels pending notifications. Notifications use generic text, and clicking opens that post. DodoBook and dodoYap notification choices are separate.
+
 In **dodoYap**, open your profile menu or **User settings → Enable notifications**
 to opt in on this browser. New private and group messages can notify you while the
 tab is hidden or closed; a focused, visible dodoYap page suppresses notifications.
 Clicking a notification opens its chat. Message content is not included in the
 notification. You can turn notifications off from the same control.
 
-Use HTTPS and allow notifications in your browser. On iPhone/iPad, add dodoYap to
+Use HTTPS and allow notifications in your browser. On iPhone/iPad, add DodoBook or dodoYap to
 the Home Screen and enable notifications from that app. Delivery depends on your
 browser/OS background settings and a valid signed-in session. Logout requires an
 explicit opt-in again. Update the installed DodoBook package through Service Store

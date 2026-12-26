@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import sqlite3
+import logging
 import subprocess
 import sys
 from threading import Lock, Thread
@@ -106,8 +107,9 @@ def download(video_id, root, created):
 
 
 class ImportQueue:
-    def __init__(self, store, root):
+    def __init__(self, store, root, *, on_published=None):
         self.store, self.root = store, Path(root)
+        self.on_published = on_published
         self.lock = Lock()
         self.thread = None
 
@@ -186,3 +188,8 @@ class ImportQueue:
             finally:
                 if not saved:
                     discard(self.root, created)
+            if saved and self.on_published is not None:
+                try:
+                    self.on_published(track)
+                except Exception:
+                    logging.getLogger(__name__).warning('Could not enqueue music notification')

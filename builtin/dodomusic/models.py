@@ -88,4 +88,6 @@ def music_store(path):
         # older readers. The extra flag grants access only through current follows.
         "ALTER TABLE tracks ADD COLUMN followers_only INTEGER NOT NULL DEFAULT 0 CHECK(followers_only IN (0,1) AND (followers_only=0 OR visibility='private'))",
         "ALTER TABLE import_jobs ADD COLUMN followers_only INTEGER NOT NULL DEFAULT 0 CHECK(followers_only IN (0,1) AND (followers_only=0 OR visibility='private'))",
+    ), (
+        "ALTER TABLE tracks ADD COLUMN lyrics TEXT NOT NULL DEFAULT ''",
     )))

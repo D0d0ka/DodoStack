@@ -14,6 +14,7 @@ from PIL import Image, ImageOps, UnidentifiedImageError
 
 MAX_BYTES = 256 * 1024 * 1024
 MAX_IMAGE_BYTES = 12 * 1024 * 1024
+MAX_LYRICS_BYTES = 256 * 1024
 MAX_DURATION = 6 * 3600
 MEDIA_PATTERN = re.compile(r'(?:audio/[a-f0-9]{32}\.m4a|covers/[a-f0-9]{32}\.jpg)')
 AUDIO_EXTENSIONS = {'.mp3', '.m4a', '.mp4', '.aac', '.wav', '.flac', '.ogg', '.opus', '.webm'}
@@ -28,6 +29,7 @@ class MediaError(Exception):
 
 
 MESSAGES = {
+    'invalid_lyrics': 'Choose a UTF-8 TXT file or enter plain text lyrics (up to 256 KiB).',
     'invalid_audio': 'Could not read the audio file. Choose a valid MP3, M4A, AAC, WAV, FLAC, OGG, OPUS or WebM file.',
     'invalid_cover': 'Choose a valid JPG, PNG or WebP cover image (up to 12 MiB and 25 megapixels).',
     'too_large': 'Audio files can be up to 256 MiB and six hours long.',
@@ -44,6 +46,30 @@ MESSAGES = {
 
 def message(code):
     return MESSAGES.get(code, MESSAGES['storage'])
+
+
+def read_lyrics(stream, filename):
+    if Path(filename).suffix.lower() != '.txt':
+        raise MediaError('invalid_lyrics')
+    payload = stream.read(MAX_LYRICS_BYTES + 1)
+    if len(payload) > MAX_LYRICS_BYTES:
+        raise MediaError('invalid_lyrics')
+    try:
+        text = payload.decode('utf-8-sig')
+    except UnicodeDecodeError:
+        raise MediaError('invalid_lyrics') from None
+    if not text.strip():
+        raise MediaError('invalid_lyrics')
+    return validate_lyrics(text)
+
+
+def validate_lyrics(text):
+    if len(text.encode('utf-8')) > MAX_LYRICS_BYTES:
+        raise MediaError('invalid_lyrics')
+    text = text.replace('\r\n', '\n').replace('\r', '\n')
+    if any((ord(char) < 32 and char not in '\n\t') or ord(char) == 127 for char in text):
+        raise MediaError('invalid_lyrics')
+    return text
 
 
 def media_path(root, relative):

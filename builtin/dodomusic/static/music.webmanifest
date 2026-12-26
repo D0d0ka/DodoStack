@@ -1,0 +1,11 @@
+{
+  "id": "/",
+  "name": "Dodo Music",
+  "short_name": "Dodo Music",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#101016",
+  "theme_color": "#101016",
+  "icons": [{"src": "/static/logo.png", "type": "image/png"}]
+}

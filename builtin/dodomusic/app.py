@@ -16,21 +16,20 @@ from dodo.web import (WebApplication, abort, current_user, redirect,
 
 from .imports import ImportQueue, youtube_id
 from .media import (AUDIO_EXTENSIONS, MAX_BYTES, MediaError, copy_limited, discard,
-                    media_path, message, save_audio, save_cover, staging)
+                    media_path, message, read_lyrics, save_audio, save_cover, staging, validate_lyrics)
 from .models import music_store
+from .push import install as install_notifications
+from .visibility import FOLLOWED, VISIBLE
 
 app = WebApplication(__name__)
 app.config['YOUTUBE_IMPORT_ALL'] = os.environ.get('DODOMUSIC_YOUTUBE_IMPORT_ALL', 'false').strip().lower() in {'true', '1', 'yes', 'on'}
 app.config['MAX_CONTENT_LENGTH'] = MAX_BYTES + 14 * 1024 * 1024
 store = music_store(Path(app.instance_path) / 'music.sqlite3')
 MEDIA = Path(app.instance_path) / 'media'
-imports = ImportQueue(store, MEDIA)
+notify_new_track = install_notifications(app, store)
+imports = ImportQueue(store, MEDIA, on_published=notify_new_track)
 app.admin_tab('Dodo Music', '/imports', endpoints=('admin_imports', 'admin_enqueue', 'admin_retry'), assets=('static',))
 
-VISIBLE = """(t.visibility='public' OR ? IN (
-    SELECT t.owner_id UNION ALL SELECT f.account_id FROM channel_follows f
-    JOIN channels fc ON fc.id=f.channel_id
-    WHERE fc.owner_id=t.owner_id AND t.followers_only=1))"""
 TRACK_SELECT = "SELECT t.*,coalesce((SELECT group_concat(ac.name, ', ') FROM track_artists ta JOIN channels ac ON ac.id=ta.channel_id WHERE ta.track_id=t.id),c.name) AS artist FROM tracks t JOIN channels c ON c.id=t.channel_id "
 
 
@@ -283,6 +282,14 @@ def track_save():
     followers_only = int(access == 'followers')
     stored_access = 'private' if followers_only else access
     allow_download = int(bool(old and old['source_id']) or request.form.get('download_enabled') == '1')
+    lyrics = old['lyrics'] if old else ''
+    lyrics_upload = request.files.get('lyrics')
+    if lyrics_upload and lyrics_upload.filename:
+        lyrics = read_lyrics(lyrics_upload.stream, lyrics_upload.filename)
+    elif request.form.get('remove_lyrics') == '1':
+        lyrics = ''
+    elif 'lyrics_text' in request.form:
+        lyrics = validate_lyrics(request.form['lyrics_text'])
     with files() as created:
         cover = uploaded_cover(created, old['cover'] if old else None)
         upload = request.files.get('audio')
@@ -302,16 +309,18 @@ def track_save():
                            (current_user.id, current_user.username[:120]))
             if old:
                 get_track(db, track_id, own=True)
-                db.execute('UPDATE tracks SET title=?,description=?,visibility=?,followers_only=?,audio=?,cover=?,duration=?,download_enabled=? WHERE id=? AND owner_id=?',
-                           (title, description, stored_access, followers_only, audio, cover, duration, allow_download, track_id, current_user.id))
+                db.execute('UPDATE tracks SET title=?,description=?,visibility=?,followers_only=?,audio=?,cover=?,duration=?,download_enabled=?,lyrics=? WHERE id=? AND owner_id=?',
+                           (title, description, stored_access, followers_only, audio, cover, duration, allow_download, lyrics, track_id, current_user.id))
             else:
                 db.execute('INSERT INTO channels(owner_id,name) VALUES (?,?) ON CONFLICT(owner_id) DO NOTHING',
                            (current_user.id, current_user.username[:120]))
                 channel_id = db.execute('SELECT id FROM channels WHERE owner_id=?', (current_user.id,)).fetchone()[0]
-                track_id = db.execute('INSERT INTO tracks(owner_id,channel_id,title,description,visibility,followers_only,audio,cover,duration,download_enabled) '
-                    'VALUES (?,?,?,?,?,?,?,?,?,?)', (current_user.id, channel_id, title, description, stored_access, followers_only, audio, cover, duration, allow_download)).lastrowid
+                track_id = db.execute('INSERT INTO tracks(owner_id,channel_id,title,description,visibility,followers_only,audio,cover,duration,download_enabled,lyrics) '
+                    'VALUES (?,?,?,?,?,?,?,?,?,?,?)', (current_user.id, channel_id, title, description, stored_access, followers_only, audio, cover, duration, allow_download, lyrics)).lastrowid
     if old:
         discard(MEDIA, [old[key] for key, new in [('audio', audio), ('cover', cover)] if old[key] and old[key] != new])
+    else:
+        notify_new_track(track_id)
     return redirect(url_for('track', track_id=track_id), 303)
 
 
@@ -652,12 +661,7 @@ def feed():
             order='(SELECT count(*) FROM play_events e WHERE e.account_id='+str(int(account))+' AND e.track_id=t.id AND e.played_at>='+str(time.time()-30*86400)+') DESC,t.id DESC',exclude_dislikes=False)
         random_tracks=select(order='random()',limit=12)
         has_following = db.execute('SELECT 1 FROM channel_follows WHERE account_id=? LIMIT 1', (account,)).fetchone() is not None
-        followed_tracks = select('''AND EXISTS (
-            SELECT 1 FROM channel_follows f WHERE f.account_id=? AND
-            (f.channel_id=t.channel_id OR EXISTS (SELECT 1 FROM track_artists a
-                WHERE a.track_id=t.id AND a.channel_id=f.channel_id)
-             OR (t.followers_only=1 AND EXISTS (SELECT 1 FROM channels fc
-                WHERE fc.id=f.channel_id AND fc.owner_id=t.owner_id))))''', (account,)) if has_following else []
+        followed_tracks = select('AND ' + FOLLOWED, (account,)) if has_following else []
         # Score only visible, non-disliked playlist entries using this account's listening.
         playlists=db.execute("""WITH affinity AS (
             SELECT t.id,1+count(DISTINCT l.track_id) AS score FROM tracks t

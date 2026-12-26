@@ -169,8 +169,8 @@ class YapPushTests(unittest.TestCase):
         self.assertEqual(manifest.json['display'], 'standalone')
         manifest.close()
         self.service = 'dodobook'
-        self.assertNotIn('id="push-toggle"', self.client.get('/').text)
-        self.assertEqual(self.client.get('/_push/status').status_code, 404)
+        self.assertIn('id="push-toggle"', self.client.get('/').text)
+        self.assertEqual(self.client.get('/_push/status').status_code, 200)
         self.user = None
         self.service = 'dodoyap'
         self.assertEqual(self.client.get('/_push/check').status_code, 401)
