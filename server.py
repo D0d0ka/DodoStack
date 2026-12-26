@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import secrets
+import signal
 import socket
 import sqlite3
 import ssl
@@ -1146,15 +1147,24 @@ def main():
             print(f"DodoStack is running at {identity.workspace_url}")
             for name in identity.services:
                 print(f"  {name.title()}: {identity.service_url(name)}")
+    previous_interrupt = signal.getsignal(signal.SIGINT)
     try:
         notify_ready()
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nStopping DodoStack...")
+        # The supervisor may forward the terminal's interrupt a second time.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        print("\nExiting DodoStack...", flush=True)
     finally:
-        updates.stopped.set()
-        notifications.stop()
-        server.server_close()
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            updates.stopped.set()
+            try:
+                notifications.stop()
+            finally:
+                server.server_close()
+        finally:
+            signal.signal(signal.SIGINT, previous_interrupt)
     return RESTART_EXIT if restarting else 0
 
 

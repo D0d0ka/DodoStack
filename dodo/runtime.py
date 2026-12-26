@@ -282,6 +282,7 @@ def supervise(root):
     def terminate(signum, frame):
         raise KeyboardInterrupt
     previous_term = signal.signal(signal.SIGTERM, terminate)
+    previous_interrupt = signal.getsignal(signal.SIGINT)
     try:
         while True:
             maintenance = MaintenanceServer(address, MaintenanceHandler, bind_and_activate=False)
@@ -383,6 +384,8 @@ def supervise(root):
             restarting = True
             log.info("Restarting DodoStack after installation; maintenance remains available")
     except KeyboardInterrupt:
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if worker and worker.poll() is None:
             try:
                 if sys.platform == 'win32':
@@ -398,6 +401,9 @@ def supervise(root):
                 worker.wait()
         return 0
     finally:
+        # Repeated terminal interrupts must not abort worker/listener cleanup.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
         if maintenance:
             maintenance.shutdown()
             maintenance.server_close()
@@ -406,3 +412,4 @@ def supervise(root):
             worker.wait()
         listener.close()
         signal.signal(signal.SIGTERM, previous_term)
+        signal.signal(signal.SIGINT, previous_interrupt)
