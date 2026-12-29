@@ -90,4 +90,8 @@ def music_store(path):
         "ALTER TABLE import_jobs ADD COLUMN followers_only INTEGER NOT NULL DEFAULT 0 CHECK(followers_only IN (0,1) AND (followers_only=0 OR visibility='private'))",
     ), (
         "ALTER TABLE tracks ADD COLUMN lyrics TEXT NOT NULL DEFAULT ''",
+    ), (
+        "ALTER TABLE playlists ADD COLUMN folder_upload INTEGER NOT NULL DEFAULT 0 CHECK(folder_upload IN (0,1) AND (folder_upload=0 OR visibility='private'))",
+        "ALTER TABLE tracks ADD COLUMN folder_playlist_id INTEGER REFERENCES playlists(id) ON DELETE CASCADE CHECK(folder_playlist_id IS NULL OR (visibility='private' AND followers_only=0 AND download_enabled=0))",
+        "CREATE INDEX folder_tracks ON tracks(folder_playlist_id)",
     )))

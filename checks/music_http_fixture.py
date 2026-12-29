@@ -49,7 +49,7 @@ def multipart(fields, uploads):
     parts = []
     for key, value in fields.items():
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n'.encode())
-    for key, (filename, payload, mime) in uploads.items():
+    for key, (filename, payload, mime) in (uploads.items() if isinstance(uploads, dict) else uploads):
         parts.append(f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"; filename="{filename}"\r\nContent-Type: {mime}\r\n\r\n'.encode() + payload + b'\r\n')
     parts.append(f'--{boundary}--\r\n'.encode())
     return b''.join(parts), f'multipart/form-data; boundary={boundary}'
@@ -130,6 +130,96 @@ class MusicHTTPChecks(unittest.TestCase):
             uploads={'cover': ('playlist.png', self.png, 'image/png')})
         self.assertEqual(status, 303, body[:300])
         return int(headers['Location'].rsplit('/', 1)[-1])
+
+    def test_folder_upload_is_immutable_private_and_excluded_from_feed(self):
+        token = self.token()
+        uploads = [('folder_audio', (name, self.wav if name.endswith('.wav') else b'ignored', 'application/octet-stream'))
+                   for name in ['Private folder/02.wav', 'Private folder/sub/01.wav', 'Private folder/cover.txt']]
+        with patch.object(music, 'notify_new_track') as notify:
+            status, body, headers = self.call('/upload/folder', form={'csrf_token': token}, uploads=uploads)
+            self.assertEqual(status, 303, body[:300])
+            notify.assert_not_called()
+        path = headers['Location']
+        playlist = int(path.rsplit('/', 1)[-1])
+        with music.store.transaction() as db:
+            row = db.execute('SELECT * FROM playlists WHERE id=?', (playlist,)).fetchone()
+            self.assertEqual((row['title'], row['visibility'], row['folder_upload']), ('Private folder', 'private', 1))
+            tracks = db.execute('SELECT * FROM tracks WHERE folder_playlist_id=? ORDER BY id', (playlist,)).fetchall()
+        self.assertEqual([row['title'] for row in tracks], ['02', '01'])
+        self.assertEqual(len(json.loads(self.call(f'/api/playlist/{playlist}/queue')[1])['tracks']), 2)
+        status, page, _ = self.call(path)
+        self.assertEqual(status, 200)
+        self.assertIn(b'Delete folder playlist and tracks', page)
+        self.assertNotIn(b'Edit playlist', page)
+        self.assertNotIn(b'Move up', page)
+        self.assertIn(b'Private folder', self.call('/playlists')[1])
+        self.assertNotIn(playlist, [row['id'] for row in json.loads(self.call('/api/my-playlists')[1])['playlists']])
+        normal = self.new_playlist('Folder isolation target')
+        first = tracks[0]['id']
+        media = [media_path(music.MEDIA, row['audio']) for row in tracks]
+        self.assertTrue(all(path.is_file() for path in media))
+        # Even followers and owners/admins of the workspace cannot read another account's folder.
+        with music.store.transaction() as db:
+            was_following = db.execute('SELECT 1 FROM channel_follows WHERE account_id=? AND channel_id=?', (self.users[2]['id'], tracks[0]['channel_id'])).fetchone()
+            db.execute('INSERT OR IGNORE INTO channel_follows VALUES (?,?)', (self.users[2]['id'], tracks[0]['channel_id']))
+        def restore_follow():
+            if not was_following:
+                with music.store.transaction() as db:
+                    db.execute('DELETE FROM channel_follows WHERE account_id=? AND channel_id=?', (self.users[2]['id'], tracks[0]['channel_id']))
+        self.addCleanup(restore_follow)
+        for user in (None, 0, 2, 3):
+            for url in (path, f'/api/playlist/{playlist}/queue', f'/track/{first}',
+                        f'/media/track/{first}/audio', f'/media/track/{first}/cover'):
+                self.assertEqual(self.call(url, user=user)[0], (401 if url.startswith('/api/') else 303) if user is None else 404, url)
+        for url in (path + '/edit', f'/track/{first}/edit'):
+            self.assertEqual(self.call(url)[0], 403)
+        for url, fields in [('/playlist/save', dict(id=playlist, title='Published', visibility='public')),
+                            ('/track/save', dict(id=first, title='Published', visibility='public')),
+                            (f'/playlist/{normal}/track/{first}/add', {}),
+                            (f'/track/{first}/reaction', dict(value=1)),
+                            (path + '/bookmark', dict(action='save'))]:
+            self.assertIn(self.call(url, form={'csrf_token': token, **fields})[0], (403, 404))
+        for action in ('add', 'remove', 'up', 'down'):
+            self.assertEqual(self.call(path + f'/track/{first}/{action}', form={'csrf_token': token})[0], 403)
+        self.assertEqual(self.call(f'/api/progress/{first}', form={'csrf_token': token, 'position': '1'})[0], 200)
+        self.assertNotIn(b'Private folder', self.call('/feed')[1])
+        feed = self.call('/feed')[1]
+        page_data = json.loads(re.search(rb'<script id="page-data"[^>]*>(.*?)</script>', feed).group(1))
+        self.assertNotIn(first, [row['id'] for row in page_data])
+        self.assertNotIn(first, [row['id'] for row in music.catalog_search('02', self.users[1]['id'])])
+        for action in ('stream', 'cover', 'metadata'):
+            with self.assertRaises(NotFound):
+                music.linked_media('track', first, self.users[1]['id'], action)
+        next_track = json.loads(self.call(f'/api/next/{first}')[1])['track']
+        self.assertTrue(next_track is None or next_track['id'] not in [row['id'] for row in tracks])
+        self.assertEqual(self.call(path + '/delete', form={'csrf_token': self.token(user=2)}, user=2)[0], 404)
+        self.assertEqual(self.call(f'/track/{first}/delete', form={'csrf_token': token})[0], 303)
+        self.assertFalse(media[0].exists())
+        self.assertEqual(self.call(path + '/delete', form={'csrf_token': token})[0], 303)
+        self.assertTrue(all(not path.exists() for path in media))
+        with music.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM tracks WHERE folder_playlist_id=?', (playlist,)).fetchone()[0], 0)
+        self.assertEqual(self.call(path)[0], 404)
+
+    def test_folder_upload_validation_csrf_and_atomic_rollback(self):
+        token = self.token()
+        def upload(names, fields=None):
+            return self.call('/upload/folder', form={'csrf_token': token} if fields is None else fields,
+                uploads=[('folder_audio', (name, payload, 'audio/wav')) for name, payload in names])
+        self.assertEqual(upload([('Folder/a.wav', self.wav)], {})[0], 400)
+        for names in ([('../a.wav', self.wav)], [('/Folder/a.wav', self.wav)],
+                      [('a.wav', self.wav)], [('Folder/a.wav', self.wav), ('Other/b.wav', self.wav)],
+                      [('Folder/readme.txt', b'no audio')]):
+            self.assertEqual(upload(names)[0], 400)
+        with music.store.transaction() as db:
+            before = db.execute('SELECT count(*) FROM tracks').fetchone()[0]
+            playlists = db.execute('SELECT count(*) FROM playlists').fetchone()[0]
+        media_before = set(music.MEDIA.rglob('*.m4a'))
+        self.assertEqual(upload([('Folder/a.wav', self.wav), ('Folder/b.wav', b'invalid audio')])[0], 400)
+        self.assertEqual(set(music.MEDIA.rglob('*.m4a')), media_before)
+        with music.store.transaction() as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM tracks').fetchone()[0], before)
+            self.assertEqual(db.execute('SELECT count(*) FROM playlists').fetchone()[0], playlists)
 
     def test_lyrics_upload_view_replace_remove_and_authorization(self):
         token = self.token()
@@ -451,7 +541,7 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertNotIn(b'Paging song', self.call('/?q=%25')[1])
         fresh = music.music_store(music.store.path)
         with fresh.transaction() as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
         orphan = music.MEDIA / 'audio' / ('f'*32 + '.m4a')
         orphan.write_bytes(b'orphan')
         os.utime(orphan, (time.time()-3*86400,)*2)

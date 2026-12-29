@@ -131,3 +131,16 @@ test('a delayed restoration cannot replace a track selected by the listener',asy
   f.resolveResume({track:{id:9,url:'/audio/9',title:'Old'},position:41});await f.settle();
   assert.equal(f.audio.src,'/audio/2');assert.equal(f.audio.currentTime,0);
 });
+
+test('private folder tracks disable ratings and playlist actions while retaining playback',async()=>{
+  const f=fixture();
+  f.context.player.setQueue([{id:9,url:'/audio/9',title:'Private folder track',folder_upload:true}]);
+  await f.context.player.playAt(0);await f.settle();
+  assert.equal(f.audio.src,'/audio/9');assert.equal(f.audio.paused,false);
+  assert.equal(f.el('player-like').disabled,true);assert.equal(f.el('player-dislike').disabled,true);
+  const actions=[new (f.el('song-menu').constructor)(),new (f.el('song-menu').constructor)(),new (f.el('song-menu').constructor)()];
+  actions.forEach(button=>button.hidden=false);
+  f.el('song-menu').querySelectorAll=()=>actions;
+  f.listeners.contextmenu[0]({target:{closest:()=>({dataset:{trackMenu:'9'}})},clientX:100,clientY:100,preventDefault(){}});
+  assert.equal(f.el('song-menu').hidden,false);assert.ok(actions.every(button=>button.hidden));
+});

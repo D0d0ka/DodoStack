@@ -23,7 +23,7 @@ class MusicTests(unittest.TestCase):
             with store.transaction() as db:
                 row = db.execute('SELECT title,lyrics FROM tracks WHERE id=?', (track,)).fetchone()
                 self.assertEqual(tuple(row), ('Existing track', ''))
-                self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 8)
+                self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 9)
 
     def test_followers_audience_migration_preserves_data(self):
         with tempfile.TemporaryDirectory(prefix='dodo-music-audience-') as directory:

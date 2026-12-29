@@ -1,7 +1,7 @@
 """Dodo Music: shared identity, private media and account-owned collections."""
 from contextlib import contextmanager
 from functools import wraps
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import sqlite3
 import time
 import math
@@ -120,7 +120,7 @@ def rating_counts(db,track_id):
 def packed(track):
     return dict(id=track['id'], title=track['title'], artist=track['artist'], duration=track['duration'],
         url=url_for('audio', track_id=track['id']), cover=url_for('track_cover', track_id=track['id']),
-        href=url_for('track', track_id=track['id']))
+        href=url_for('track', track_id=track['id']), folder_upload=bool(track['folder_playlist_id']))
 
 
 def page_tracks(db, where, args, *, join='', order='t.id DESC'):
@@ -247,12 +247,58 @@ def upload():
     return render_template('track_form.html', track=None)
 
 
+@app.post('/upload/folder')
+@require_login
+@form_errors
+def upload_folder():
+    uploads = request.files.getlist('folder_audio')
+    if not uploads or len(uploads) > 500:
+        raise MediaError('invalid_folder')
+    audio_files = []
+    root = None
+    for upload in uploads:
+        path = PurePosixPath((upload.filename or '').replace('\\', '/'))
+        if path.is_absolute() or len(path.parts) < 2 or '..' in path.parts or any(
+                any(ord(char) < 32 for char in part) for part in path.parts):
+            raise MediaError('invalid_folder')
+        if root is None:
+            root = path.parts[0]
+        if root != path.parts[0]:
+            raise MediaError('invalid_folder')
+        if path.suffix.lower() in AUDIO_EXTENSIONS:
+            audio_files.append((path, upload))
+    if not audio_files or len(audio_files) > 200 or len(root) > 200:
+        raise MediaError('invalid_folder')
+    with files() as created:
+        converted = []
+        total = 0
+        with staging(MEDIA) as folder:
+            for index, (path, upload) in enumerate(sorted(audio_files, key=lambda pair: str(pair[0]).casefold())):
+                source = folder / (str(index) + path.suffix.lower())
+                copy_limited(upload.stream, source, MAX_BYTES - total)
+                total += source.stat().st_size
+                audio, duration = save_audio(source, MEDIA, created)
+                converted.append((path.stem[:200], audio, duration))
+                source.unlink()
+        with store.transaction() as db:
+            db.execute('INSERT INTO channels(owner_id,name) VALUES (?,?) ON CONFLICT(owner_id) DO NOTHING',
+                       (current_user.id, current_user.username[:120]))
+            channel_id = db.execute('SELECT id FROM channels WHERE owner_id=?', (current_user.id,)).fetchone()[0]
+            playlist_id = db.execute("INSERT INTO playlists(owner_id,title,visibility,folder_upload) VALUES (?,?,'private',1)",
+                                     (current_user.id, root)).lastrowid
+            for position, (title, audio, duration) in enumerate(converted):
+                track_id = db.execute("INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,duration,folder_playlist_id) VALUES (?,?,?,'private',?,?,?)",
+                    (current_user.id, channel_id, title, audio, duration, playlist_id)).lastrowid
+                db.execute('INSERT INTO playlist_tracks VALUES (?,?,?)', (playlist_id, track_id, position))
+    return redirect(url_for('playlist', playlist_id=playlist_id), 303)
+
+
 @app.get('/track/<int:track_id>')
 @require_login
 def track(track_id):
     with store.transaction() as db:
         row = get_track(db, track_id)
-        lists = db.execute('SELECT * FROM playlists WHERE owner_id=? ORDER BY title,id LIMIT 200', (current_user.id,)).fetchall()
+        lists = db.execute('SELECT * FROM playlists WHERE owner_id=? AND folder_upload=0 ORDER BY title,id LIMIT 200', (current_user.id,)).fetchall()
         artists = db.execute('SELECT c.* FROM channels c JOIN track_artists a ON a.channel_id=c.id WHERE a.track_id=? ORDER BY c.id',(track_id,)).fetchall()
         reaction = db.execute('SELECT value FROM reactions WHERE account_id=? AND track_id=?',(current_user.id,track_id)).fetchone()
         counts = rating_counts(db,track_id)
@@ -264,6 +310,8 @@ def track(track_id):
 def track_edit(track_id):
     with store.transaction() as db:
         row = get_track(db, track_id, own=True)
+    if row['folder_playlist_id'] is not None:
+        abort(403)
     return render_template('track_form.html', track=row)
 
 
@@ -278,6 +326,8 @@ def track_save():
     track_id = int(raw_id) if raw_id else None
     with store.transaction() as db:
         old = get_track(db, track_id, own=True) if track_id else None
+    if old and old['folder_playlist_id'] is not None:
+        abort(403)
     access = visibility(('followers' if old['followers_only'] else old['visibility']) if old else 'public', allow_followers=True)
     followers_only = int(access == 'followers')
     stored_access = 'private' if followers_only else access
@@ -332,6 +382,8 @@ def track_delete(track_id):
         row = get_track(db, track_id, own=True)
         db.execute('DELETE FROM tracks WHERE id=? AND owner_id=?', (track_id, current_user.id))
     discard(MEDIA, [p for p in (row['audio'], row['cover']) if p])
+    if row['folder_playlist_id'] is not None:
+        return redirect(url_for('playlist', playlist_id=row['folder_playlist_id']), 303)
     return redirect(url_for('index', view='library'), 303)
 
 
@@ -381,6 +433,8 @@ def playlist_queue(playlist_id):
 def playlist_edit(playlist_id):
     with store.transaction() as db:
         row = get_playlist(db, playlist_id, own=True)
+    if row['folder_upload']:
+        abort(403)
     return render_template('playlist_form.html', playlist=row)
 
 
@@ -395,6 +449,8 @@ def playlist_save():
     playlist_id = int(raw_id) if raw_id else None
     with store.transaction() as db:
         old = get_playlist(db, playlist_id, own=True) if playlist_id else None
+    if old and old['folder_upload']:
+        abort(403)
     with files() as created:
         cover = uploaded_cover(created, old['cover'] if old else None)
         with store.transaction() as db:
@@ -416,8 +472,9 @@ def playlist_save():
 def playlist_delete(playlist_id):
     with store.transaction() as db:
         row = get_playlist(db, playlist_id, own=True)
+        media = [p for track in db.execute('SELECT audio,cover FROM tracks WHERE folder_playlist_id=?', (playlist_id,)) for p in track if p]
         db.execute('DELETE FROM playlists WHERE id=? AND owner_id=?', (playlist_id, current_user.id))
-    discard(MEDIA, [row['cover']] if row['cover'] else [])
+    discard(MEDIA, media + ([row['cover']] if row['cover'] else []))
     return redirect(url_for('playlists', view='library'), 303)
 
 
@@ -428,9 +485,13 @@ def playlist_track(playlist_id, track_id, action):
     if action not in {'add', 'remove', 'up', 'down'}:
         abort(404)
     with store.transaction() as db:
-        get_playlist(db, playlist_id, own=True)
+        row = get_playlist(db, playlist_id, own=True)
+        if row['folder_upload']:
+            abort(403)
         if action == 'add':
-            get_track(db, track_id)
+            track = get_track(db, track_id)
+            if track['folder_playlist_id'] is not None:
+                abort(403)
             count = db.execute('SELECT count(*) FROM playlist_tracks WHERE playlist_id=?', (playlist_id,)).fetchone()[0]
             if count >= 2000:
                 abort(400)
@@ -590,7 +651,9 @@ def react(track_id):
     value = request.form.get('value')
     if value not in {'-1','0','1'}: abort(400)
     with store.transaction() as db:
-        get_track(db,track_id)
+        track = get_track(db,track_id)
+        if track['folder_playlist_id'] is not None:
+            abort(403)
         db.execute('DELETE FROM reactions WHERE account_id=? AND track_id=?',(current_user.id,track_id))
         if value != '0': db.execute('INSERT INTO reactions VALUES (?,?,?)',(current_user.id,track_id,int(value)))
     if request.headers.get('Accept') == 'application/json':
@@ -642,7 +705,7 @@ def resume():
 def next_track(track_id):
     with store.transaction() as db:
         current=get_track(db,track_id)
-        rows=db.execute(TRACK_SELECT+" WHERE "+VISIBLE+" AND t.id!=? AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1) ORDER BY (t.channel_id=?) DESC, coalesce((SELECT updated FROM listening l WHERE l.account_id=? AND l.track_id=t.id),0),t.id DESC LIMIT 1",
+        rows=db.execute(TRACK_SELECT+" WHERE "+VISIBLE+" AND t.folder_playlist_id IS NULL AND t.id!=? AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1) ORDER BY (t.channel_id=?) DESC, coalesce((SELECT updated FROM listening l WHERE l.account_id=? AND l.track_id=t.id),0),t.id DESC LIMIT 1",
             (current_user.id,track_id,current_user.id,current['channel_id'],current_user.id)).fetchall()
     return {'track':packed(rows[0]) if rows else None}
 
@@ -653,7 +716,7 @@ def feed():
     account=current_user.id
     with store.transaction() as db:
         def select(extra='', parameters=(), order='t.id DESC', limit=12, exclude_dislikes=True):
-            return db.execute(TRACK_SELECT+" WHERE "+VISIBLE+(" AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1) " if exclude_dislikes else " ")+extra+' ORDER BY '+order+' LIMIT ?',
+            return db.execute(TRACK_SELECT+" WHERE "+VISIBLE+" AND t.folder_playlist_id IS NULL "+(" AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1) " if exclude_dislikes else " ")+extra+' ORDER BY '+order+' LIMIT ?',
                 ((account,account) if exclude_dislikes else (account,))+(*parameters,limit)).fetchall()
         recent=select('AND EXISTS (SELECT 1 FROM listening l WHERE l.account_id=? AND l.track_id=t.id)',(account,),
             order='(SELECT updated FROM listening l WHERE l.account_id='+str(int(account))+' AND l.track_id=t.id) DESC',exclude_dislikes=False)
@@ -668,10 +731,10 @@ def feed():
             LEFT JOIN listening l ON l.account_id=? AND (l.track_id=t.id OR EXISTS (
               SELECT 1 FROM track_artists a JOIN track_artists b ON a.channel_id=b.channel_id WHERE a.track_id=t.id AND b.track_id=l.track_id)
               OR l.track_id IN (SELECT id FROM tracks WHERE channel_id=t.channel_id))
-            WHERE """ + VISIBLE + """ AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1)
+            WHERE """ + VISIBLE + """ AND t.folder_playlist_id IS NULL AND NOT EXISTS (SELECT 1 FROM reactions r WHERE r.account_id=? AND r.track_id=t.id AND r.value=-1)
             GROUP BY t.id
         ) SELECT p.*,sum(a.score) AS relevance FROM playlists p JOIN playlist_tracks pt ON pt.playlist_id=p.id
-          JOIN affinity a ON a.id=pt.track_id WHERE (p.visibility='public' OR p.owner_id=?)
+          JOIN affinity a ON a.id=pt.track_id WHERE p.folder_upload=0 AND (p.visibility='public' OR p.owner_id=?)
           GROUP BY p.id HAVING max(a.score)>1 ORDER BY relevance DESC,p.id DESC LIMIT 8""",(account,account,account,account)).fetchall()
     sections=[('Last listened','Your recent listens · always from the beginning',recent),('Most listened','Your most played tracks in the last 30 days',popular),('Try these','A fresh random selection on every visit',random_tracks)]
     if has_following:
@@ -750,7 +813,7 @@ def record_listen(track_id):
 @require_login
 def my_playlists_api():
     with store.transaction() as db:
-        rows=db.execute('SELECT id,title FROM playlists WHERE owner_id=? ORDER BY title,id LIMIT 200',(current_user.id,)).fetchall()
+        rows=db.execute('SELECT id,title FROM playlists WHERE owner_id=? AND folder_upload=0 ORDER BY title,id LIMIT 200',(current_user.id,)).fetchall()
     return {'playlists':[dict(row) for row in rows]}
 
 
@@ -758,7 +821,7 @@ def catalog_search(query, account_id, limit=12):
     """Search visible tracks without borrowing the calling service's profile."""
     with store.transaction() as db:
         rows = db.execute(TRACK_SELECT +
-            "WHERE " + VISIBLE + " "
+            "WHERE t.folder_playlist_id IS NULL AND " + VISIBLE + " "
             "AND (instr(lower(t.title),lower(?))>0 OR instr(lower(c.name),lower(?))>0 "
             "OR EXISTS (SELECT 1 FROM track_artists ta JOIN channels ac ON ac.id=ta.channel_id "
             "WHERE ta.track_id=t.id AND instr(lower(ac.name),lower(?))>0)) "
@@ -774,7 +837,7 @@ def linked_media(kind, content_id, account_id, action='stream'):
     if kind != 'track':
         abort(404)
     with store.transaction() as db:
-        row = db.execute("SELECT t.audio,t.title,t.cover FROM tracks t WHERE t.id=? AND " + VISIBLE,
+        row = db.execute("SELECT t.audio,t.title,t.cover FROM tracks t WHERE t.id=? AND t.folder_playlist_id IS NULL AND " + VISIBLE,
                          (content_id, account_id)).fetchone()
     if not row:
         abort(404)

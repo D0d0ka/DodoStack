@@ -226,6 +226,7 @@
       const token = doc.querySelector('meta[name=csrf-token]')?.content;
       if (token) document.querySelector('meta[name=csrf-token]').content = token;
       pageReady(); window.scrollTo(0,0); $('main').focus({preventScroll:true});
+      if(target.hash)document.getElementById(target.hash.slice(1))?.scrollIntoView();
     } catch (error) { if (error.name !== 'AbortError') location.assign(href); }
   }
 
@@ -279,6 +280,11 @@
     if(form.method.toLowerCase()!=='post' || destination.origin!==location.origin || destination.pathname.startsWith('/_auth/') || destination.pathname.startsWith('/admin/'))return;
     event.preventDefault();
     const body=new FormData(form);
+    const folderInput=form.querySelector('input[name="folder_audio"]');
+    if(folderInput){
+      body.delete('folder_audio');
+      for(const file of folderInput.files)body.append('folder_audio',file,file.webkitRelativePath||file.name);
+    }
     if(event.submitter?.name)body.append(event.submitter.name,event.submitter.value);
     const buttons=[...form.querySelectorAll('button')];
     buttons.forEach(button=>button.disabled=true);
@@ -330,7 +336,7 @@
     });
     if(activeTrack?.id===id){
       for(const [name,rating] of [['player-like',1],['player-dislike',-1]]){
-        $(name).disabled=false;$(name).setAttribute('aria-pressed',String(value===rating));
+        $(name).disabled=!!activeTrack.folder_upload;$(name).setAttribute('aria-pressed',String(value===rating));
       }
     }
   }
@@ -363,6 +369,7 @@
     const menu=$('song-menu');
     $('menu-title').textContent=track.title;
     $('menu-playlists').hidden=true;
+    menu.querySelectorAll('[data-menu-action=playlist],[data-menu-action=like],[data-menu-action=dislike]').forEach(button=>button.hidden=!!track.folder_upload);
     menu.hidden=false;
     menu.scrollTop=0;
     positionMenu();

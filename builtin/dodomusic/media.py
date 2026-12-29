@@ -29,6 +29,7 @@ class MediaError(Exception):
 
 
 MESSAGES = {
+    'invalid_folder': 'Choose one folder with 1–200 audio files (up to 256 MiB total and 500 files including other formats). Other file formats are skipped.',
     'invalid_lyrics': 'Choose a UTF-8 TXT file or enter plain text lyrics (up to 256 KiB).',
     'invalid_audio': 'Could not read the audio file. Choose a valid MP3, M4A, AAC, WAV, FLAC, OGG, OPUS or WebM file.',
     'invalid_cover': 'Choose a valid JPG, PNG or WebP cover image (up to 12 MiB and 25 megapixels).',
