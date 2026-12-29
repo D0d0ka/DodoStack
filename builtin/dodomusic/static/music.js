@@ -9,6 +9,11 @@
     return `${Math.floor(value / 60)}:${String(value % 60).padStart(2, '0')}`;
   };
   let queue = [], index = -1, shuffled = false, repeat = 0, pageTracks = [];
+  let shuffleQueue = null, shufflePlayed = new Set(), shuffleHistory = [], shuffleCursor = -1;
+  function resetShuffle() {
+    shuffleQueue = queue;
+    shufflePlayed = new Set(); shuffleHistory = []; shuffleCursor = -1;
+  }
   let navigation = null, importTimer = null;
   let pageQueueUrl = '', playRequest = 0;
   const note = value => { $('player-status').textContent = value; };
@@ -96,7 +101,7 @@
     catch { note('Playback could not start. Press Play; if this happens again, check your access to the track.'); }
   }
 
-  async function playAt(position, autoplay = true, resumePosition = 0) {
+  async function playAt(position, autoplay = true, resumePosition = 0, historyCursor = null) {
     saveProgress();
     if (!queue[position]) return;
     const generation = ++playGeneration;
@@ -105,6 +110,17 @@
     activeTrack = null;
     index = position;
     const track = queue[index];
+    if (shuffled) {
+      if (shuffleQueue !== queue) resetShuffle();
+      shufflePlayed.add(track.id);
+      if (historyCursor === null) {
+        shuffleHistory.splice(shuffleCursor + 1);
+        shuffleHistory.push(track.id);
+        // Retain a bounded playback history, including the previous cycle.
+        if (shuffleHistory.length > Math.max(100, queue.length * 2)) shuffleHistory.shift();
+        shuffleCursor = shuffleHistory.length - 1;
+      } else shuffleCursor = historyCursor;
+    }
     activeTrack = track;
     newListen();
     audio.src = track.url;
@@ -126,10 +142,21 @@
   function advance(direction, ended = false) {
     if (!queue.length) return;
     if (ended && repeat === 1) { newListen(); audio.currentTime = 0; startAudio(); return; }
-    if (shuffled && queue.length > 1 && direction > 0) {
-      let candidate = Math.floor(Math.random() * (queue.length - 1));
-      if (candidate >= index) candidate++;
-      playAt(candidate, true, 0); return;
+    if (shuffled && queue.length > 1) {
+      const cursor = shuffleCursor + direction;
+      if (cursor >= 0 && cursor < shuffleHistory.length) {
+        const position = queue.findIndex(track => track.id === shuffleHistory[cursor]);
+        if (position >= 0) { playAt(position, true, 0, cursor); return; }
+      }
+      if (direction < 0) return;
+      let candidates = queue.map((track, position) => position).filter(position => !shufflePlayed.has(queue[position].id));
+      if (!candidates.length) {
+        // Start another cycle without repeating the last track at its boundary.
+        shufflePlayed.clear();
+        candidates = queue.map((track, position) => position).filter(position => queue[position].id !== queue[index].id);
+      }
+      if (candidates.length) playAt(candidates[Math.floor(Math.random() * candidates.length)], true, 0);
+      return;
     }
     let position = index + direction;
     if (position < 0 || position >= queue.length) {
@@ -151,6 +178,11 @@
   $('shuffle').addEventListener('click', () => {
     shuffled = !shuffled; $('shuffle').setAttribute('aria-pressed', String(shuffled));
     $('queue-shuffle').setAttribute('aria-pressed', String(shuffled));
+    resetShuffle();
+    if (shuffled && queue[index]) {
+      shufflePlayed.add(queue[index].id);
+      shuffleHistory.push(queue[index].id); shuffleCursor = 0;
+    }
   });
   $('repeat').addEventListener('click', () => {
     repeat = (repeat + 1) % 2;

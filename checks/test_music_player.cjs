@@ -31,7 +31,7 @@ function fixture(options={}){
     addEventListener:(name,fn)=>{(listeners[name]??=[]).push(fn);}};
   const location={href:'http://music.test/track/1',origin:'http://music.test',pathname:'/track/1',assign(){throw Error('Unexpected full navigation');}};
   let clock=0;
-  const context={crypto:require('node:crypto').webcrypto,performance:{now:()=>clock},document,location,URL,URLSearchParams,AbortController,console,navigator:{},setInterval(){},setTimeout(fn,delay){const timer={fn,delay,cancelled:false};timers.push(timer);return timer;},clearTimeout(timer){if(timer)timer.cancelled=true;},
+  const context={Math:Object.assign(Object.create(Math),{random:options.random||Math.random}),crypto:require('node:crypto').webcrypto,performance:{now:()=>clock},document,location,URL,URLSearchParams,AbortController,console,navigator:{},setInterval(){},setTimeout(fn,delay){const timer={fn,delay,cancelled:false};timers.push(timer);return timer;},clearTimeout(timer){if(timer)timer.cancelled=true;},
     XMLHttpRequest:class extends Element{
       constructor(){super();this.upload=new Element();xhrs.push(this);}
       open(method,url){this.method=method;this.url=url;}
@@ -249,4 +249,35 @@ test('temporary processing status errors retry and recover real counts',async()=
   assert.equal(form.bar.value,66);assert.match(form.bar.getAttribute('aria-valuetext'),/2 of 3 files ready · 1 remaining/);
   xhr.fire('error');await pending;
   assert.ok(f.timers.at(-1).cancelled);assert.equal(form.button.disabled,false);
+});
+
+for(const random of [()=>0,()=>0.999999])test('shuffle plays every track once per cycle without adjacent repeats: '+random(),async()=>{
+  const f=fixture({random});
+  const tracks=Array.from({length:7},(_,i)=>({id:i+1,url:'/audio/'+(i+1),title:'Track '+(i+1)}));
+  f.context.player.setQueue(tracks);await f.context.player.playAt(3);f.el('shuffle').click();
+  const played=[f.audio.src];
+  for(let i=1;i<28;i++){
+    if(i%2)f.el('next').click();else f.audio.fire('ended');
+    await f.settle();played.push(f.audio.src);
+  }
+  for(let i=0;i<played.length;i+=7)assert.equal(new Set(played.slice(i,i+7)).size,7);
+  for(let i=1;i<played.length;i++)assert.notEqual(played[i],played[i-1]);
+  assert.equal(f.requests.filter(r=>r.url.startsWith('/api/next/')).length,0);
+});
+test('shuffle Previous retraces playback and Next returns through history',async()=>{
+  const f=fixture({random:()=>0.999999});await f.context.player.playAt(0);f.el('shuffle').click();
+  f.el('next').click();assert.equal(f.audio.src,'/audio/2');
+  f.el('prev').click();assert.equal(f.audio.src,'/audio/1');
+  f.el('next').click();assert.equal(f.audio.src,'/audio/2');
+  f.el('next').click();assert.equal(f.audio.src,'/audio/1');
+});
+test('shuffle resets for a new playlist and manual selections count as played',async()=>{
+  const f=fixture({random:()=>0});await f.context.player.playAt(0);f.el('shuffle').click();
+  f.el('next').click();
+  const tracks=[4,5,6,7].map(id=>({id,url:'/audio/'+id,title:'Track '+id}));
+  f.context.player.setQueue(tracks);await f.context.player.playAt(1);
+  await f.context.player.playAt(3);
+  f.el('next').click();assert.equal(f.audio.src,'/audio/4');
+  f.el('next').click();assert.equal(f.audio.src,'/audio/6');
+  f.el('shuffle').click();f.el('next').click();assert.equal(f.audio.src,'/audio/7');
 });
