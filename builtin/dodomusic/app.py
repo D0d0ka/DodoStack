@@ -14,6 +14,7 @@ from dodo.pagination import paginate
 from dodo.web import (WebApplication, abort, current_user, redirect,
     render_template, request, require_login, send_file, url_for, verify_form_token)
 
+from .folder_progress import FolderProgress, ProgressError
 from .imports import ImportQueue, youtube_id
 from .media import (AUDIO_EXTENSIONS, MAX_BYTES, MediaError, copy_limited, discard,
                     media_path, message, read_lyrics, save_audio, save_cover, staging, validate_lyrics)
@@ -26,6 +27,7 @@ app.config['YOUTUBE_IMPORT_ALL'] = os.environ.get('DODOMUSIC_YOUTUBE_IMPORT_ALL'
 app.config['MAX_CONTENT_LENGTH'] = MAX_BYTES + 14 * 1024 * 1024
 store = music_store(Path(app.instance_path) / 'music.sqlite3')
 MEDIA = Path(app.instance_path) / 'media'
+folder_progress = FolderProgress()
 notify_new_track = install_notifications(app, store)
 imports = ImportQueue(store, MEDIA, on_published=notify_new_track)
 app.admin_tab('Dodo Music', '/imports', endpoints=('admin_imports', 'admin_enqueue', 'admin_retry'), assets=('static',))
@@ -48,7 +50,7 @@ def headers(response):
 
 @app.context_processor
 def common():
-    return {'can_import': can_import(request.shared_user),
+    return {'audio_extensions': sorted(AUDIO_EXTENSIONS), 'can_import': can_import(request.shared_user),
             'import_list_endpoint': 'admin_imports' if request.admin_mount else 'member_imports',
             'import_enqueue_endpoint': 'admin_enqueue' if request.admin_mount else 'member_enqueue',
             'import_retry_endpoint': 'admin_retry' if request.admin_mount else 'member_retry',
@@ -247,10 +249,39 @@ def upload():
     return render_template('track_form.html', track=None)
 
 
+@app.post('/api/folder-upload')
+@require_login
+def folder_upload_begin():
+    total = field('total', 3, required=True)
+    if not total.isascii() or not total.isdigit() or not 1 <= int(total) <= 200:
+        abort(400)
+    try:
+        return {'id': folder_progress.create(current_user.id, int(total))}
+    except ProgressError as error:
+        abort(error.status)
+
+
+@app.get('/api/folder-upload/<upload_id>')
+@require_login
+def folder_upload_status(upload_id):
+    try:
+        return folder_progress.snapshot(current_user.id, upload_id)
+    except ProgressError as error:
+        abort(error.status)
+
+
 @app.post('/upload/folder')
 @require_login
 @form_errors
 def upload_folder():
+    try:
+        with folder_progress.processing(current_user.id, request.headers.get('X-Folder-Upload')) as report:
+            return save_folder(report)
+    except ProgressError as error:
+        abort(error.status)
+
+
+def save_folder(report):
     uploads = request.files.getlist('folder_audio')
     if not uploads or len(uploads) > 500:
         raise MediaError('invalid_folder')
@@ -265,10 +296,13 @@ def upload_folder():
             root = path.parts[0]
         if root != path.parts[0]:
             raise MediaError('invalid_folder')
-        if path.suffix.lower() in AUDIO_EXTENSIONS:
+        if (path.suffix.lower() in AUDIO_EXTENSIONS
+                and not path.name.startswith('._')
+                and '__MACOSX' not in path.parts):
             audio_files.append((path, upload))
     if not audio_files or len(audio_files) > 200 or len(root) > 200:
         raise MediaError('invalid_folder')
+    report(total=len(audio_files))
     with files() as created:
         converted = []
         total = 0
@@ -280,6 +314,8 @@ def upload_folder():
                 audio, duration = save_audio(source, MEDIA, created)
                 converted.append((path.stem[:200], audio, duration))
                 source.unlink()
+                report(completed=len(converted))
+        report(state='saving')
         with store.transaction() as db:
             db.execute('INSERT INTO channels(owner_id,name) VALUES (?,?) ON CONFLICT(owner_id) DO NOTHING',
                        (current_user.id, current_user.username[:120]))

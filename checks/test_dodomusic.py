@@ -5,14 +5,50 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+from unittest.mock import patch
 
 from checks.workspace_fixture import copy_workspace
 from builtin.dodomusic.models import music_store
+from builtin.dodomusic.folder_progress import FolderProgress, ProgressError
 from dodo.storage import SQLiteStore
 
 
 class MusicTests(unittest.TestCase):
+    def test_folder_progress_limits_expiry_and_failed_requests(self):
+        progress = FolderProgress()
+        now = time.monotonic()
+        with patch('builtin.dodomusic.folder_progress.time.monotonic', return_value=now):
+            first = progress.create(1, 2)
+            progress.create(1, 1)
+            with self.assertRaises(ProgressError) as error:
+                progress.create(1, 1)
+            self.assertEqual(error.exception.status, 429)
+            with self.assertRaises(ProgressError) as error:
+                progress.snapshot(2, first)
+            self.assertEqual(error.exception.status, 404)
+        with progress.processing(1, first) as report:
+            report(completed=1)
+            # In-flight requests survive pruning; abandoned preparations expire.
+            with patch('builtin.dodomusic.folder_progress.time.monotonic', return_value=now + 1000):
+                self.assertEqual(progress.snapshot(1, first)['remaining'], 1)
+                other = progress.create(1, 1)
+            report(completed=2, state='saving')
+        self.assertEqual(progress.snapshot(1, first)['state'], 'done')
+        with self.assertRaises(RuntimeError):
+            with progress.processing(1, other):
+                raise RuntimeError('Fixture conversion failure')
+        self.assertEqual(progress.snapshot(1, other)['state'], 'failed')
+        for owner in range(2, 18):
+            progress.create(owner, 1)
+            progress.create(owner, 1)
+        with self.assertRaises(ProgressError) as error:
+            progress.create(18, 1)
+        self.assertEqual(error.exception.status, 429)
+        with patch('builtin.dodomusic.folder_progress.time.monotonic', return_value=10**12):
+            progress.create(18, 1)
+
     def test_lyrics_migration_preserves_existing_tracks(self):
         with tempfile.TemporaryDirectory(prefix='dodo-music-lyrics-') as directory:
             store = music_store(Path(directory) / 'music.sqlite3')

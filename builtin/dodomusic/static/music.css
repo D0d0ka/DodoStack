@@ -23,3 +23,5 @@
 @media(max-width:720px){.music-notifications summary{width:28px;height:36px;justify-content:center}.music-notifications summary span{display:none}}
 
 .track-lyrics{white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.8;margin:0}
+
+.folder-progress{width:100%;height:14px;margin-top:18px;accent-color:var(--accent)}.folder-progress[hidden]{display:none}

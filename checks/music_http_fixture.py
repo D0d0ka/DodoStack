@@ -131,10 +131,75 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertEqual(status, 303, body[:300])
         return int(headers['Location'].rsplit('/', 1)[-1])
 
+    def test_folder_processing_progress_is_live_account_owned_and_replay_safe(self):
+        token = self.token()
+        self.assertEqual(self.call('/api/folder-upload', form={'total': '2'})[0], 400)
+        self.assertEqual(self.call('/api/folder-upload', user=None, form={'total': '2'})[0], 401)
+        for total in ('0', '201', '-1', 'text'):
+            self.assertEqual(self.call('/api/folder-upload', form={'csrf_token': token, 'total': total})[0], 400)
+        status, body, _ = self.call('/api/folder-upload', form={'csrf_token': token, 'total': '2'})
+        self.assertEqual(status, 200)
+        upload_id = json.loads(body)['id']
+        status_url = '/api/folder-upload/' + upload_id
+        self.assertEqual(json.loads(self.call(status_url)[1]),
+                         dict(state='queued', total=2, completed=0, remaining=2))
+        for user in (0, 2):
+            self.assertEqual(self.call(status_url, user=user)[0], 404)
+        self.assertEqual(self.call(status_url, user=None)[0], 401)
+        self.assertEqual(self.call('/upload/folder', user=2,
+            form={'csrf_token': self.token(user=2)}, extra={'X-Folder-Upload': upload_id})[0], 404)
+        waiting, release = threading.Event(), threading.Event()
+        original = music.save_audio
+        calls = 0
+        def convert(*args, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls == 2:
+                waiting.set()
+                if not release.wait(10):
+                    raise RuntimeError('Fixture did not release conversion')
+            return original(*args, **kwargs)
+        results = []
+        def upload():
+            results.append(self.call('/upload/folder', form={'csrf_token': token},
+                extra={'X-Folder-Upload': upload_id}, uploads=[
+                    ('folder_audio', ('Progress/a.wav', self.wav, 'audio/wav')),
+                    ('folder_audio', ('Progress/b.wav', self.wav, 'audio/wav'))]))
+        with patch.object(music, 'save_audio', side_effect=convert):
+            worker = threading.Thread(target=upload)
+            worker.start()
+            try:
+                self.assertTrue(waiting.wait(10))
+                self.assertEqual(json.loads(self.call(status_url)[1]),
+                                 dict(state='processing', total=2, completed=1, remaining=1))
+                self.assertEqual(self.call('/upload/folder', form={'csrf_token': token},
+                                          extra={'X-Folder-Upload': upload_id})[0], 409)
+            finally:
+                release.set()
+                worker.join(10)
+        self.assertFalse(worker.is_alive())
+        self.assertEqual(results[0][0], 303, results[0][1][:300])
+        self.assertEqual(json.loads(self.call(status_url)[1]),
+                         dict(state='done', total=2, completed=2, remaining=0))
+        self.assertEqual(self.call('/upload/folder', form={'csrf_token': token},
+                                  extra={'X-Folder-Upload': upload_id})[0], 409)
+        # A failed second file reports failure without publishing the partial conversion.
+        _, body, _ = self.call('/api/folder-upload', form={'csrf_token': token, 'total': '2'})
+        failed_id = json.loads(body)['id']
+        self.assertEqual(self.call('/upload/folder', form={'csrf_token': token},
+            extra={'X-Folder-Upload': failed_id}, uploads=[
+                ('folder_audio', ('Failure/a.wav', self.wav, 'audio/wav')),
+                ('folder_audio', ('Failure/b.wav', b'invalid', 'audio/wav'))])[0], 400)
+        self.assertEqual(json.loads(self.call('/api/folder-upload/' + failed_id)[1]),
+                         dict(state='failed', total=2, completed=1, remaining=1))
+        self.assertEqual(self.call(results[0][2]['Location'] + '/delete', form={'csrf_token': token})[0], 303)
+
     def test_folder_upload_is_immutable_private_and_excluded_from_feed(self):
         token = self.token()
         uploads = [('folder_audio', (name, self.wav if name.endswith('.wav') else b'ignored', 'application/octet-stream'))
-                   for name in ['Private folder/02.wav', 'Private folder/sub/01.wav', 'Private folder/cover.txt']]
+                   for name in ['Private folder/02.wav', 'Private folder/sub/01.wav', 'Private folder/cover.txt',
+                                'Private folder/.DS_Store', 'Private folder/._02.wav',
+                                'Private folder/__MACOSX/extra.wav', 'Private folder/cover.jpg']]
         with patch.object(music, 'notify_new_track') as notify:
             status, body, headers = self.call('/upload/folder', form={'csrf_token': token}, uploads=uploads)
             self.assertEqual(status, 303, body[:300])
@@ -209,7 +274,8 @@ class MusicHTTPChecks(unittest.TestCase):
         self.assertEqual(upload([('Folder/a.wav', self.wav)], {})[0], 400)
         for names in ([('../a.wav', self.wav)], [('/Folder/a.wav', self.wav)],
                       [('a.wav', self.wav)], [('Folder/a.wav', self.wav), ('Other/b.wav', self.wav)],
-                      [('Folder/readme.txt', b'no audio')]):
+                      [('Folder/readme.txt', b'no audio')], [('Folder/.DS_Store', b'metadata')],
+                      [('Folder/._song.wav', b'metadata')], [('Folder/__MACOSX/song.wav', b'metadata')]):
             self.assertEqual(upload(names)[0], 400)
         with music.store.transaction() as db:
             before = db.execute('SELECT count(*) FROM tracks').fetchone()[0]

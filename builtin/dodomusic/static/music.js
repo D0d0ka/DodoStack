@@ -264,6 +264,89 @@
     if (url.origin !== location.origin || url.pathname.startsWith('/admin/')) return;
     event.preventDefault(); navigate(url.href);
   });
+  function folderFiles(input){
+    const extensions=new Set(input.dataset.audioExtensions.split(','));
+    return [...input.files].filter(file=>{
+      const parts=(file.webkitRelativePath||file.name).replaceAll('\\','/').split('/');
+      const name=parts.at(-1);
+      return !name.startsWith('._') && !parts.includes('__MACOSX') && extensions.has(name.slice(name.lastIndexOf('.')).toLowerCase());
+    });
+  }
+  function folderSummary(input,files){
+    const skipped=input.files.length-files.length;
+    return `${files.length} audio files selected · ${skipped} non-audio or metadata files skipped.`;
+  }
+  document.addEventListener('change',event=>{
+    const input=event.target;
+    if(input.name!=='folder_audio')return;
+    const files=folderFiles(input);
+    input.form.querySelector('.folder-selection').textContent=folderSummary(input,files);
+  });
+  async function uploadFolder(url,body,bar,status,total){
+    const prepared=await fetch('/api/folder-upload',{method:'POST',credentials:'same-origin',
+      headers:{'X-CSRFToken':document.querySelector('meta[name=csrf-token]').content},
+      body:new URLSearchParams({total:String(total)})});
+    if(!prepared.ok || prepared.redirected)throw new Error('upload_unavailable');
+    const {id}=await prepared.json();
+    if(!/^[a-f0-9]{32}$/.test(id))throw new Error('upload_unavailable');
+    return new Promise((resolve,reject)=>{
+      const xhr=new XMLHttpRequest();
+      const controller=new AbortController();
+      let stopped=false,timer;
+      const stop=()=>{stopped=true;clearTimeout(timer);controller.abort();};
+      const processing=async()=>{
+        let terminal=false;
+        try{
+          const response=await fetch('/api/folder-upload/'+id,{cache:'no-store',credentials:'same-origin',signal:controller.signal});
+          if(!response.ok || response.redirected)throw new Error('progress_unavailable');
+          const data=await response.json();
+          if(stopped)return;
+          if(data.state==='queued'){
+            bar.value=0;
+            status.textContent=`Preparing audio… 0 of ${total} files ready · ${total} remaining.`;
+          }else if(data.state==='failed'){
+            bar.value=0;
+            status.textContent='Audio processing failed. No playlist was saved.';
+            terminal=true;
+          }else{
+            bar.value=Math.floor(data.completed/data.total*100);
+            status.textContent=`${data.state==='saving' || data.state==='done'?'Saving playlist':'Processing audio'}… ${data.completed} of ${data.total} files ready · ${data.remaining} remaining.`;
+            terminal=data.state==='done';
+          }
+          bar.setAttribute('aria-valuetext',status.textContent);
+        }catch{
+          if(!stopped){bar.removeAttribute('value');status.textContent='Processing audio… Progress temporarily unavailable. Reconnecting…';}
+        }finally{
+          if(!stopped && !terminal)timer=setTimeout(processing,750);
+        }
+      };
+      xhr.open('POST',url);
+      xhr.setRequestHeader('X-Folder-Upload',id);
+      xhr.upload.addEventListener('progress',event=>{
+        if(event.lengthComputable){
+          const percent=Math.min(100,Math.floor(event.loaded/event.total*100));
+          bar.value=percent;
+          status.textContent=`Uploading folder… ${percent}%`;
+        }else{
+          bar.removeAttribute('value');
+          status.textContent='Uploading folder…';
+        }
+      });
+      xhr.upload.addEventListener('load',()=>{
+        bar.value=0;
+        bar.setAttribute('aria-label','Audio processing progress');
+        status.textContent=`Processing audio… 0 of ${total} files ready · ${total} remaining.`;
+        processing();
+      });
+      xhr.addEventListener('load',()=>{
+        stop();
+        resolve({ok:xhr.status>=200 && xhr.status<300,url:xhr.responseURL||url,
+          redirected:!!xhr.responseURL && xhr.responseURL!==url,text:async()=>xhr.responseText});
+      });
+      for(const event of ['error','abort','timeout'])xhr.addEventListener(event,()=>{stop();reject(new Error('upload_failed'));});
+      xhr.send(body);
+    });
+  }
   document.addEventListener('submit', async event => {
     const form = event.target;
     if (form.matches('.search') && new URL(form.action).origin === location.origin) {
@@ -281,18 +364,31 @@
     event.preventDefault();
     const body=new FormData(form);
     const folderInput=form.querySelector('input[name="folder_audio"]');
+    let folderTotal=0;
     if(folderInput){
+      const files=folderFiles(folderInput);
+      const selection=form.querySelector('.folder-selection');
+      selection.textContent=folderSummary(folderInput,files);
+      if(!files.length || files.length>200 || files.reduce((total,file)=>total+file.size,0)>256*1024*1024){
+        selection.textContent+=' Choose 1–200 audio files, up to 256 MiB total.';
+        return;
+      }
+      folderTotal=files.length;
       body.delete('folder_audio');
-      for(const file of folderInput.files)body.append('folder_audio',file,file.webkitRelativePath||file.name);
+      for(const file of files)body.append('folder_audio',file,file.webkitRelativePath||file.name);
     }
     if(event.submitter?.name)body.append(event.submitter.name,event.submitter.value);
     const buttons=[...form.querySelectorAll('button')];
     buttons.forEach(button=>button.disabled=true);
     const progress=form.querySelector('.form-progress');
     if(progress)progress.hidden=false;
+    const bar=form.querySelector('.folder-progress');
+    if(bar){bar.hidden=false;bar.value=0;bar.setAttribute('aria-label','Folder upload progress');bar.removeAttribute('aria-valuetext');progress.textContent='Uploading folder… 0%';}
     const from=location.href;
     try{
-      const response=await fetch(destination.href,{method:'POST',body,credentials:'same-origin'});
+      const response=folderInput
+        ? await uploadFolder(destination.href,body,bar,progress,folderTotal)
+        : await fetch(destination.href,{method:'POST',body,credentials:'same-origin'});
       if(new URL(response.url).origin!==location.origin){location.assign(response.url);return;}
       const doc=new DOMParser().parseFromString(await response.text(),'text/html');
       const content=doc.querySelector('.music-content');
@@ -306,7 +402,7 @@
       pageReady();
       if(activeTrack)refreshReaction(activeTrack.id);
     }catch{note('Connection lost. Check whether the action completed before trying again.');}
-    finally{buttons.forEach(button=>button.disabled=false);if(progress)progress.hidden=true;}
+    finally{buttons.forEach(button=>button.disabled=false);if(progress)progress.hidden=true;if(bar)bar.hidden=true;}
 
   });
   window.addEventListener('popstate', () => navigate(location.href, false));
