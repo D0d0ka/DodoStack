@@ -461,6 +461,8 @@ in the shared instance backup. Source selection and manual checks require an own
 and CSRF. Run isolated local-Git update checks with
 `.venv/bin/python -m unittest checks.test_service_updates -v`.
 
+### Develop or convert a service
+
 To author a service, start from [`DodoStack-service-template/`](https://github.com/D0d0ka/DodoStack-service-template). It includes a working
 account-isolated notebook, manifest, PNG, local styles, optional requirements and
 offline cleanup. Copy it into `services/<package>/` or the root of a Git repository.
@@ -475,6 +477,32 @@ parameters, caps page size, and supplies SQL limit/offset metadata. Both count
 and row queries must still filter by the shared account ID. Run helper and
 template checks with `.venv/bin/python -m unittest checks.test_service_helpers
 checks.test_service_template -v`.
+
+For another coding agent, choose the new-service or conversion opening in the
+[README](../README.md#start-with-another-ai-agent) or the
+[template README](https://github.com/D0d0ka/DodoStack-service-template#start-with-another-ai-agent).
+Copy the opening, then append your actual request: describe the features you want
+or provide the existing application's source path/repository and required changes.
+Include preferred source/test checkout locations when relevant. Each opening gives
+the agent the host/template references and integration basics, with the detailed
+installation and verification workflow in the development guide.
+
+Follow the guide's
+[test-host setup](https://github.com/D0d0ka/DodoStack-service-template/blob/main/foragentsdevelopingaservice.md#7-install-a-test-host-run-and-distribute-the-service)
+for a separate local checkout, Python virtual environment, loopback configuration,
+source-only service installation and first-account start code. It covers POSIX
+and Windows commands. Use synthetic accounts and temporary stores, mock external
+providers and stop every fixture server after testing. The host/template checks
+above supplement service-specific HTTP, CSRF, two-account and persistence checks.
+
+When converting an application, retain its useful behavior while adapting routes,
+templates and storage to DodoStack's host APIs and shared identity. Document an
+explicit ownership/data migration plan and any incompatible features; exercise it
+only with synthetic data. Keep the deliverable in its own repository, with
+`service.json` at the root and secrets/runtime data excluded. Document owner
+installation through Service Store from HTTPS Git or a source-only ZIP, required
+settings and executables, and exact startup/test commands. Have the agent show
+the changes and verification results before committing or publishing.
 
 `services/` is Git-ignored. Cleanup and backups discover installed services only;
 install the required service IDs before restoring a service-data backup.
