@@ -16,7 +16,9 @@ Installation, configuration, administration and service development reference.
 
 ---
 
-DodoStack starts the workspace and all registered services in one Python process. Users sign in with one DodoStack account. Each service keeps its own application data.
+DodoStack starts the workspace and active services in one Python application
+process, with a separate supervisor for managed restarts and startup recovery.
+Users sign in with one DodoStack account. Each service keeps its own application data.
 
 ## Guided setup (Linux, macOS and Windows)
 
@@ -88,12 +90,15 @@ Ctrl+C or end-of-input still interrupts setup.
 The server port and enabling HTTPS are separate questions; selecting HTTPS never
 changes the chosen port.
 
-After the first owner signs up, **Admin → Setup wizard (0/7)** introduces the
-workspace, network access, domains, HTTPS, 2FA for your own owner account, initial service installation and a
-skippable tour. Existing settings count automatically. You may defer recommendations
-and install services directly through the wizard using the normal Service Store.
-Progress survives restarts and is shared by owners. Once all seven steps are completed
-or deferred, the tab disappears. Existing installations also get this optional tab.
+After the first owner signs up, **Admin → Setup wizard** shows a dynamic
+completed/total count for seven steps: workspace, network access, domains, HTTPS,
+2FA for your own owner account, initial service installation and a skippable tour.
+Existing settings count automatically. You may defer recommendations and install
+services directly through the wizard using the normal Service Store. Installation
+progress survives restarts and is shared by owners; 2FA completion and deferral
+are account-scoped, so another owner's setting does not complete your step.
+Once all seven steps are completed or deferred for you, the tab disappears.
+Existing installations also get this optional tab.
 To add HTTPS later, stop DodoStack and run
 `.venv/bin/python setup/configure.py --configure-https` (Windows: use
 `.venv\Scripts\python.exe`). It keeps the existing server port.
@@ -143,15 +148,21 @@ are moved inside the new installation. Only restore trusted backups.
 
 ## Run locally
 
-From the DodoStack directory:
+From the DodoStack directory, using Python 3.11+ on Linux/macOS:
 
-```bash
+```sh
 python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install -r requirements.txt
-sh setup/new_start_code.sh
-python server.py
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m dodo.start_code
+.venv/bin/python server.py
 ```
+
+On Windows Command Prompt, create the environment with `py -3 -m venv .venv`
+using Python 3.11+, then replace `.venv/bin/python` above with
+`.venv\Scripts\python.exe`. Reuse an existing `.venv` rather than recreating it.
+Generate the start code only when preparing the first account; it is not needed
+for normal restarts. For an isolated service-development checkout, follow the
+[agent test-host setup](https://github.com/D0d0ka/DodoStack-service-template/blob/main/foragentsdevelopingaservice.md#7-install-a-test-host-run-and-distribute-the-service).
 
 A fresh workspace starts with no active services. While no accounts exist, workspace
 and service pages redirect to signup, which hides the sign-in link. After registration,
@@ -891,13 +902,31 @@ never grant access to accounts, source, files or administration.
 
 Use **Compose** to send plain-text mail to up to five recipients, separated by commas, semicolons or whitespace. Local and connected-server addresses can be mixed; repeated addresses receive one copy. Each recipient gets a private separate copy and each external delivery counts against the existing quotas. Invalid addresses or unavailable connections stop validation before sending. If a limit interrupts a batch, completed deliveries remain in Sent and only unsent addresses remain in the form. Unconfirmed external deliveries are retried individually from Sent rather than resubmitting the batch. **Sent** shows your outgoing mail. Open a personal message to reply or forward it. Send questions to `support@dmail`. Administrators can read and reply to those messages from the workspace’s **Support** tab.
 
-DodoMail also receives plain-text updates from DodoStack services. To deliver mail from an authenticated `WebApplication` handler, call `services.dodomail.delivery.deliver(request, recipient_id, subject, body)`. The sender comes from the server's service routing context and is authenticated with the shared service assertion. The delivery function accepts the DodoStack account ID of an approved recipient.
+DodoMail also receives plain-text updates from DodoStack services. From an
+authenticated `WebApplication` handler, import `deliver` from `dodo.mail` and call
+`deliver(request, recipient_id, subject, body)`. Do not import or start the optional
+DodoMail application to send a message. The sending service and DodoMail must be
+active. The sender comes from the server's service routing context and is
+authenticated with a shared service assertion. Use an approved recipient's shared
+account ID, a nonblank subject of at most 200 characters and a nonblank body of
+at most 4,000 characters.
 
 To invite someone, open an event you own in Dodo Calender and enter their username or DodoMail address under **Sharing**. They can accept or decline from their inbox. Accepted events appear in their calendar alongside events added through sharing links.
 
 ## Add a service and admin tab
 
-Create a Python app module in `services/<package>/` and add `service.json` in that directory. At each startup, DodoStack scans immediate subdirectories and starts every service with a manifest. Directories without a manifest are ignored. Invalid manifests and duplicate service IDs or CLI commands stop startup with the manifest path in the error. Restart after adding, removing or changing a service; no central service list needs editing.
+Create a Python app module in `services/<package>/` and add `service.json` in
+that directory. At startup, DodoStack scans immediate subdirectories and loads
+active services. Directories without a manifest are ignored; disabled service
+applications and their dotenv files are not loaded. Invalid manifests and
+duplicate service IDs or CLI commands stop startup with the manifest path in the
+error. A failure during a marked application's import/validation or `bind_host`
+startup instead lets the supervisor disable that package and retry in a fresh
+worker, preserving source and data. Check `error_logs/server.log` and
+`error_logs/supervisor.log`, fix the service, then enable it in Service Store.
+Unrelated startup failures and later request errors do not disable services.
+Restart after adding, removing or changing a service; no central service list
+needs editing.
 
 For `services/example/app.py`, use a manifest such as:
 
@@ -921,7 +950,15 @@ For `services/example/app.py`, use a manifest such as:
 }
 ```
 
-`id` is the service's lowercase hostname label and permission key. `entrypoint` is `module:attribute` relative to the service package; for example, `server:app` loads `services.example.server.app`. The PNG logo path is relative to the service directory. Names, descriptions, logos, Doodle search aliases and admin permission labels are read from these files. `search_aliases` defaults to an empty list and `order` to 100; equal orders sort by ID. Omit `admin_label` for services without administration. Existing account permissions keep their service IDs.
+`id` is the service's lowercase hostname label and permission key, at most 63
+characters and beginning/ending with a letter or digit. `stack`, `accounts`,
+`updates`, `servicestore`, `environment`, `connections` and `setup-wizard` are
+reserved. `entrypoint` is `module:attribute` relative to the service package; for
+example, `server:app` loads `services.example.server.app`. The PNG logo path is
+relative to the service directory. Names, descriptions, logos, Doodle search aliases
+and admin permission labels are read from these files. `search_aliases` defaults
+to an empty list and `order` to 100; equal orders sort by ID. Omit `admin_label`
+for services without administration. Existing account permissions keep their service IDs.
 
 Use `Application` in `dodo/framework.py` for simple request handlers or `WebApplication` in `dodo/web.py` for templates, JSON, forms, and streaming.
 
@@ -938,9 +975,23 @@ def management():
 app.admin_tab("Example", "/management", endpoints=("management",))
 ```
 
-The tab and its routes appear automatically under `/admin/<service>` on the main server. Add admin actions to `endpoints` or use `prefixes=("admin.",)` for a whole admin blueprint. Use `assets` for explicitly allowed read-only dependencies such as stylesheets and media previews. Use `url_for()` for links and form actions, and include `{{ admin_navigation }}` in the service's admin template to show the shared tabs. Use `admin_only` to require the shared admin role. If a service explicitly exposes admin endpoints on its own hostname with `on_service=True`, its handlers must check the service roles.
+The tab and its routes appear automatically under `/admin/<service>` on the main
+server. Add admin actions to `endpoints` or use `prefixes=("admin.",)` for a whole
+admin blueprint. Use `assets` for explicitly allowed read-only dependencies such as
+stylesheets and media previews. Use `url_for()` for links and form actions, and
+include `{{ admin_navigation }}` in the service's admin template to show the shared
+tabs. `admin_only` requires the workspace admin mount and the current service's
+permission. For privileged handlers on the service hostname, check
+`can_admin(request.shared_user, request.service)` from `dodo.auth`; global
+`is_admin` is insufficient. Register `on_service=True` only when those admin
+endpoints should also be reachable on the service hostname; it does not relax
+`admin_only`'s workspace-mount requirement. Require CSRF for mutations on either
+host.
 
-Public routes can use `require_login` and a service profile loader with the shared account. `Identity.issue_assertion()` and `verify_assertion()` are available for short-lived, service-scoped calls.
+Protect private service handlers with `require_login` and scope records to the
+shared account ID. An optional service profile loader must preserve this ownership
+boundary. `Identity.issue_assertion()` and `verify_assertion()` are available for
+short-lived, service-scoped calls.
 
 Services can also declare local CLI commands in their manifest. For example, DodoTV declares `"commands": {"seed-tv-demo": {"handler": "app.demo:seed_demo_command", "help": "Generate the Dodo TV demo catalog"}}`. The server imports and calls the zero-argument handler inside the service's app context when available, and prints its return value if present. `set-admin` and `set-owner` remain reserved workspace commands.
 
