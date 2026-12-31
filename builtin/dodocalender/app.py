@@ -158,13 +158,17 @@ def month_entries(db, month):
                 entries[day].append({"title": custom["title"], "kind": "custom"})
     enabled_countries = list(db.execute("SELECT code FROM holiday_countries ORDER BY code"))
     labels = countries() if enabled_countries else {}
+    holiday_countries = defaultdict(set)
     for (code,) in enabled_countries:
         if code not in labels:
             continue
         holidays = country_calendar(code, month.year)
         for day in dates:
             if day in holidays:
-                entries[day].append({"title": holidays[day], "kind": "holiday", "country": labels[code]})
+                holiday_countries[day, holidays[day]].add(labels[code])
+    for (day, title), names in holiday_countries.items():
+        entries[day].append({"title": title, "kind": "holiday",
+                             "country": ", ".join(sorted(names, key=str.casefold))})
     return entries
 
 

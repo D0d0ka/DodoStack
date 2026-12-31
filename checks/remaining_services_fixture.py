@@ -1,7 +1,7 @@
 """Executed only in a temporary source copy; uses real loopback HTTP routes."""
 from base64 import b64encode
 from contextlib import closing, contextmanager, ExitStack
-from datetime import datetime
+from datetime import date, datetime
 from http.cookies import SimpleCookie
 import http.client
 import json
@@ -557,6 +557,36 @@ class ServiceChecks(unittest.TestCase):
                 db.execute('UPDATE users SET is_admin=0, admin_permissions=? WHERE id=?',
                            ('[]', self.users[0]['id']))
                 db.execute('UPDATE users SET approved=1 WHERE id=?', (self.users[2]['id'],))
+
+    def test_calendar_groups_matching_holidays_with_all_countries(self):
+        labels = {'AU': 'Australia', 'EE': 'Estonia', 'GB-ENG': 'England'}
+        holidays = {
+            'AU': {date(2026, 12, 25): 'Christmas Day', date(2026, 12, 26): 'Boxing Day'},
+            'EE': {date(2026, 12, 25): 'Christmas Day', date(2026, 12, 26): 'Second Day of Christmas'},
+            'GB-ENG': {date(2026, 12, 25): 'Christmas Day', date(2026, 12, 26): 'Boxing Day'},
+        }
+        with calendar.calendar_database() as db:
+            db.executemany('INSERT INTO holiday_countries(code) VALUES (?)', [(code,) for code in labels])
+        try:
+            with patch.object(calendar, 'countries', return_value=labels), patch.object(
+                    calendar, 'country_calendar', side_effect=lambda code, year: holidays[code]):
+                status, body, _ = self.call('dodocalender', '/?day=2026-12-25')
+                self.assertEqual(status, 200)
+                agenda = body.split('<section id="agenda"', 1)[1]
+                self.assertEqual(agenda.count('<strong>Christmas Day</strong>'), 1)
+                self.assertIn('<span>Australia, England, Estonia</span>', agenda)
+                self.assertEqual(body.count('class="chip holiday" title="Christmas Day'), 1)
+                status, body, _ = self.call('dodocalender', '/?day=2026-12-26')
+                self.assertEqual(status, 200)
+                agenda = body.split('<section id="agenda"', 1)[1]
+                self.assertEqual(agenda.count('class="agenda-item holiday"'), 2)
+                self.assertIn('<strong>Boxing Day</strong>', agenda)
+                self.assertIn('<span>Australia, England</span>', agenda)
+                self.assertIn('<strong>Second Day of Christmas</strong>', agenda)
+                self.assertIn('<span>Estonia</span>', agenda)
+        finally:
+            with calendar.calendar_database() as db:
+                db.execute('DELETE FROM holiday_countries')
 
     def test_calendar_skips_unused_holiday_generation_and_protects_events(self):
         with calendar.calendar_database() as db:
