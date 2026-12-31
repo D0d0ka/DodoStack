@@ -138,6 +138,99 @@ Prefer building with an AI agent? Install
 to work on private projects, review changes and publish through the workspace.
 You configure the model provider; provider access and charges depend on your choice.
 
+### Start with another AI agent
+
+Copy the prompt below into your coding agent and fill in the bracketed fields.
+Use **Create** for a new service or **Convert** for an existing application.
+The agent needs access to the application source and a DodoStack checkout.
+
+```text
+[Create a new DodoStack service / Convert this application into a DodoStack service].
+Service name and stable ID: [name, lowercase DNS-label ID].
+Features or existing application path: [requirements / source path].
+Service source repository or output directory: [path].
+DodoStack development checkout: [path, or create a separate test checkout].
+
+Implement the working service, including documentation and isolated checks.
+Read the target checkout's AGENTS.md and applicable service instructions first.
+Read these sources before choosing APIs:
+- https://github.com/D0d0ka/DodoStack
+- https://github.com/D0d0ka/DodoStack-service-template
+- https://github.com/D0d0ka/DodoStack-service-template/blob/main/foragentsdevelopingaservice.md
+Consult dodo/services.py, dodo/web.py and dodo/auth.py in the target checkout.
+If source access or command execution is unavailable, state what is blocked.
+
+For a new service, adapt the template's working implementation. For a conversion,
+preserve useful features and business logic, adapt routes/templates/storage to
+DodoStack, and replace standalone login and server startup with host integration.
+Explain any incompatible dependencies or features and provide a migration path
+for existing data; never import, overwrite or delete personal data for testing.
+
+Keep service.json at the service repository root, with a unique stable ID,
+app:app entrypoint, name, description, local PNG logo and backup.paths for every
+persistent data/configuration root. Use relative Python imports and host-provided
+dodo.web.WebApplication; do not copy dodo into the service or run another listener.
+Keep initialization lazy, dependencies compatible with the host, assets local,
+and .env, keys, databases, uploads, caches and .DS_Store out of Git.
+Use shared sign-in and current_user.id for every ownership check, require CSRF
+on browser mutations, escape user content and validate input server-side.
+Use service-specific can_admin/admin_only and declare admin_label if needed.
+Include workspace navigation, the shared account menu, safe schema migrations
+and standalone cleanup.py that is read-only by default. Keep runtime data
+separate from source so updates and backup/restore preserve it.
+
+Install and exercise the service in a separate disposable DodoStack workspace.
+Never start tests against an existing personal installation. If no test host is
+available, use Python 3.11+ and Git to prepare one (POSIX commands below):
+
+  git clone --recurse-submodules https://github.com/D0d0ka/DodoStack.git dodostack-test
+  cd dodostack-test
+  python3 -m venv .venv
+  .venv/bin/python -m pip install -r requirements.txt
+
+Create a local-only .env with DODO_HOST=127.0.0.1, DODO_PORT=[free test port],
+DODO_LOCALHOST_ENABLED=true and DODO_HTTPS=false. Keep inherited environment
+variables from redirecting the test host to personal stores or external services.
+Copy only the finished service source into services/<python_package>/ here;
+exclude .git, virtual environments, secrets and runtime data. Keep the deliverable
+in its source repository because services/ is Git-ignored. If requirements.txt
+exists in the service, install it with:
+
+  .venv/bin/python -m pip install -r services/<python_package>/requirements.txt
+
+Generate the first-account code, then start the host from the test checkout root:
+
+  .venv/bin/python -m dodo.start_code
+  .venv/bin/python server.py
+
+On Windows Command Prompt, create the venv with `py -3 -m venv .venv` using
+Python 3.11+, and replace `.venv/bin/python` with `.venv\Scripts\python.exe`.
+Open http://localhost:[port], create a test owner using the start code, then open
+the service card at http://[service-id].localhost:[port]. Restart after manual
+source or manifest changes. Stop every test server when finished.
+For installation by users, document Admin > Service Store installation from an
+HTTPS Git repository with service.json at its root, or a source-only ZIP upload;
+the Store installs dependencies and restarts the host. Document required settings
+and external executables. Do not publish or push unless explicitly requested.
+
+Add and run service-specific isolated tests for normal HTTP routes, signed-out
+access, two-account isolation, invalid/missing CSRF, validation/escaping, local
+assets/navigation and any admin permissions. Check fresh/repeated startup and
+schema upgrades; verify disable/enable, source updates and offline backup/restore
+with temporary data where affected. Mock external providers and stop fixtures.
+From the DodoStack root, also run these host/template regressions:
+
+  .venv/bin/python -m unittest checks.test_service_helpers checks.test_service_template checks.test_service_discovery -v
+
+These regressions do not replace tests for the new or converted service. Use
+checks/workspace_fixture.py for isolated host fixtures and keep host-maintained
+checks outside deployable service source. Use only DodoStack's data.py backup/
+restore commands with all fixture servers stopped for offline round-trip checks.
+Finish with a README covering installation, configuration, startup and testing,
+and report implemented behavior, changed files, commands run, results and any
+remaining limitations. Do not claim checks passed if they were not run.
+```
+
 ---
 
 [Installation & configuration](.md/TECHNICAL.md) ·
