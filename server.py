@@ -415,7 +415,10 @@ def control_panel(request, identity):
                 confirmation_all = feedback.get('confirmation_all')
         if request.method == "POST":
             if not identity.valid_form(request, token):
-                return Response.html(pages.document('Invalid security token', '''<main class="workspace">
+                return Response.html(pages.document('Invalid security token',
+                    pages.header(pages.account_menu(user['username'], token)) +
+                    pages.admin_navigation(identity.allowed_admin_tabs(user), 'servicestore', owner=True) +
+                    '''<main class="workspace">
                     <h1>Invalid security token</h1><p>Open Service Store and submit the form again.</p>
                     <a class="button" href="/admin/servicestore">Return to Service Store</a></main>'''), 403)
             try:
@@ -535,7 +538,8 @@ def control_panel(request, identity):
         account = accounts.admin_account_info(user["id"], int(account_id))
         if not account:
             return Response.text("Account not found.", 404)
-        response = Response.html(pages.admin_account_info(account, identity.form_token(request), username=user["username"]))
+        response = Response.html(pages.admin_account_info(account, identity.form_token(request),
+            username=user["username"], tabs=identity.allowed_admin_tabs(user)))
         response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "strict-origin"})
         return response
     if path == "/admin/terms":

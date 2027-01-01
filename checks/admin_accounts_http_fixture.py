@@ -52,6 +52,11 @@ try:
     assert '@example.com' not in body and '<summary>Info</summary>' not in body
     admin_csrf = re.search(r'name="csrf" value="([^"]+)"', body).group(1)
     version = server.accounts.current_terms()['id']
+    status, original_editor, _ = call('/admin/terms', form=dict(csrf=owner_csrf, action='original', body=''))
+    assert status == 200 and 'Original terms loaded into the editor' in original_editor
+    assert 'Third-Party and Unofficial Services' in original_editor
+    assert 'name="action" value="original" formnovalidate' in original_editor
+    assert server.accounts.current_terms()['id'] == version
     assert call('/admin/terms', user=1)[0] == 403
     assert call('/admin/terms', user=1, form=dict(csrf=admin_csrf, body='Unauthorized', terms_version=version))[0] == 403
     assert call('/admin/delete', user=1, form=dict(csrf=admin_csrf, account_id=users[2]['id']))[0] == 403

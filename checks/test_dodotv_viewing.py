@@ -117,6 +117,20 @@ class ViewingTests(unittest.TestCase):
         self.assertEqual(response.status_code, 303)
         self.assertTrue(response.location.endswith('/#row-continue'))
 
+    def test_mounted_previews_keep_admin_navigation(self):
+        self.admin = True
+        self.user = dict(self.user, is_owner=True)
+        for path in (f'/movie/{self.movie_id}', f'/watch/movie/{self.movie_id}',
+                     f'/watch/episode/{self.episode_id}', '/movie/999999', '/admin/'):
+            with self.subTest(path=path):
+                response = self.client.get(path)
+                self.assertIn(response.status_code, (200, 404))
+                self.assertEqual(response.text.count('aria-label="DodoStack administration"'), 1)
+                self.assertIn('href="/admin/dodotv/admin/" aria-current="page"', response.text)
+        self.admin = False
+        self.assertNotIn('aria-label="DodoStack administration"',
+                         self.client.get(f'/movie/{self.movie_id}').text)
+
     def timing_admin(self, kind, content_id):
         self.admin = True
         self.user = dict(self.user, is_owner=True)

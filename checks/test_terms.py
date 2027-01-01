@@ -4,6 +4,7 @@ from pathlib import Path
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from dodo.auth import AccountStore, Identity
 from dodo.framework import Request
 
@@ -14,6 +15,7 @@ class TermsTests(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.store = AccountStore(Path(self.temp.name) / 'accounts.sqlite3', 'test-key')
         self.identity = Identity(self.store, {'todo': 'todo.localhost'}, 8000)
+        self.identity.admin_tabs = {}
         self.register('bootstrap', terms_version=self.store.current_terms()['id'])
         self.user = self.register('member')
 
@@ -44,6 +46,52 @@ class TermsTests(unittest.TestCase):
         self.assertIn('# Title', editor)
         self.assertNotIn('<h1>Title</h1>', editor)
         self.assertNotIn('<script>', editor)
+
+    def test_load_original_is_a_draft_until_explicit_publication(self):
+        from dodo.auth import original_terms
+        self.store.set_owner('member')
+        owner = self.store.account(self.user['id'])
+        self.store.publish_terms(owner['id'], 'Instance-specific terms', self.store.current_terms()['id'])
+        current = self.store.current_terms()
+        self.store.accept_terms(owner['id'], current['id'])
+        req = self.request('/admin/terms', 'POST')
+        req.form = {'csrf': [self.identity.form_token(req)], 'action': ['original'], 'body': ['']}
+        response = self.identity.terms_page(req, owner, admin=True)
+        self.assertEqual(response.status, 200)
+        self.assertIn(b'Original terms loaded into the editor', response.body)
+        self.assertIn(b'Third-Party and Unofficial Services', response.body)
+        self.assertIn(b'name="action" value="original" formnovalidate', response.body)
+        self.assertIn(b'aria-label="DodoStack administration"', response.body)
+        self.assertEqual(self.store.current_terms(), current)
+        self.assertFalse(self.store.needs_terms(owner['id']))
+        req.form = {'csrf': [self.identity.form_token(req)], 'body': [original_terms()],
+                    'terms_version': [str(current['id'])]}
+        response = self.identity.terms_page(req, owner, admin=True)
+        self.assertEqual(response.headers['Location'], '/terms/accept')
+        self.assertEqual(self.store.current_terms()['body'], original_terms())
+        self.assertTrue(self.store.needs_terms(owner['id']))
+
+    def test_original_action_keeps_owner_and_csrf_gates_and_handles_missing_file(self):
+        current = self.store.current_terms()
+        req = self.request('/admin/terms', 'POST', form={'action': ['original']})
+        member = self.store.account(self.user['id'])
+        self.assertEqual(self.identity.terms_page(req, member, admin=True).status, 403)
+        self.assertEqual(self.identity.terms_page(req, None, admin=True).headers['Location'], '/login')
+        self.store.set_owner('member')
+        owner = self.store.account(self.user['id'])
+        self.assertEqual(self.identity.terms_page(req, owner, admin=True).status, 403)
+        req.form['csrf'] = [self.identity.form_token(req)]
+        req.form['body'] = ['Unsaved <draft>']
+        with patch('dodo.auth.original_terms', side_effect=OSError('private-file-path')):
+            response = self.identity.terms_page(req, owner, admin=True)
+        self.assertEqual(response.status, 200)
+        self.assertIn(b'The original terms could not be loaded', response.body)
+        self.assertIn(b'Unsaved &lt;draft&gt;', response.body)
+        self.assertNotIn(b'private-file-path', response.body)
+        self.assertEqual(self.store.current_terms(), current)
+        for path in ('/terms', '/terms/accept'):
+            response = self.identity.terms_page(self.request(path), owner)
+            self.assertNotIn(b'Load original terms', response.body)
 
     def test_existing_account_and_live_service_session(self):
         req = self.request('/')

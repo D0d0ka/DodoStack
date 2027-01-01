@@ -633,10 +633,16 @@ def wake_imports():
 def admin_imports():
     wake_imports()
     with store.transaction() as db:
-        jobs = db.execute('SELECT * FROM import_jobs ' +
-            ('' if can_admin(request.shared_user, 'dodomusic') else 'WHERE owner_id=? ') +
-            'ORDER BY id DESC LIMIT 100',
-            () if can_admin(request.shared_user, 'dodomusic') else (current_user.id,)).fetchall()
+        jobs = db.execute(
+            "SELECT j.*,t.id AS visible_track_id,t.title,coalesce("
+            "(SELECT group_concat(ac.name, ', ') FROM track_artists ta "
+            "JOIN channels ac ON ac.id=ta.channel_id WHERE ta.track_id=t.id),c.name) AS artist "
+            "FROM import_jobs j LEFT JOIN tracks t ON t.id=j.track_id AND " + VISIBLE +
+            " LEFT JOIN channels c ON c.id=t.channel_id " +
+            ('' if can_admin(request.shared_user, 'dodomusic') else 'WHERE j.owner_id=? ') +
+            'ORDER BY j.id DESC LIMIT 100',
+            (current_user.id,) + (() if can_admin(request.shared_user, 'dodomusic')
+                                   else (current_user.id,))).fetchall()
     return render_template('imports.html', jobs=jobs, message=message,
         states={'queued': 'Queued', 'running': 'Downloading and processing', 'done': 'Done', 'failed': 'Failed'})
 

@@ -1,0 +1,49 @@
+/* Shared administration layout in Dodo Music's dark palette. */
+:root {
+  color-scheme: dark;
+  --paper: #0e0d11;
+  --white: #19171e;
+  --ink: #f6f3f8;
+  --green: #d9b8ff;
+  --muted: #a19ca9;
+  --line: #38323f;
+  --lime: #30243c;
+}
+.wordmark span span { color: var(--green); }
+.button:hover { background: #30243c; }
+body .dodo-admin-tabs { background: #19171e; border-bottom: 1px solid var(--line); }
+body .dodo-admin-tabs a { color: var(--muted); }
+body .dodo-admin-tabs a:hover, body .dodo-admin-tabs a[aria-current="page"] { background: #30243c; color: var(--ink); }
+.music-admin { display: grid; gap: 24px; }
+.music-admin .page-heading { max-width: 760px; }
+.music-admin .eyebrow { color: var(--green); font-size: .75rem; font-weight: 750; letter-spacing: .14em; }
+.music-admin h1 { margin: 10px 0 14px; font-size: clamp(2rem, 5vw, 3rem); line-height: 1.1; letter-spacing: -.04em; }
+.music-admin h2 { font-size: 1.25rem; }
+.music-admin .muted { color: var(--muted); }
+.music-admin .small { font-size: .875rem; }
+.music-admin .panel, .music-admin #import-jobs, .music-admin .empty-state { padding: clamp(18px, 3vw, 28px); border: 1px solid var(--line); border-radius: 18px; background: var(--white); }
+.music-admin .editor { display: grid; gap: 18px; margin: 0; }
+.music-admin label { display: grid; gap: 8px; min-width: 0; font-size: .9rem; font-weight: 650; }
+.music-admin input, .music-admin select { width: 100%; min-width: 0; min-height: 44px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 9px; color: var(--ink); background: var(--paper); }
+.music-admin .editor > .button { justify-self: start; background: var(--green); border-color: var(--green); color: #201528; }
+.music-admin .editor > .button:hover { background: #cba1f4; }
+.music-admin .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 8px; }
+.music-admin .job { display: flex; justify-content: space-between; gap: 16px; padding: 18px 0; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.music-admin .job > div:first-child { min-width: 0; }
+.music-admin .job:first-child { border-top: 0; }
+.music-admin .job:last-child { padding-bottom: 0; }
+.music-admin .job p { margin-top: 6px; }
+.music-admin .job > div:last-child { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 10px; }
+.music-admin .job form { margin: 0; }
+.music-admin .job-state { display: inline-block; padding: 5px 10px; border-radius: 20px; font-size: .8rem; font-weight: 650; background: #302a37; color: var(--muted); }
+.music-admin .job-state.done { background: #203d31; color: #b4e6c8; }
+.music-admin .job-state.failed { background: #482b30; color: #ffb9b3; }
+.music-admin .job-state.running { background: #263a50; color: #b4d7ff; }
+.music-admin .job-state.queued { background: #433920; color: #efd59a; }
+.music-admin .notice { padding: 14px 18px; border: 1px solid var(--line); border-radius: 10px; background: var(--lime); }
+.music-admin .empty-state { display: grid; justify-items: start; gap: 14px; }
+@media (max-width: 600px) {
+  .music-admin .job { flex-direction: column; }
+  .music-admin .job > div:last-child { justify-content: flex-start; }
+  .music-admin .editor > .button { width: 100%; }
+}

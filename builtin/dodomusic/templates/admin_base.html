@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <meta name="theme-color" content="#0e0d11">
+  <title>{% block title %}Dodo Music{% endblock %} · DodoStack</title>
+  <link rel="icon" href="{{ url_for('static', filename='logo.png') }}">
+  <link rel="stylesheet" href="/static/workspace.css">
+  <link rel="stylesheet" href="/static/account-menu.css">
+  <link rel="stylesheet" href="{{ url_for('static', filename='admin.css') }}">
+  <script defer src="{{ url_for('static', filename='admin.js') }}"></script>
+</head>
+<body>
+  <header class="site-header"><div class="header-inner">
+    <a class="wordmark" href="/"><img src="/static/branding/stack.png" width="38" height="38" alt=""><span>Dodo<span>Stack</span></span></a>
+    {{ account_menu() }}
+  </div></header>
+  {{ admin_navigation }}
+  <main class="workspace music-admin" id="main">
+    {% for text in get_flashed_messages() %}<p class="notice" role="status">{{ text }}</p>{% endfor %}
+    {% block content %}{% endblock %}
+  </main>
+</body>
+</html>

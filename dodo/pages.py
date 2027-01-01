@@ -836,9 +836,10 @@ def account_info_fields(account):
     return details
 
 
-def admin_account_info(account, token, *, username):
+def admin_account_info(account, token, *, username, tabs=None):
     details = account_info_fields(account)
     return document("Account info", f"""{header(account_menu(username, token))}
+{admin_navigation(tabs or {}, "accounts", owner=True)}
 <main class="workspace"><section class="service-detail"><h1>Info: {safe(account['username'])}</h1>
 <dl>{details}</dl><a class="button" href="/admin">Back to accounts</a></section></main>""")
 
@@ -869,12 +870,17 @@ def terms_agreement(version):
 <span>I have read and agree to the <a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a>.</span></label>"""
 
 
-def terms_page(terms, token, *, accepting=False, admin=False, error=""):
+def terms_page(terms, token, *, accepting=False, admin=False, error="", tabs=None, username="", message=""):
     body = safe(terms["body"])
     content = '<article class="terms-content">' + mistune.create_markdown(escape=True, plugins=["table", "strikethrough"])(terms["body"]) + "</article>"
     form = ""
     if accepting or admin:
         fields = (f'<input type="hidden" name="terms_version" value="{terms["id"]}"><label for="terms-body">Terms (Markdown)</label><textarea id="terms-body" name="body" rows="30" maxlength="100000" required style="width:100%">{body}</textarea><p>Publishing changed terms requires every account, including yours, to accept again.</p>'
                   if admin else terms_agreement(terms["id"]))
-        form = f'<form method="post"><input type="hidden" name="csrf" value="{safe(token)}">{fields}<button class="button primary">{"Publish terms" if admin else "Agree and continue"}</button></form>'
-    return document("Terms and Conditions", header() + f'<main class="terms-page"><h1>Terms and Conditions</h1><p>Version {terms["id"]}</p><p role="alert">{safe(error)}</p>{"<p>Please accept the current terms before continuing to DodoStack.</p>" if accepting else ""}{"" if admin else content}{form}<p><a href="/">DodoStack</a></p></main>')
+        original = ('<button class="button" type="submit" name="action" value="original" formnovalidate>Load original terms</button>'
+                    '<p>Load original terms replaces the editor text with the version bundled with DodoStack. It does not publish changes.</p>') if admin else ""
+        form = f'<form method="post"><input type="hidden" name="csrf" value="{safe(token)}">{fields}<button class="button primary">{"Publish terms" if admin else "Agree and continue"}</button>{original}</form>'
+    notice = f'<p role="status">{safe(message)}</p>' if message else ""
+    navigation = admin_navigation(tabs or {}, "terms", owner=True) if admin else ""
+    page_header = header(account_menu(username, token)) if admin else header()
+    return document("Terms and Conditions", page_header + navigation + f'<main class="terms-page"><h1>Terms and Conditions</h1><p>Version {terms["id"]}</p><p role="alert">{safe(error)}</p>{notice}{"<p>Please accept the current terms before continuing to DodoStack.</p>" if accepting else ""}{"" if admin else content}{form}<p><a href="/">DodoStack</a></p></main>')

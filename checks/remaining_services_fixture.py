@@ -37,6 +37,7 @@ class ServiceChecks(unittest.TestCase):
         for user in cls.users:
             server.accounts.accept_terms(user["id"], server.accounts.current_terms()["id"])
         cls.cookies = {}
+        cls.session_expires = int(time.time()) + 600
         with book.app.app_context():
             cls.profiles = []
             for user in cls.users:
@@ -62,15 +63,30 @@ class ServiceChecks(unittest.TestCase):
         tvdb.session.remove()
         tvdb.engine.dispose()
 
+    def test_admin_pages_share_workspace_navigation(self):
+        tabs = self.identity.allowed_admin_tabs(server.accounts.account(self.bootstrap['id']))
+        paths = ['/admin', '/admin/terms', '/admin/info?account_id=' + str(self.bootstrap['id'])]
+        paths.extend(url for _, url in tabs.values())
+        for path in paths:
+            with self.subTest(path=path):
+                status, body, _ = self.call('server', path, user='bootstrap')
+                self.assertEqual(status, 200, body[:500])
+                self.assertEqual(body.count('aria-label="DodoStack administration"'), 1)
+                for _, url in tabs.values():
+                    self.assertIn('href="' + url + '"', body)
+        status, body, _ = self.call('server', '/admin/servicestore/install', user='bootstrap', method='POST', data={})
+        self.assertEqual(status, 403)
+        self.assertIn('aria-label="DodoStack administration"', body)
+
     def call(self, service, path='/', *, user=0, method='GET', data=None, csrf=None):
         host = 'localhost' if service == 'server' else service + '.localhost'
         jar = self.cookies.setdefault((service, user), {})
         if user is not None:
-            account = self.users[user]
+            account = self.bootstrap if user == 'bootstrap' else self.users[user]
             cookie_name = self.identity.main_session if service == 'server' else self.identity.service_session
             jar[cookie_name] = server.accounts.issue({
                 'sub': account['id'], 'name': account['username'], 'aud': service,
-                'ver': server.accounts.session_version(account['id']), 'exp': int(time.time()) + 600})
+                'ver': server.accounts.session_version(account['id']), 'exp': self.session_expires})
         headers = {'Host': host, 'Cookie': '; '.join(f'{key}={value}' for key, value in jar.items())}
         if csrf:
             headers['X-CSRFToken'] = csrf

@@ -235,6 +235,8 @@ select.input { appearance: none; background-image: linear-gradient(45deg, transp
   background: linear-gradient(to bottom, rgba(5, 10, 19, .88), rgba(5, 10, 19, 0));
   transition: background .35s, border-color .35s, box-shadow .35s;
 }
+/* Mounted previews retain the shared administration menu above the header. */
+.admin-preview .site-header { position: relative; }
 .site-header.scrolled {
   background: rgba(5, 10, 19, .88); backdrop-filter: blur(22px) saturate(140%);
   border-bottom: 1px solid var(--line); box-shadow: 0 10px 40px rgba(0,0,0,.35);

@@ -12,7 +12,8 @@
   <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}">
   {% block head %}{% endblock %}
 </head>
-<body class="{% block body_class %}{% endblock %}">
+<body class="{% if request.admin_mount %}admin-preview {% endif %}{% block body_class %}{% endblock %}">
+  {{ admin_navigation }}
   <a class="skip-link" href="#main">Skip to content</a>
   <header class="site-header" id="site-header">
     <div class="nav-inner">

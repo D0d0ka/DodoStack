@@ -532,6 +532,44 @@ class MusicHTTPChecks(unittest.TestCase):
         with patch.dict(music.app.config, YOUTUBE_IMPORT_ALL=True):
             self.assertFalse(music.can_import({'approved': False}))
 
+    def test_05c_import_history_titles_artists_and_visibility(self):
+        owner = self.users[3]['id']
+        with music.store.transaction() as db:
+            artist = db.execute("INSERT INTO channels(source_key,name) VALUES ('history:first','First <artist>')").lastrowid
+            second = db.execute("INSERT INTO channels(source_key,name) VALUES ('history:second','Second & artist')").lastrowid
+            track = db.execute("INSERT INTO tracks(owner_id,channel_id,title,visibility,audio,duration) "
+                "VALUES (?,?,'History <song>','public','audio/history.m4a',10)", (owner, artist)).lastrowid
+            db.executemany('INSERT INTO track_artists VALUES (?,?)', [(track, artist), (track, second)])
+            job = db.execute("INSERT INTO import_jobs(owner_id,video_id,visibility,state,track_id) "
+                "VALUES (?,'history0001','public','done',?)", (owner, track)).lastrowid
+        try:
+            with patch.object(music.imports, 'wake'):
+                for user in (0, 3):
+                    status, body, _ = self.call('/admin/dodomusic/imports', user=user, admin=True)
+                    self.assertEqual(status, 200)
+                    self.assertIn(b'History &lt;song&gt;', body)
+                    self.assertIn(b'First &lt;artist&gt;, Second &amp; artist', body)
+                    self.assertNotIn(b'History <song>', body)
+                    self.assertNotIn(b'aria-label="Music player"', body)
+                self.assertIn(b'History &lt;song&gt;', self.call('/youtube-imports', user=3)[1])
+                with music.store.transaction() as db:
+                    db.execute("UPDATE tracks SET visibility='private' WHERE id=?", (track,))
+                self.assertIn(b'History &lt;song&gt;', self.call('/admin/dodomusic/imports', user=3, admin=True)[1])
+                body = self.call('/admin/dodomusic/imports', user=0, admin=True)[1]
+                self.assertNotIn(b'History &lt;song&gt;', body)
+                self.assertNotIn(b'First &lt;artist&gt;', body)
+                self.assertIn(('Import #' + str(job)).encode(), body)
+                with music.store.transaction() as db:
+                    db.execute('DELETE FROM tracks WHERE id=?', (track,))
+                body = self.call('/admin/dodomusic/imports', user=3, admin=True)[1]
+                self.assertNotIn(b'History &lt;song&gt;', body)
+                self.assertIn(('Import #' + str(job)).encode(), body)
+        finally:
+            with music.store.transaction() as db:
+                db.execute('DELETE FROM import_jobs WHERE id=?', (job,))
+                db.execute('DELETE FROM tracks WHERE id=?', (track,))
+                db.execute('DELETE FROM channels WHERE id IN (?,?)', (artist, second))
+
     def test_06_admin_import_queue_permissions_recovery_and_rollback(self):
         for user in (1, 2, 4):
             self.assertEqual(self.call('/admin/dodomusic/imports', user=user, admin=True)[0], 403)

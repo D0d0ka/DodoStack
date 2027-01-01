@@ -29,6 +29,11 @@ from .pagination import paginate
 log = logging.getLogger(__name__)
 
 
+def original_terms():
+    """The versioned text shipped with this DodoStack checkout."""
+    return (Path(__file__).resolve().parent.parent / '.md/termsandcontitions.md').read_text(encoding='utf-8')
+
+
 class AuthRateLimit:
     """Bound authentication work per peer and across the process."""
     window = 60
@@ -170,7 +175,7 @@ class AccountStore:
                 accepted_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY(user_id, version_id))""")
             if not db.execute("SELECT 1 FROM terms_versions").fetchone():
-                body = (Path(__file__).resolve().parent.parent / ".md/termsandcontitions.md").read_text(encoding="utf-8")
+                body = original_terms()
                 db.execute("INSERT INTO terms_versions(body) VALUES (?)", (body,))
             db.execute("""CREATE TABLE IF NOT EXISTS account_action_requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -1020,6 +1025,8 @@ class Identity:
             return redirect("/account/pending")
         token = self.form_token(request)
         error = ""
+        draft = None
+        message = ""
         if request.method == "POST":
             if not accepting and not admin:
                 return Response(b"", 405, {"Allow": "GET, HEAD"})
@@ -1027,18 +1034,32 @@ class Identity:
                 return Response.text("Invalid security token.", 403)
             try:
                 if admin:
-                    self.accounts.publish_terms(user["id"], request.value("body"), request.value("terms_version"))
-                    return redirect("/terms/accept")
-                if request.form.get("accept_terms", [""])[0] != "yes":
-                    raise ValueError("You must agree to the Terms and Conditions.")
-                self.accounts.accept_terms(user["id"], request.value("terms_version"))
-                return redirect("/")
+                    if request.value("action") == "original":
+                        try:
+                            draft = original_terms()
+                            message = "Original terms loaded into the editor. Review them and choose Publish terms to apply them."
+                        except (OSError, UnicodeError):
+                            draft = request.value("body")
+                            error = "The original terms could not be loaded. Try again after restoring the bundled terms file."
+                    else:
+                        self.accounts.publish_terms(user["id"], request.value("body"), request.value("terms_version"))
+                        return redirect("/terms/accept")
+                else:
+                    if request.form.get("accept_terms", [""])[0] != "yes":
+                        raise ValueError("You must agree to the Terms and Conditions.")
+                    self.accounts.accept_terms(user["id"], request.value("terms_version"))
+                    return redirect("/")
             except ValueError as exc:
                 error = str(exc)
             except PermissionError:
                 return Response.text("Administrator access required.", 403)
         terms = self.accounts.current_terms()
-        response = Response.html(pages.terms_page(terms, token, accepting=accepting, admin=admin, error=error))
+        if draft is not None:
+            terms = dict(terms, body=draft)
+        response = Response.html(pages.terms_page(
+            terms, token, accepting=accepting, admin=admin, error=error, message=message,
+            tabs=self.allowed_admin_tabs(user) if admin else None,
+            username=user["username"] if admin else ""))
         response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "strict-origin"})
         return response
 
