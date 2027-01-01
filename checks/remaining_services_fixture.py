@@ -78,7 +78,7 @@ class ServiceChecks(unittest.TestCase):
         self.assertEqual(status, 403)
         self.assertIn('aria-label="DodoStack administration"', body)
 
-    def call(self, service, path='/', *, user=0, method='GET', data=None, csrf=None):
+    def call(self, service, path='/', *, user=0, method='GET', data=None, csrf=None, binary=False):
         host = 'localhost' if service == 'server' else service + '.localhost'
         jar = self.cookies.setdefault((service, user), {})
         if user is not None:
@@ -99,7 +99,9 @@ class ServiceChecks(unittest.TestCase):
         try:
             connection.request(method, path, body=data, headers=headers)
             response = connection.getresponse()
-            body = response.read().decode('utf-8')
+            body = response.read()
+            if not binary:
+                body = body.decode('utf-8')
             for cookie in response.headers.get_all('Set-Cookie') or []:
                 parsed = SimpleCookie(cookie)
                 jar.update({key: value.value for key, value in parsed.items()})
@@ -524,6 +526,67 @@ class ServiceChecks(unittest.TestCase):
         self.assertIn('Private message body', self.call('dodomail', f'/mail/{message_id}')[1])
         self.assertEqual(self.call('dodomail', f'/mail/{message_id}', user=2)[0], 404)
         self.assertEqual(self.call('dodomail', f'/mail/{message_id}', method='POST', data={})[0], 400)
+
+    def test_mail_profile_pictures_follow_message_access_and_current_account_state(self):
+        from io import BytesIO
+        from PIL import Image
+        from dodo.avatars import EMPTY_PNG
+        picture = BytesIO()
+        Image.new('RGB', (32, 32), 'blue').save(picture, format='PNG')
+        sender = self.users[1]['id']
+        server.accounts.set_avatar(sender, picture.getvalue())
+        expected = server.accounts.avatar(sender)
+        with closing(server.accounts.connect()) as db, db:
+            message_id = db.execute('INSERT INTO user_mail(sender_id,recipient_id,subject,body) VALUES (?,?,?,?)',
+                (sender, self.users[0]['id'], 'Picture fixture', 'Private text')).lastrowid
+            unrelated = db.execute('INSERT INTO user_mail(sender_id,recipient_id,subject,body) VALUES (?,?,?,?)',
+                (sender, self.users[2]['id'], 'Unrelated fixture', 'Private text')).lastrowid
+            support = db.execute('INSERT INTO user_mail(sender_id,subject,body) VALUES (?,?,?)',
+                (sender, 'Support picture fixture', 'Private support')).lastrowid
+            external = db.execute("INSERT INTO user_mail(recipient_id,subject,body,external_sender,external_id) "
+                "VALUES (?,'External picture fixture','External text','remote@example.com','avatar-fixture')",
+                (self.users[0]['id'],)).lastrowid
+        path = f'/mail/{message_id}/avatar/sender'
+        try:
+            listing = self.call('dodomail')[1]
+            self.assertIn(path, listing)
+            self.assertIn(f'/mail/{message_id}/avatar/recipient', self.call('dodomail', '/?folder=sent', user=1)[1])
+            detail = self.call('dodomail', f'/mail/{message_id}')[1]
+            self.assertIn(path, detail)
+            self.assertIn(f'/mail/{message_id}/avatar/recipient', detail)
+            status, body, headers = self.call('dodomail', path, binary=True)
+            self.assertEqual((status, body), (200, expected))
+            self.assertEqual(headers['Content-Type'], 'image/png')
+            self.assertEqual(headers['Cache-Control'], 'no-store')
+            self.assertEqual(headers['X-Content-Type-Options'], 'nosniff')
+            self.assertEqual(self.call('dodomail', path + '?account_id=' + str(self.users[2]['id']), binary=True)[1], expected)
+            self.assertEqual(self.call('dodomail', path, method='HEAD', binary=True)[1], b'')
+            self.assertNotEqual(self.call('dodomail', path, user=None, binary=True)[0], 200)
+            self.assertEqual(self.call('dodomail', path, user=2, binary=True)[0], 404)
+            self.assertEqual(self.call('dodomail', f'/mail/{unrelated}/avatar/sender', binary=True)[0], 404)
+            self.assertEqual(self.call('dodomail', f'/mail/{message_id}/avatar/unknown', binary=True)[0], 404)
+            self.assertEqual(self.call('dodomail', f'/mail/{external}/avatar/sender', binary=True)[1], EMPTY_PNG)
+            admin_path = f'/admin/dodomail/support/{support}/avatar'
+            self.assertIn(admin_path, self.call('server', '/admin/dodomail/support', user='bootstrap')[1])
+            self.assertEqual(self.call('server', admin_path, user='bootstrap', binary=True)[:2], (200, expected))
+            self.assertEqual(self.call('server', admin_path, user=1, binary=True)[0], 403)
+            self.assertEqual(self.call('dodomail', f'/support/{support}/avatar', user='bootstrap', binary=True)[0], 404)
+            self.assertEqual(self.call('server', f'/admin/dodomail/support/{message_id}/avatar', user='bootstrap', binary=True)[0], 404)
+            server.accounts.set_avatar(sender, None)
+            self.assertEqual(self.call('dodomail', path, binary=True)[1], EMPTY_PNG)
+            server.accounts.set_avatar(sender, picture.getvalue())
+            server.accounts.restrict_account(self.bootstrap['id'], sender, delete=False)
+            self.assertEqual(self.call('dodomail', path, binary=True)[1], EMPTY_PNG)
+            server.accounts.manage_account(self.bootstrap['id'], self.users[1]['username'])
+            self.assertEqual(self.call('dodomail', path, binary=True)[1], expected)
+            with closing(server.accounts.connect()) as db, db:
+                db.execute("UPDATE user_mail SET delivery_status='discarded' WHERE id=?", (message_id,))
+            self.assertEqual(self.call('dodomail', path, binary=True)[0], 404)
+        finally:
+            server.accounts.set_avatar(sender, None)
+            server.accounts.manage_account(self.bootstrap['id'], self.users[1]['username'])
+            with closing(server.accounts.connect()) as db, db:
+                db.executemany('DELETE FROM user_mail WHERE id=?', [(message_id,), (unrelated,), (support,), (external,)])
 
     def test_mail_announcements_permissions_delivery_and_isolation(self):
         from dodo.auth import DmailAddressTaken

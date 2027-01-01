@@ -35,13 +35,17 @@ nav span { font-size: .75rem; color: var(--muted); }
 .mail { min-height: 26rem; border: 1px solid var(--border); background: var(--panel); border-radius: 1rem; padding: 1.25rem; }
 h1 { margin: 0 0 1.15rem; font-size: clamp(1.5rem, 3vw, 2rem); overflow-wrap: anywhere; }
 .messages { margin: 0 -1.25rem; padding: 0; list-style: none; }
-.messages a { display: grid; grid-template-columns: minmax(0, 10rem) minmax(0, 1fr) auto; gap: .75rem; align-items: baseline; padding: .85rem 1.25rem; border-top: 1px solid var(--border); text-decoration: none; color: inherit; }
+.messages a { display: grid; grid-template-columns: minmax(0, 13rem) minmax(0, 1fr) auto; gap: .75rem; align-items: center; padding: .85rem 1.25rem; border-top: 1px solid var(--border); text-decoration: none; color: inherit; }
+.mail-person { display: inline-flex; align-items: center; gap: .65rem; min-width: 0; }
+.mail-person > span:last-child, .mail-person strong { min-width: 0; overflow-wrap: anywhere; }
+.mail-avatar { display: inline-grid; position: relative; place-items: center; flex: 0 0 40px; width: 40px; height: 40px; overflow: hidden; border-radius: 50%; background: var(--active); color: var(--accent); font-weight: 750; }
+.mail-avatar img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .messages a.unread { background: #1d324e; font-weight: 700; }
 .messages a:hover { background: var(--active); }
 .sender, .subject, .body, .metadata strong { overflow-wrap: anywhere; }
 .empty { color: var(--muted); padding: 2rem 0; text-align: center; }
 .back { display: inline-block; margin-bottom: 1.2rem; }
-.metadata { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .6rem; border-bottom: 1px solid var(--border); padding-bottom: .8rem; }
+.metadata { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .6rem; border-bottom: 1px solid var(--border); padding-bottom: .8rem; }
 .body { white-space: pre-wrap; line-height: 1.6; margin: 1.5rem 0; }
 .actions, .invitation form { display: flex; flex-wrap: wrap; gap: .55rem; }
 .actions { border-top: 1px solid var(--border); padding-top: 1rem; margin-top: 1.5rem; }

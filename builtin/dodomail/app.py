@@ -5,10 +5,11 @@ from pathlib import Path
 import re
 
 from dodo import federation
+from dodo.avatars import EMPTY_PNG
 from dodo.pages import service_name
 from dodo.mail import ANNOUNCEMENTS_ADDRESS
 from dodo.web import (
-    WebApplication, abort, admin_only, current_user, flash, redirect, render_template, request,
+    WebApplication, Response, abort, admin_only, current_user, flash, redirect, render_template, request,
     require_login, send_file, url_for, verify_form_token,
 )
 from .delivery import SUPPORT_ADDRESS
@@ -18,14 +19,14 @@ app.config["MAX_CONTENT_LENGTH"] = 128 * 1024
 LOGO = Path(__file__).resolve().parent / "static" / "dodomail.png"
 FOLDERS = {"inbox": "Inbox", "sent": "Sent", "archive": "Archive", "trash": "Trash"}
 RECEIVED_FOLDERS = FOLDERS.keys() - {"sent"}
-app.admin_tab("DodoMail", "/support", endpoints=("support", "announcements"), assets=("static",))
+app.admin_tab("DodoMail", "/support", endpoints=("support", "support_avatar", "announcements"), assets=("static",))
 USER_MAIL = """SELECT mail.*, COALESCE(NULLIF(mail.external_sender,''), sender.dmail_address) AS sender_address,
     COALESCE(NULLIF(mail.external_recipient,''), recipient.dmail_address) AS recipient_address FROM user_mail AS mail
     LEFT JOIN users AS sender ON sender.id=mail.sender_id
     LEFT JOIN users AS recipient ON recipient.id=mail.recipient_id"""
 
 # Inbox rows never need message bodies or invitation payloads.
-USER_MAIL_SUMMARIES = USER_MAIL.replace('mail.*', 'mail.id, mail.subject, mail.created_at, mail.is_read, mail.delivery_status')
+USER_MAIL_SUMMARIES = USER_MAIL.replace('mail.*', 'mail.id, mail.sender_id, mail.recipient_id, mail.subject, mail.created_at, mail.is_read, mail.delivery_status')
 
 
 def sender_name(sender):
@@ -49,6 +50,40 @@ def logo():
     return send_file(LOGO, mimetype="image/png")
 
 
+def participant_picture(db, account_id):
+    picture = db.execute('SELECT avatar FROM users WHERE id=? AND approved=1 '
+                         'AND id NOT IN (SELECT account_id FROM account_deletions)', (account_id,)).fetchone()
+    return Response((picture[0] if picture else None) or EMPTY_PNG, mimetype='image/png',
+                    headers={'X-Content-Type-Options': 'nosniff'})
+
+
+@app.get('/mail/<int:message_id>/avatar/<role>')
+@require_login
+def participant_avatar(message_id, role):
+    if role not in {'sender', 'recipient'} or not 0 < message_id < 2**63:
+        abort(404)
+    with closing(request.identity.accounts.connect()) as db:
+        message = db.execute("SELECT sender_id,recipient_id FROM user_mail WHERE id=? "
+                             "AND delivery_status!='discarded' AND (sender_id=? OR recipient_id=?)",
+                             (message_id, current_user.id, current_user.id)).fetchone()
+        if message is None:
+            abort(404)
+        return participant_picture(db, message[role + '_id'])
+
+
+@app.get('/support/<int:message_id>/avatar')
+@admin_only
+def support_avatar(message_id):
+    if not 0 < message_id < 2**63:
+        abort(404)
+    with closing(request.identity.accounts.connect()) as db:
+        message = db.execute("SELECT sender_id FROM user_mail WHERE id=? AND recipient_id IS NULL "
+                             "AND external_id=''", (message_id,)).fetchone()
+        if message is None:
+            abort(404)
+        return participant_picture(db, message['sender_id'])
+
+
 def mailbox(db, folder, message=None, *, personal=False, draft=None, error=""):
     account_id = current_user.id
     address = db.execute("SELECT dmail_address FROM users WHERE id=?", (account_id,)).fetchone()[0]
@@ -66,6 +101,7 @@ def mailbox(db, folder, message=None, *, personal=False, draft=None, error=""):
         for row in db.execute(USER_MAIL_SUMMARIES + " WHERE mail.delivery_status != 'discarded' AND " + condition, values):
             label = row["recipient_address"] if folder == "sent" else row["sender_address"]
             messages.append(dict(row) | {"label": label or SUPPORT_ADDRESS, "personal": True,
+                                         "avatar_role": 'recipient' if folder == 'sent' else 'sender',
                                          "is_read": folder == "sent" or row["is_read"]})
         messages.sort(key=lambda row: (row["created_at"], row["id"]), reverse=True)
     return render_template("mailbox.html", folders=FOLDERS, folder=folder, address=address,

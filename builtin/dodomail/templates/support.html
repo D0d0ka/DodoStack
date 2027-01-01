@@ -1,3 +1,4 @@
+{% from '_avatar.html' import avatar %}
 <!doctype html>
 <html lang="en">
 <head>
@@ -21,7 +22,7 @@
     {% for message in messages %}
       <article class="mail support-message">
         <h2>{{ message.subject }}</h2>
-        <div class="metadata"><strong>{{ message.sender_address }}</strong>
+        <div class="metadata"><span class="mail-person">{{ avatar(message.sender_address, url_for('support_avatar', message_id=message.id)) }}<strong>{{ message.sender_address }}</strong></span>
           <time datetime="{{ message.created_at|replace(' ', 'T') }}Z">{{ message.created_at }} UTC</time></div>
         <p class="body">{{ message.body }}</p>
         {% set correction = draft if draft and draft.source == message.id else none %}
