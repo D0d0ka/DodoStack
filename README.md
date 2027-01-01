@@ -149,7 +149,7 @@ the prompts also work by having the agent read the linked instructions.
 **Create a new service**
 
 ```text
-Use $dodostack-service-development to build the service described below.
+Use the dodostack-service-development skill to build the service described below.
 If the skill is not installed, read and follow:
 https://github.com/D0d0ka/DodoStack/blob/main/skills/dodostack-service-development/SKILL.md
 
@@ -160,7 +160,7 @@ What I want to build:
 **Convert an existing application**
 
 ```text
-Use $dodostack-service-development to convert this application into a DodoStack service.
+Use the dodostack-service-development skill to convert this application into a DodoStack service.
 If the skill is not installed, read and follow:
 https://github.com/D0d0ka/DodoStack/blob/main/skills/dodostack-service-development/SKILL.md
 

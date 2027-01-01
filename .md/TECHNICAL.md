@@ -549,12 +549,31 @@ For Codex:
    `$dodostack-service-development` followed by your request. Normal automatic
    selection is also available when the agent supports it.
 
-For another agent with skill support, use its documented skill directory.
-Otherwise provide the `SKILL.md` content or the README's linked prompt opening
-and have the agent read it directly. No Codex-specific tool or connector is
-required to follow the development instructions. Reading this skill is separate
-from installing a service into DodoStack; service installation follows the
-Service Store or disposable test-host workflow described above.
+The same skill folder also works with Claude Code and OpenCode. Copy it to
+one of that agent's supported locations, keeping the final folder name
+`dodostack-service-development`:
+
+| Agent | Personal skill folder | Project skill folder | Explicit invocation |
+| --- | --- | --- | --- |
+| Claude Code | `~/.claude/skills/dodostack-service-development/` | `.claude/skills/dodostack-service-development/` | `/dodostack-service-development` |
+| OpenCode | `~/.config/opencode/skills/dodostack-service-development/` | `.opencode/skills/dodostack-service-development/` | `@dodostack-service-development` |
+
+These agents read the `name` and `description` from `SKILL.md` frontmatter;
+there is no separate per-skill `agents/claude.yaml` or `agents/opencode.yaml`
+format in their documented skill layouts. The existing `agents/openai.yaml`
+contains optional Codex UI metadata and is not required by the other agents.
+See the official [Claude Code skill guide](https://code.claude.com/docs/en/skills)
+and [OpenCode skill guide](https://opencode.ai/docs/skills/) for discovery,
+frontmatter and invocation details. These instructions describe Claude Code;
+they do not configure a Claude.ai account or upload a skill to it.
+
+For agents without skill support, provide the `SKILL.md` content or the README's
+linked prompt opening and have the agent read it directly. The README openings
+use the skill's plain name so they do not depend on one agent's invocation prefix.
+No Codex-specific tool or connector is required to follow the development
+instructions. Reading this skill is separate from installing a service into
+DodoStack; service installation follows the Service Store or disposable test-host
+workflow described above.
 
 ## Updates
 
