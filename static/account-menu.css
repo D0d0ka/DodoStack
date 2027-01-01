@@ -7,13 +7,24 @@
 .dodo-account-menu > summary {
   cursor: pointer;
   color: inherit;
-  max-inline-size: 14rem;
-  overflow-wrap: anywhere;
+  display: grid;
+  place-items: center;
+  position: relative;
+  box-sizing: border-box;
+  inline-size: 2.75rem;
+  block-size: 2.75rem;
+  list-style: none;
+  overflow: hidden;
   margin: 0;
-  padding: .45rem .65rem;
+  padding: 0;
   border: 1px solid currentColor;
-  border-radius: .5rem;
+  border-radius: 50%;
+  font-weight: 700;
+  line-height: 1;
 }
+.dodo-account-menu > summary::-webkit-details-marker { display: none; }
+.dodo-account-menu > summary img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; border-radius: 50%; }
+.dodo-account-name { display: block; padding: .5rem .75rem; max-inline-size: 16rem; overflow-wrap: anywhere; }
 .dodo-account-options {
   position: absolute;
   z-index: 20;

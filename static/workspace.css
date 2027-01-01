@@ -155,7 +155,10 @@ a.service-card:hover { border-color: #779665; }
 .account-action form { max-width: 520px; }
 .account-action p { margin-top: 8px; font-size: .875rem; }
 .account-row .account-readonly { margin-top: 12px; font-size: .8rem; }
-.account-row .account-danger { color: #963b2d; border-color: #dbb2a8; }
+.account-row .account-danger, .profile-settings .account-danger { color: #963b2d; border-color: #dbb2a8; }
+.delete-account summary { cursor: pointer; font-weight: 650; }
+.delete-account label:has(input[type="checkbox"]) { display: flex; align-items: flex-start; gap: 10px; }
+.delete-account input[type="checkbox"] { width: 20px; min-width: 20px; height: 20px; min-height: 20px; margin: 2px 0 0; padding: 0; accent-color: #963b2d; }
 .account-pagination { display: flex; justify-content: end; align-items: center; flex-wrap: wrap; gap: 12px; margin-top: 20px; }
 .account-pagination span { margin-right: auto; font-size: .875rem; color: var(--muted); }
 .account-alert, .account-empty { margin-top: 16px; padding: 16px; background: var(--white); border: 1px solid var(--line); border-radius: 12px; }

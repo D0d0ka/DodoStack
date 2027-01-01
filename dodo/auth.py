@@ -155,6 +155,8 @@ class AccountStore:
             columns = {row["name"] for row in db.execute("PRAGMA table_info(users)")}
             if "about" not in columns:
                 db.execute("ALTER TABLE users ADD COLUMN about TEXT NOT NULL DEFAULT ''")
+            if "avatar" not in columns:
+                db.execute("ALTER TABLE users ADD COLUMN avatar BLOB")
             if "is_owner" not in columns:
                 db.execute("ALTER TABLE users ADD COLUMN is_owner INTEGER NOT NULL DEFAULT 0")
                 db.execute("ALTER TABLE users ADD COLUMN admin_permissions TEXT NOT NULL DEFAULT '[]'")
@@ -198,6 +200,10 @@ class AccountStore:
                 db.execute("ALTER TABLE account_action_requests ADD COLUMN reason TEXT NOT NULL DEFAULT ''")
             initialize_mail(db)
             security_keys.initialize(db)
+            db.execute("""CREATE TABLE IF NOT EXISTS account_deletions (
+                account_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+                status TEXT NOT NULL DEFAULT 'queued',
+                requested_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP)""")
 
     def current_terms(self):
         with closing(self.connect()) as db:
@@ -276,6 +282,7 @@ class AccountStore:
         db = sqlite3.connect(self.path)
         db.row_factory = sqlite3.Row
         db.execute("PRAGMA foreign_keys = ON")
+        db.execute("PRAGMA secure_delete = ON")
         return db
 
     @staticmethod
@@ -338,7 +345,8 @@ class AccountStore:
         lookup, identifier = query
         with closing(self.connect()) as db, db:
             user = db.execute(
-                "SELECT id, username, password_hash, session_version FROM users WHERE " + lookup, (identifier,),
+                "SELECT id, username, password_hash, session_version FROM users WHERE " + lookup +
+                " AND id NOT IN (SELECT account_id FROM account_deletions)", (identifier,),
             ).fetchone()
         valid = self.verify_password(password, user["password_hash"] if user else _DUMMY_PASSWORD_HASH)
         if user and valid:
@@ -361,7 +369,8 @@ class AccountStore:
 
     def account(self, user_id):
         with closing(self.connect()) as db, db:
-            row = db.execute("SELECT id, username, email, is_admin, is_owner, admin_permissions, approved FROM users WHERE id=?", (user_id,)).fetchone()
+            row = db.execute("SELECT id, username, email, is_admin, is_owner, admin_permissions, approved FROM users WHERE id=? "
+                             "AND id NOT IN (SELECT account_id FROM account_deletions)", (user_id,)).fetchone()
         return self.account_roles(row) if row else None
 
     def set_admin(self, username, enabled):
@@ -371,6 +380,7 @@ class AccountStore:
             user = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
             if not user:
                 raise ValueError("Unknown DodoStack account.")
+            self.require_not_deleting(db, user['id'])
             if not enabled:
                 self.require_other_owner(db, user)
             owner = enabled and not db.execute("SELECT 1 FROM users WHERE is_owner=1 AND approved=1").fetchone()
@@ -381,6 +391,9 @@ class AccountStore:
     def set_owner(self, username):
         """Trusted local CLI operation for assigning or recovering ownership."""
         with closing(self.connect()) as db, db:
+            user = db.execute('SELECT id FROM users WHERE username=?', (username,)).fetchone()
+            if user:
+                self.require_not_deleting(db, user['id'])
             if not db.execute(
                 "UPDATE users SET is_owner=1, is_admin=1, approved=1, admin_permissions='[]' WHERE username=?",
                 (username,),
@@ -397,6 +410,7 @@ class AccountStore:
             user = db.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
             if not user:
                 raise ValueError("Unknown DodoStack account.")
+            self.require_not_deleting(db, user['id'])
             if role != "owner":
                 self.require_other_owner(db, user)
             db.execute("UPDATE users SET is_admin=?, is_owner=?, admin_permissions=?, approved=CASE WHEN ? THEN 1 ELSE approved END WHERE id=?",
@@ -456,7 +470,8 @@ class AccountStore:
         with closing(self.connect()) as db, db:
             pagination = paginate(db.execute("SELECT count(*) FROM users" + where, values).fetchone()[0], page=page)
             rows = db.execute(
-                "SELECT id, username, is_admin, is_owner, admin_permissions, approved, password_reset_requested, about "
+                "SELECT id, username, is_admin, is_owner, admin_permissions, approved, password_reset_requested, about, "
+                "(SELECT status FROM account_deletions WHERE account_id=users.id) AS deletion_status "
                 "FROM users" + where + " ORDER BY approved, password_reset_requested DESC, username, id LIMIT ? OFFSET ?",
                 [*values, pagination.per_page, pagination.offset])
             return [self.account_roles(row) for row in rows], pagination
@@ -464,7 +479,8 @@ class AccountStore:
     @staticmethod
     def require_other_owner(db, user):
         if user["is_owner"] and user["approved"] and not db.execute(
-            "SELECT 1 FROM users WHERE is_owner=1 AND approved=1 AND id<>?", (user["id"],)
+            "SELECT 1 FROM users WHERE is_owner=1 AND approved=1 AND id<>? "
+            "AND id NOT IN (SELECT account_id FROM account_deletions)", (user["id"],)
         ).fetchone():
             raise ValueError("Keep at least one approved owner.")
 
@@ -475,6 +491,59 @@ class AccountStore:
             raise PermissionError
         if (user["is_admin"] or user["is_owner"]) and not actor["is_owner"]:
             raise PermissionError
+
+    @staticmethod
+    def require_not_deleting(db, account_id):
+        if db.execute('SELECT 1 FROM account_deletions WHERE account_id=?', (account_id,)).fetchone():
+            raise ValueError('This account is awaiting permanent deletion.')
+
+    def authorize_deletion(self, actor_id, account_id, *, current=None, db=None):
+        if db is None:
+            with closing(self.connect()) as connection:
+                return self.authorize_deletion(actor_id, account_id, current=current, db=connection)
+        user = db.execute('SELECT * FROM users WHERE id=?', (account_id,)).fetchone()
+        if not user:
+            raise ValueError('Unknown DodoStack account.')
+        if actor_id == account_id and current is not None:
+            if not 1 <= len(current) <= 255 or not self.verify_password(current, user['password_hash']):
+                raise ValueError('The current password is incorrect.')
+        else:
+            self.require_owner(db, actor_id)
+        self.require_other_owner(db, user)
+        if actor_id == account_id and db.execute('SELECT 1 FROM account_deletions WHERE account_id=?', (account_id,)).fetchone():
+            raise ValueError('Account deletion is already queued.')
+
+    def queue_deletion(self, actor_id, account_id, *, current=None):
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            self.authorize_deletion(actor_id, account_id, current=current, db=db)
+            db.execute("INSERT INTO account_deletions(account_id) VALUES (?) "
+                       "ON CONFLICT(account_id) DO UPDATE SET status='queued'", (account_id,))
+            db.execute('DELETE FROM account_action_requests WHERE actor_id=? OR target_id=?', (account_id, account_id))
+            db.execute('UPDATE users SET approved=0,session_version=session_version+1 WHERE id=?', (account_id,))
+
+    @staticmethod
+    def erase_shared_account(db, account_id):
+        user = db.execute('SELECT dmail_address FROM users WHERE id=?', (account_id,)).fetchone()
+        if not user:
+            return
+        db.execute('DELETE FROM mail_messages WHERE recipient_id=?', (account_id,))
+        db.execute('DELETE FROM user_mail WHERE sender_id=? OR recipient_id=?', (account_id, account_id))
+        db.execute('UPDATE terms_versions SET author_id=NULL WHERE author_id=?', (account_id,))
+        for direction in ('in', 'out'):
+            for value in (str(account_id), user['dmail_address']):
+                db.execute('DELETE FROM federation_limits WHERE scope IN (?,?,?)',
+                    (direction + ':recipient:' + value, direction + ':sender:' + value,
+                     direction + ':sender-day:' + value))
+        db.execute('DELETE FROM users WHERE id=?', (account_id,))
+
+    def finish_deletion(self, account_id):
+        """Trusted offline completion after every service's erasure succeeds."""
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            if not db.execute('SELECT 1 FROM account_deletions WHERE account_id=?', (account_id,)).fetchone():
+                raise ValueError('Account deletion was not queued.')
+            self.erase_shared_account(db, account_id)
 
     def restrict_account(self, actor_id, account_id, *, delete, reason=""):
         with closing(self.connect()) as db, db:
@@ -489,9 +558,7 @@ class AccountStore:
             self.account_manager(db, actor_id, user)
             self.require_other_owner(db, user)
             if delete:
-                db.execute("DELETE FROM mail_messages WHERE recipient_id=?", (account_id,))
-                db.execute("DELETE FROM user_mail WHERE sender_id=? OR recipient_id=?", (account_id, account_id))
-                db.execute("DELETE FROM users WHERE id=?", (account_id,))
+                self.erase_shared_account(db, account_id)
             elif user["approved"]:
                 actor = db.execute("SELECT is_owner FROM users WHERE id=?", (actor_id,)).fetchone()
                 if not actor["is_owner"]:
@@ -508,6 +575,7 @@ class AccountStore:
             if not user:
                 raise ValueError("Unknown DodoStack account.")
             self.account_manager(db, actor_id, user)
+            self.require_not_deleting(db, user['id'])
             if password is None:
                 db.execute("UPDATE users SET approved=1 WHERE id=?", (user["id"],))
             else:
@@ -579,7 +647,8 @@ class AccountStore:
 
     def session_version(self, user_id: int) -> int:
         with closing(self.connect()) as db, db:
-            row = db.execute("SELECT session_version FROM users WHERE id=?", (user_id,)).fetchone()
+            row = db.execute("SELECT session_version FROM users WHERE id=? AND id NOT IN "
+                             "(SELECT account_id FROM account_deletions)", (user_id,)).fetchone()
         return int(row[0]) if row else -1
 
     def is_current(self, payload: dict) -> bool:
@@ -611,6 +680,17 @@ class AccountStore:
             raise ValueError("Enter a valid date of birth.") from None
         with closing(self.connect()) as db, db:
             db.execute("UPDATE users SET real_name=?,birth_date=? WHERE id=?", (name, birth_date, user_id))
+
+    def avatar(self, user_id):
+        with closing(self.connect()) as db:
+            row = db.execute("SELECT avatar FROM users WHERE id=?", (user_id,)).fetchone()
+        return row['avatar'] if row else None
+
+    def set_avatar(self, user_id, data):
+        from .avatars import normalize
+        picture = normalize(data) if data is not None else None
+        with closing(self.connect()) as db, db:
+            db.execute("UPDATE users SET avatar=? WHERE id=?", (picture, user_id))
 
     def set_email(self, user_id: int, email: str):
         with closing(self.connect()) as db, db:
@@ -849,6 +929,10 @@ class Identity:
         return response
 
     def handle_service(self, service: str, request: Request):
+        if request.path == '/_auth/avatar':
+            from .avatars import response
+            user = self.get_service_user(service, request.cookies.get(self.service_session))
+            return response(self, request, user, service=service)
         if request.path == "/_auth/logout":
             if request.method != "POST":
                 return Response(b"", 405, {"Allow": "POST"})
@@ -913,6 +997,9 @@ class Identity:
             return security_keys.handle(self, request)
         user = self.main_user(request)
         path = request.path
+        if path == '/_auth/avatar':
+            from .avatars import response
+            return response(self, request, user)
         if path in {"/terms", "/terms/accept"}:
             return self.terms_page(request, user)
         if path in {"/signup", "/login"} and request.method not in {"GET", "HEAD", "POST"}:

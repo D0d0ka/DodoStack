@@ -174,18 +174,19 @@ class Application:
 def request_from_handler(handler: BaseHTTPRequestHandler) -> Request:
     parsed = urlsplit(handler.path)
     length = int(handler.headers.get("Content-Length", "0") or 0)
-    upload = (handler.command == 'POST' and parsed.path == '/admin/servicestore/install'
+    upload = (handler.command == 'POST' and parsed.path in {'/admin/servicestore/install', '/account/avatar'}
               and handler.headers.get('Content-Type', '').partition(';')[0].strip().lower() == 'multipart/form-data')
+    body_limit = 65 * 1024 * 1024 if parsed.path == '/admin/servicestore/install' and upload else 1_000_000
     if length < 0:
         raise BadRequest()
-    if length > (65 * 1024 * 1024 if upload else 1_000_000):
+    if length > body_limit:
         raise RequestEntityTooLarge()
     files = {}
     if upload:
         _, fields, files = parse_form_data({
             'wsgi.input': handler.rfile, 'CONTENT_LENGTH': str(length),
             'CONTENT_TYPE': handler.headers.get('Content-Type'), 'REQUEST_METHOD': handler.command,
-        }, max_content_length=65 * 1024 * 1024, max_form_memory_size=1_000_000,
+        }, max_content_length=body_limit, max_form_memory_size=1_000_000,
             max_form_parts=10)
         form = fields.to_dict(flat=False)
     else:

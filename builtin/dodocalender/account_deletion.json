@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "stores": [
+    {
+      "path": "instance/calendar.sqlite3",
+      "max_version": 2,
+      "tables": [
+        "events",
+        "event_members",
+        "custom_days",
+        "holiday_countries"
+      ],
+      "accounts": [
+        [
+          "events",
+          "owner_id"
+        ],
+        [
+          "event_members",
+          "account_id"
+        ]
+      ],
+      "shared_mail_events": "events"
+    }
+  ]
+}

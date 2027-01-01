@@ -36,6 +36,7 @@ if __name__ == '__main__':
 
 from dodo import federation, federation_ui
 from dodo import security_keys
+from dodo.account_deletion import AccountDeletion, process_pending
 from dodo.notifications import PushNotifications
 from dodo.auth import AccountStore, AuthRateLimit, Identity, can_admin, ADMIN_PERMISSIONS
 from dodo import pages
@@ -91,6 +92,10 @@ accounts = AccountStore(
     INSTANCE / "accounts.sqlite3", secret,
     min_password_length=int(os.environ.get("DODO_MIN_PASSWORD_LENGTH", "8")),
 )
+# The old worker, including every service background writer, has exited before
+# this worker is launched. Erase queued accounts before importing service apps.
+if '_DODO_WORKER_FD' in os.environ:
+    process_pending(BASE_DIR, accounts, dict(os.environ))
 federation_rate_limit = AuthRateLimit(peer_limit=60, total_limit=240)
 auth_rate_limit = AuthRateLimit()
 security_key_begin_rate_limit = AuthRateLimit(peer_limit=20, total_limit=240)
@@ -104,7 +109,7 @@ def authentication_limiter(path):
         return security_key_begin_rate_limit
     if path in {security_keys.PREFIX + 'finish', security_keys.MANAGE + 'finish'}:
         return security_key_finish_rate_limit
-    if path in {'/login', '/signup', '/forgot-password', '/account/password',
+    if path in {'/login', '/signup', '/forgot-password', '/account/password', '/account/delete',
                 security_keys.MANAGE + 'begin', security_keys.MANAGE + 'mode',
                 security_keys.MANAGE + 'remove', security_keys.MANAGE + 'rename'}:
         return auth_rate_limit
@@ -119,6 +124,7 @@ setup_wizard = SetupWizard(accounts, servicestore, os.environ)
 workspace = Application("workspace", static_dir=BASE_DIR / "static")
 BRAND_FILES = {"stack": BASE_DIR / "assets/server-icon.png",
                **{key: service.logo for key, service in SERVICES.items()}}
+account_deletion = AccountDeletion(BASE_DIR, accounts, updates, dict(os.environ))
 
 
 def workspace_static(request):
@@ -302,6 +308,7 @@ CONTROL_PATHS = {
     "/admin/connections",
     "/admin", "/admin/role", "/admin/password", "/admin/approve", "/admin/pending",
     "/admin/terms", "/admin/info", "/admin/review", "/admin/delete", "/account/password", "/account/email", "/account/profile",
+    '/account/avatar', '/account/delete',
     "/admin/updates", "/admin/updates/check", "/admin/updates/install",
     "/admin/servicestore", "/admin/servicestore/install",
     "/admin/servicestore/toggle", "/admin/servicestore/maintenance",
@@ -566,10 +573,37 @@ def control_panel(request, identity):
         return Response(b"", 405, {"Allow": "GET, HEAD, POST"})
     if path in {"/account/email", "/account/password"} and request.method in {"GET", "HEAD"}:
         return redirect("/account/profile")
+    if path in {'/account/avatar', '/account/delete'} and request.method != 'POST':
+        return Response(b'', 405, {'Allow': 'POST'})
     if request.method == "POST":
         if not identity.valid_form(request, token):
             return Response.text("Invalid security token.", 403)
         try:
+            if path == '/account/delete':
+                account_deletion.start(user['id'], user['id'], current=request.value('current'),
+                                       confirmed=request.value('confirm_delete') == 'yes')
+                request.delete_cookie(identity.main_session)
+                request.delete_cookie(identity.form_session)
+                response = Response.html(pages.document('Account deletion queued', '''<main class="auth-shell">
+                  <h1>Account deletion queued</h1>
+                  <p>Your account is closed and existing sessions have been revoked. DodoStack is restarting
+                  to automatically erase your account and data from every installed service.</p>
+                  <p>Deletion is complete only after every service succeeds. If a service cannot finish,
+                  your account stays closed and the operator must fix the problem so deletion can retry.</p>
+                  <p>Contact the operator about backup retention or copies held by external recipients.</p></main>'''))
+                response.headers.update({'Cache-Control': 'no-store', 'Referrer-Policy': 'strict-origin',
+                                         'Clear-Site-Data': '"cache", "cookies", "storage"'})
+                return response
+            if path == '/account/avatar':
+                picture = request.files.get('picture')
+                if request.value('remove') == '1':
+                    accounts.set_avatar(user['id'], None)
+                elif picture:
+                    from dodo.avatars import MAX_BYTES
+                    accounts.set_avatar(user['id'], picture.stream.read(MAX_BYTES + 1))
+                else:
+                    raise ValueError('Choose a JPEG, PNG or WebP picture.')
+                return redirect('/account/profile?saved=avatar')
             if path == "/account/profile":
                 accounts.set_profile(user["id"], request.value("real_name"), request.value("birth_date"))
                 return redirect("/account/profile?saved=profile")
@@ -589,7 +623,11 @@ def control_panel(request, identity):
                 account_id = request.form.get("account_id", [""])[0]
                 if not re.fullmatch(r"[0-9]{1,19}", account_id) or not 0 < int(account_id) < 2**63:
                     raise ValueError("Unknown DodoStack account.")
-                result = accounts.restrict_account(user["id"], int(account_id), delete=path == "/admin/delete", reason=request.value("reason"))
+                if path == '/admin/delete':
+                    account_deletion.start(user['id'], int(account_id),
+                        confirmed=request.value('confirm_delete') == 'yes')
+                    return redirect(account_return)
+                result = accounts.restrict_account(user["id"], int(account_id), delete=False, reason=request.value("reason"))
                 return redirect(account_return + ('&requested=1' if result == 'requested' else ''))
             if path == "/admin/role":
                 accounts.set_role(user["id"], request.value("username"), request.value("role"),
@@ -622,7 +660,7 @@ def control_panel(request, identity):
                                                       min_password_length=accounts.min_password_length))
     else:
         if not message:
-            message = {"profile": "Personal details saved.", "email": "Email address saved."}.get(request.value("saved"), "")
+            message = {"profile": "Personal details saved.", "email": "Email address saved.", "avatar": "Profile picture saved."}.get(request.value("saved"), "")
         response = Response.html(pages.profile_page(token, accounts.profile(user["id"]), message,
                                                      min_password_length=accounts.min_password_length,
                                                      security_keys_html=security_keys.settings(identity, user, token)))

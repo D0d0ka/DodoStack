@@ -49,6 +49,15 @@ class TermsTests(unittest.TestCase):
         self.assertNotIn('<h1>Title</h1>', editor)
         self.assertNotIn('<script>', editor)
 
+    def test_bundled_privacy_operator_and_deletion_notice(self):
+        from dodo.auth import original_terms
+        body = original_terms()
+        for heading in ('Privacy Policy', 'Operator Information', 'Data Deletion'):
+            self.assertIn('## ' + heading, body)
+        for detail in ('disabled services', 'backup', 'Contact for support',
+                       'retention periods', 'Profile settings', 'legal bases'):
+            self.assertIn(detail, body)
+
     def test_load_original_is_a_draft_until_explicit_publication(self):
         from dodo.auth import original_terms
         self.store.set_owner('member')

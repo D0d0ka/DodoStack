@@ -1,0 +1,87 @@
+{
+  "version": 1,
+  "stores": [
+    {
+      "path": "instance/music.sqlite3",
+      "max_version": 9,
+      "tables": [
+        "channels",
+        "tracks",
+        "playlists",
+        "playlist_tracks",
+        "import_jobs",
+        "track_artists",
+        "reactions",
+        "saved_playlists",
+        "listening",
+        "play_events",
+        "channel_follows"
+      ],
+      "accounts": [
+        [
+          "channels",
+          "owner_id"
+        ],
+        [
+          "tracks",
+          "owner_id"
+        ],
+        [
+          "playlists",
+          "owner_id"
+        ],
+        [
+          "import_jobs",
+          "owner_id"
+        ],
+        [
+          "reactions",
+          "account_id"
+        ],
+        [
+          "saved_playlists",
+          "account_id"
+        ],
+        [
+          "listening",
+          "account_id"
+        ],
+        [
+          "play_events",
+          "account_id"
+        ],
+        [
+          "channel_follows",
+          "account_id"
+        ]
+      ],
+      "file_roots": {
+        "media": {
+          "path": "instance/media"
+        }
+      },
+      "files": [
+        [
+          "channels",
+          "{cover}",
+          "media"
+        ],
+        [
+          "tracks",
+          "{audio}",
+          "media"
+        ],
+        [
+          "tracks",
+          "{cover}",
+          "media"
+        ],
+        [
+          "playlists",
+          "{cover}",
+          "media"
+        ]
+      ]
+    }
+  ]
+}

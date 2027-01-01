@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "stores": [
+    {
+      "path": "instance/todos.sqlite3",
+      "max_version": 1,
+      "tables": [
+        "todos",
+        "todo_projects",
+        "todo_sections",
+        "todo_filters"
+      ],
+      "accounts": [
+        [
+          "todos",
+          "user_id"
+        ],
+        [
+          "todo_projects",
+          "user_id"
+        ],
+        [
+          "todo_sections",
+          "user_id"
+        ],
+        [
+          "todo_filters",
+          "user_id"
+        ]
+      ]
+    }
+  ]
+}

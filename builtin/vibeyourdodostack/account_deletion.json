@@ -1,0 +1,76 @@
+{
+  "version": 1,
+  "stores": [
+    {
+      "path": "instance/vibe.sqlite3",
+      "max_version": 3,
+      "tables": [
+        "connections",
+        "projects",
+        "chats",
+        "runs",
+        "messages",
+        "calls",
+        "events",
+        "attachments",
+        "copilot_logins",
+        "connection_auth"
+      ],
+      "accounts": [
+        [
+          "connections",
+          "account_id"
+        ],
+        [
+          "projects",
+          "account_id"
+        ],
+        [
+          "runs",
+          "account_id"
+        ],
+        [
+          "copilot_logins",
+          "account_id"
+        ]
+      ],
+      "file_roots": {
+        "instance": {
+          "path": "instance"
+        }
+      },
+      "files": [
+        [
+          "projects",
+          "projects/{id}",
+          "instance"
+        ],
+        [
+          "connections",
+          "credentials/{secret_ref}",
+          "instance"
+        ],
+        [
+          "copilot_logins",
+          "credentials/{secret_ref}",
+          "instance"
+        ],
+        [
+          "copilot_logins",
+          "credentials/{expected_ref}",
+          "instance"
+        ],
+        [
+          "attachments",
+          "attachments/{id}",
+          "instance"
+        ],
+        [
+          "attachments",
+          "context/{id}",
+          "instance"
+        ]
+      ]
+    }
+  ]
+}

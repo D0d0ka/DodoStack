@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "stores": [
+    {
+      "path": "instance/books.sqlite3",
+      "max_version": 2,
+      "tables": [
+        "books"
+      ],
+      "accounts": [
+        [
+          "books",
+          "owner_id"
+        ]
+      ],
+      "file_roots": {
+        "books": {
+          "path": "instance/books"
+        }
+      },
+      "files": [
+        [
+          "books",
+          "{storage_name}",
+          "books"
+        ]
+      ]
+    }
+  ]
+}

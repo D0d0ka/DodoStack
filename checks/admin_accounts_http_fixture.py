@@ -6,6 +6,15 @@ import time
 from urllib.parse import parse_qs, urlencode, urlsplit
 
 import server
+from dodo.account_deletion import process_pending
+
+# Simulate the supervisor's next-worker pass after requests have drained. This
+# fixture has no installed apps/background writers and only temporary stores.
+def restart_for_erasure():
+    process_pending(server.BASE_DIR, server.accounts, server.account_deletion.inherited)
+    with server.updates.requests:
+        server.updates.maintenance = False
+server.updates.restart = restart_for_erasure
 
 httpd = server.DodoServer(('127.0.0.1', 0), None)
 thread = threading.Thread(target=httpd.serve_forever, daemon=True)
@@ -70,7 +79,7 @@ try:
     assert call('/admin/delete', form=dict(account_id=users[2]['id']))[0] == 403
     assert call('/admin/delete', form=dict(csrf=owner_csrf, account_id=users[0]['id']))[0] == 200
     assert server.accounts.account(users[0]['id'])
-    assert 'Keep at least one approved owner.' in call('/admin/delete', form=dict(csrf=owner_csrf, account_id=users[0]['id']))[1]
+    assert 'Keep at least one approved owner.' in call('/admin/delete', form=dict(csrf=owner_csrf, account_id=users[0]['id'], confirm_delete='yes'))[1]
     status, body, _ = call('/admin?q=MEM&role=member')
     assert status == 200 and '1 account found' in body and '<h2>member' in body and '<h2>other' not in body
     assert 'q=MEM' in body and 'role=member' in body
@@ -96,8 +105,12 @@ try:
                     form=dict(csrf=owner_csrf, username='other', role='admin'))
     assert response[0] == 303
     assert parse_qs(urlsplit(response[2]['Location']).query)['role'] == ['member']
-    assert call('/admin/delete', form=dict(csrf=owner_csrf, account_id=users[3]['id']))[0] == 303
+    assert call('/admin/delete', form=dict(csrf=owner_csrf, account_id=users[3]['id'], confirm_delete='yes'))[0] == 303
     assert server.accounts.account(users[3]['id']) is None
+    deadline = time.monotonic() + 5
+    while server.updates.maintenance and time.monotonic() < deadline:
+        time.sleep(.01)
+    assert not server.updates.maintenance
     # Pending users can save only their own introduction; private details are fetched separately.
     pending = server.accounts.register('pending', 'fixture-password', 'pending@example.com',
         birth_date='2000-01-01', first_name='Pending', last_name='Person', dmail_local='pending',

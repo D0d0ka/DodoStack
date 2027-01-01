@@ -1,6 +1,7 @@
 """English-language pages for the DodoStack workspace and shared sign-in."""
 from http import HTTPStatus
 import json
+import re
 import mistune
 from urllib.parse import urlencode
 
@@ -105,9 +106,16 @@ def error_response(status, *, title=None, detail=None, workspace_url="", service
 
 
 def account_menu(username, token, *, workspace_url="", logout="/logout", placement=""):
+    parts = re.findall(r'[^\W_]+', username)
+    initials = ''.join(part[0] for part in (parts[:1] + parts[-1:] if len(parts) > 1 else parts))
+    initials = (initials or username[:1]).upper()[:2]
     return f"""<details class="dodo-account-menu {safe(placement)}">
-  <summary>{safe(username)}</summary>
+  <summary aria-label="Account menu: {safe(username)}" title="{safe(username)}">
+    <span aria-hidden="true">{safe(initials)}</span>
+    <img src="/_auth/avatar" alt="" width="44" height="44">
+  </summary>
   <div class="dodo-account-options">
+    <strong class="dodo-account-name">{safe(username)}</strong>
     <a href="{safe(workspace_url)}/account/profile">Profile settings</a>
     <a href="{safe(workspace_url)}/">Back to DodoStack</a>
     <form action="{safe(logout)}" method="post">
@@ -319,7 +327,9 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
         name = safe(account["username"])
         role_key = "owner" if account["is_owner"] else "admin" if account["is_admin"] else "member"
         role = {"owner": "Owner", "admin": "Administrator", "member": "Member"}[role_key]
-        state = 'Approved' if account['approved'] else 'Awaiting approval'
+        state = ('Deletion failed — repair service support and retry deletion' if account.get('deletion_status') == 'failed'
+                 else 'Deletion queued' if account.get('deletion_status')
+                 else 'Approved' if account['approved'] else 'Awaiting approval')
         badge_class = 'approved' if account['approved'] else 'pending'
         heading = f'''<div class="account-overview"><h2>{name}{' <small>(you)</small>' if account['username'] == username else ''}</h2>
           <div class="account-badges"><span class="account-badge">{role}</span>
@@ -360,10 +370,11 @@ def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, 
                 {reason_field if not owner else ""}
                 <button class="button" type="submit">{"Return to approval pending" if owner else "Request owner approval"}</button></form></details>'''
         deletion = f'''<details class="account-action delete-account"><summary>Delete account</summary>
-          <p>Permanently delete {name} and their sent and received DodoMail messages? This cannot be undone.</p>
+          <p>Permanently delete {name}, their messages and their data and files in every installed service, including disabled services? DodoStack will restart to complete deletion. This cannot be undone.</p>
           <form method="post" action="{action('/admin/delete')}">
             <input type="hidden" name="csrf" value="{safe(token)}">
             <input type="hidden" name="account_id" value="{account['id']}">
+            <label><input type="checkbox" name="confirm_delete" value="yes" required> Permanently delete this account and all service data</label>
             <button class="button account-danger" type="submit">Permanently delete {name}</button>
           </form></details>''' if owner else ''
         rows.append(f'''<section class="account-row">
@@ -774,6 +785,20 @@ def profile_page(token, profile, message="", *, min_password_length=8, security_
   <h1>Profile settings</h1>
   {alert}
   <section class="auth-card">
+    <h2>Profile picture</h2>
+    <p>Shown in your shared account menu. JPEG, PNG or WebP, up to 800 KB.</p>
+    <form method="post" action="/account/avatar" enctype="multipart/form-data">
+      <input type="hidden" name="csrf" value="{safe(token)}">
+      <label for="profile-picture">Choose a picture</label>
+      <input id="profile-picture" name="picture" type="file" accept="image/jpeg,image/png,image/webp" required>
+      <button class="button primary" type="submit">Upload picture</button>
+    </form>
+    <form method="post" action="/account/avatar">
+      <input type="hidden" name="csrf" value="{safe(token)}">
+      <button class="button" type="submit" name="remove" value="1">Remove picture</button>
+    </form>
+  </section>
+  <section class="auth-card">
     <h2>Personal details</h2>
     <p>Username: <strong>{safe(profile['username'])}</strong><br>
     DodoMail address: <strong>{safe(profile['dmail_address'])}</strong></p>
@@ -809,6 +834,26 @@ def profile_page(token, profile, message="", *, min_password_length=8, security_
     </form>
   </section>
 {security_keys_html}
+  <section class="auth-card">
+    <h2>Delete account</h2>
+    <p>Close your account and automatically delete your profile, sign-in credentials, messages,
+    and account-associated data and files from every installed service, including disabled services.</p>
+    <p>This cannot be undone. Save anything you want to keep first. DodoStack will restart to erase
+    your data while services are stopped. If any installed service does not support deletion,
+    the request is blocked until the operator updates it.</p>
+    <p>Backups and copies already held by other people or external providers need separate handling
+    by the operator. See <a href="/terms">Data Deletion in the terms</a> for retention and contact details.</p>
+    <p>The last approved owner must first arrange another approved owner.</p>
+    <details class="delete-account"><summary>Delete my account and data</summary>
+      <form method="post" action="/account/delete">
+        <input type="hidden" name="csrf" value="{safe(token)}">
+        <label for="delete-password">Current password</label>
+        <input id="delete-password" name="current" type="password" autocomplete="current-password" maxlength="255" required>
+        <label><input type="checkbox" name="confirm_delete" value="yes" required> I understand that my account and all service data will be permanently deleted</label>
+        <button class="button account-danger" type="submit">Permanently delete my account</button>
+      </form>
+    </details>
+  </section>
 </main>""")
 
     return html.replace('</head>', '<link rel="stylesheet" href="/static/passkeys.css"></head>')
@@ -899,7 +944,8 @@ def terms_page(terms, token, *, accepting=False, admin=False, error="", tabs=Non
 <button class="button primary" name="action" value="publish">Publish terms</button>
 <button class="button" name="action" value="preview" formnovalidate formaction="/admin/terms#terms-preview">Preview</button>
 <button class="button" type="submit" name="action" value="original" formnovalidate>Load original terms</button>
-</div><p>Load original terms replaces the editor text with the version bundled with DodoStack. Preview and loading do not publish changes.</p>'''
+</div><p>Load original terms replaces the editor text with the version bundled with DodoStack. Preview and loading do not publish changes.</p>
+<p>Before publishing, complete the Operator Information and Privacy Policy fields with this server's operator name, monitored contact, processing purposes, providers and retention periods. Explain how account deletion is completed in every installed service and in backups.</p>'''
             if source_update:
                 update_choice = f'''<form method="post" class="terms-keep">
 <input type="hidden" name="csrf" value="{safe(token)}">

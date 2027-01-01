@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "stores": [
+    {
+      "path": "instance/tubeaudio.sqlite3",
+      "max_version": 3,
+      "tables": [
+        "downloads",
+        "settings"
+      ],
+      "accounts": [
+        [
+          "downloads",
+          "account_id"
+        ]
+      ],
+      "file_roots": {
+        "downloads": {
+          "path": "instance/downloads"
+        }
+      },
+      "files": [
+        [
+          "downloads",
+          "{file_name}",
+          "downloads"
+        ]
+      ]
+    }
+  ]
+}

@@ -88,6 +88,14 @@ root, not the OS root. `kind` is `file`, `directory` or `sqlite`; optional `env`
 names the environment variable for a configured location. Keep runtime data
 separate from source and preserve existing path/kind/env mappings for updates.
 
+Ship `account_deletion.json` beside the manifest for automatic shared-account
+erasure, including when the package is disabled. Read the target host's
+`.md/account-deletion.md`: explicitly map shared account IDs or profile links,
+related rows and generated files, and keep the schema ceiling/table allowlist
+aligned with migrations. A stateless service declares `{"version":1,"stores":[]}`.
+Missing or incompatible declarations block account deletion; never claim that
+deleting only the shared account erases service data or external backups.
+
 `SQLiteStore` initializes lazily and owns transactions and ordered `user_version`
 migrations. Append migrations instead of rewriting applied versions, match an
 existing database's schema history before adopting the helper, and consume rows

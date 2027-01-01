@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "stores": [
+    {
+      "path": "instance/vaults.sqlite3",
+      "max_version": 0,
+      "tables": [
+        "vaults"
+      ],
+      "accounts": [
+        [
+          "vaults",
+          "account_id"
+        ]
+      ]
+    }
+  ]
+}

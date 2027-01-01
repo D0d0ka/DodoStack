@@ -1,0 +1,69 @@
+{
+  "version": 1,
+  "stores": [
+    {
+      "path": "instance/dodotv.db",
+      "max_version": 0,
+      "tables": [
+        "users",
+        "genres",
+        "movies",
+        "tv_shows",
+        "seasons",
+        "episodes",
+        "subtitles",
+        "trailer_subtitles",
+        "ratings",
+        "media_assets",
+        "watch_progress",
+        "subtitle_timing",
+        "continue_dismissals",
+        "watch_history",
+        "settings",
+        "embedded_subtitle_sources",
+        "episode_uploads",
+        "movie_genres",
+        "show_genres",
+        "dodo_profile_links"
+      ],
+      "accounts": [
+        [
+          "embedded_subtitle_sources",
+          "account_id"
+        ],
+        [
+          "episode_uploads",
+          "account_id"
+        ]
+      ],
+      "env": "DATABASE_URL",
+      "profile": "users",
+      "file_roots": {
+        "uploads": {
+          "path": "uploads",
+          "env": "UPLOAD_FOLDER"
+        }
+      },
+      "files": [
+        [
+          "embedded_subtitle_sources",
+          "{source_path}",
+          "uploads"
+        ],
+        [
+          "episode_uploads",
+          "temp/episode_uploads/{id}{extension}",
+          "uploads"
+        ]
+      ]
+    }
+  ],
+  "json_directories": [
+    {
+      "path": "uploads/torrent_seeds",
+      "env": "UPLOAD_FOLDER",
+      "index": "sharing.json",
+      "account_key": "account_id"
+    }
+  ]
+}

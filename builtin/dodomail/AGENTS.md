@@ -8,3 +8,5 @@
 - DodoMail stores personal messages in `user_mail` in the account database. For local mail (`external_id=''`), a null recipient identifies the reserved `support@dmail` inbox and a null sender identifies an admin reply from Support. The workspace-admin Support inbox must also filter `external_id=''`, since external outgoing mail has null recipients too.
 - `services/dodomail/delivery.py` preserves the existing delivery import API. DodoMail loads its optional calendar integration only when responding to an invitation.
 - DodoMail inbox projections omit message bodies; full messages remain behind ownership checks. Unread inbox counts have partial recipient indexes.
+
+- Automatic shared-account erasure is declared in `account_deletion.json` beside the manifest and runs offline before service imports, including when disabled. Keep its reviewed schema/table list, ownership mappings, related records and file paths aligned with storage changes; verify `checks.test_account_deletion` against temporary data. Local profile soft deletion does not replace full shared-account erasure.

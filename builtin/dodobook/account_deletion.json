@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "stores": [
+    {
+      "path": "instance/dodobook.db",
+      "max_version": 0,
+      "tables": [
+        "dodo_profile_links",
+        "user",
+        "friendship",
+        "follow",
+        "group",
+        "group_member",
+        "group_message",
+        "direct_message",
+        "post",
+        "post_image",
+        "post_file",
+        "post_video_link",
+        "like",
+        "comment",
+        "chat_last_read"
+      ],
+      "accounts": [],
+      "profile": "user",
+      "file_roots": {
+        "static": {
+          "path": "static"
+        }
+      },
+      "files": [
+        [
+          "user",
+          "{profile_pic}",
+          "static"
+        ],
+        [
+          "group",
+          "{image}",
+          "static"
+        ],
+        [
+          "group_message",
+          "{file_path}",
+          "static"
+        ],
+        [
+          "direct_message",
+          "{file_path}",
+          "static"
+        ],
+        [
+          "post_image",
+          "{filename}",
+          "static"
+        ],
+        [
+          "post_file",
+          "{file_path}",
+          "static"
+        ]
+      ],
+      "relations": [
+        [
+          "chat_last_read",
+          "chat_id",
+          "user",
+          "id",
+          {
+            "chat_type": "direct"
+          }
+        ],
+        [
+          "chat_last_read",
+          "chat_id",
+          "group",
+          "id",
+          {
+            "chat_type": "group"
+          }
+        ]
+      ]
+    }
+  ]
+}
