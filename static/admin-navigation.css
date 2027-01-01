@@ -16,3 +16,8 @@
 }
 .dodo-admin-tabs a:first-child { font-weight: 800; margin-inline-end: 12px; }
 .dodo-admin-tabs a:hover, .dodo-admin-tabs a[aria-current="page"] { background: #35644b; }
+
+.dodo-terms-update { margin: 18px auto; padding: 18px 22px; max-width: 1100px; border: 2px solid #62874c; border-radius: 12px; background: #e4edbb; color: #1c382d; font: 16px/1.5 system-ui, sans-serif; }
+.dodo-terms-update p { margin: 6px 0; color: #1c382d; }
+.dodo-terms-update a { color: #205843; text-decoration: underline; font-weight: 700; }
+.dodo-terms-update a:focus-visible { outline: 3px solid #205843; outline-offset: 3px; }

@@ -2,6 +2,8 @@
 from contextlib import closing
 from pathlib import Path
 import tempfile
+import re
+from html import unescape
 import time
 import unittest
 from unittest.mock import patch
@@ -92,6 +94,117 @@ class TermsTests(unittest.TestCase):
         for path in ('/terms', '/terms/accept'):
             response = self.identity.terms_page(self.request(path), owner)
             self.assertNotIn(b'Load original terms', response.body)
+
+    def owner_request(self, action, **fields):
+        self.store.set_owner('member')
+        owner = self.store.account(self.user['id'])
+        req = self.request('/admin/terms', 'POST')
+        req.form = {key: [str(value)] for key, value in fields.items()}
+        req.form.update(csrf=[self.identity.form_token(req)], action=[action])
+        return self.identity.terms_page(req, owner, admin=True)
+
+    def test_preview_uses_unsaved_markdown_and_preserves_revision_without_publishing(self):
+        current = self.store.current_terms()
+        body = '# Draft title\n\n**Draft bold** <script>alert(1)</script>\n\n[Unsafe](javascript:alert(1))'
+        response = self.owner_request('preview', body=body, terms_version=current['id'])
+        self.assertEqual(response.status, 200)
+        self.assertIn(b'<h1>Draft title</h1>', response.body)
+        self.assertIn(b'<strong>Draft bold</strong>', response.body)
+        self.assertNotIn(b'<script>', response.body)
+        self.assertNotIn(b'href="javascript:', response.body)
+        self.assertIn(b'Draft preview', response.body)
+        editor = re.search(rb'<textarea[^>]*>(.*?)</textarea>', response.body, re.S).group(1).decode()
+        self.assertEqual(unescape(editor), body)
+        self.assertEqual(self.store.current_terms(), current)
+        self.store.publish_terms(self.user['id'], 'Another owner published this', current['id'])
+        response = self.owner_request('preview', body=body, terms_version=current['id'])
+        self.assertIn(('name="terms_version" value="' + str(current['id']) + '"').encode(), response.body)
+        response = self.owner_request('publish', body=body, terms_version=current['id'])
+        self.assertIn(b'The terms have changed', response.body)
+        self.assertEqual(self.store.current_terms()['body'], 'Another owner published this')
+        self.assertIn(b'Enter terms between', self.owner_request('preview', body='x' * 100001).body)
+        self.assertIn(b'Draft preview', self.owner_request('preview', body='').body)
+
+    def test_bundled_update_is_offered_to_owners_and_keep_persists_across_restart(self):
+        from dodo.auth import original_terms
+        original = original_terms()
+        self.store.set_owner('member')
+        self.store.publish_terms(self.user['id'], 'Custom instance terms', self.store.current_terms()['id'])
+        current = self.store.current_terms()
+        self.store.accept_terms(self.user['id'], current['id'])
+        self.assertFalse(self.store.terms_source()['available'])
+        with patch('dodo.auth.original_terms', return_value=original + '\nUpdated bundled terms.'):
+            self.assertTrue(self.store.terms_source()['available'])
+            restarted = AccountStore(self.store.path, 'test-key')
+            self.assertTrue(restarted.terms_source()['available'])
+            owner = self.store.account(self.user['id'])
+            self.assertIn('terms', self.identity.allowed_admin_tabs(owner))
+            self.assertIn(b'Terms update available', self.identity.handle_main(self.request('/')).body)
+            editor = self.identity.terms_page(self.request('/admin/terms'), owner, admin=True)
+            self.assertIn(b'Keep current terms', editor.body)
+            self.assertEqual(editor.body.count(b'aria-label="Terms update available"'), 1)
+            member = self.register('another', terms_version=current['id'])
+            self.assertNotIn('terms', self.identity.allowed_admin_tabs(member))
+            self.assertEqual(self.store.current_terms(), current)
+            response = self.owner_request('keep', source_revision=self.store.terms_source()['digest'])
+            self.assertIn(b'Current published terms kept', response.body)
+            self.assertIn(b'Custom instance terms</textarea>', response.body)
+            self.assertFalse(AccountStore(self.store.path, 'test-key').terms_source()['available'])
+            self.assertEqual(self.store.current_terms(), current)
+            self.assertFalse(self.store.needs_terms(self.user['id']))
+        with patch('dodo.auth.original_terms', return_value=original + '\nA later update.'):
+            self.assertTrue(self.store.terms_source()['available'])
+
+    def test_bundled_update_publication_is_explicit_and_checks_source_revision(self):
+        from dodo.auth import original_terms
+        original = original_terms()
+        current = self.store.current_terms()
+        with patch('dodo.auth.original_terms', return_value=original + '\nNew terms.'):
+            source = self.store.terms_source()
+            response = self.owner_request('original', terms_version=current['id'])
+            self.assertEqual(self.store.current_terms(), current)
+            self.assertTrue(self.store.terms_source()['available'])
+            response = self.owner_request('preview', body=source['body'], terms_version=current['id'],
+                                          source_revision=source['digest'])
+            self.assertTrue(self.store.terms_source()['available'])
+            with patch('dodo.auth.original_terms', return_value=original + '\nNewer terms.'):
+                for action in ('publish', 'keep'):
+                    response = self.owner_request(action, body=source['body'], terms_version=current['id'],
+                                                  source_revision=source['digest'])
+                    self.assertIn(b'The bundled terms have changed', response.body)
+                self.assertEqual(self.store.current_terms(), current)
+            response = self.owner_request('publish', body=source['body'], terms_version=current['id'],
+                                          source_revision=source['digest'])
+            self.assertEqual(response.headers['Location'], '/terms/accept')
+            self.assertEqual(self.store.current_terms()['body'], source['body'])
+            self.assertFalse(self.store.terms_source()['available'])
+            self.assertTrue(self.store.needs_terms(self.user['id']))
+
+    def test_source_tracking_migration_preserves_custom_terms(self):
+        from dodo.auth import original_terms
+        original = original_terms()
+        self.store.set_owner('member')
+        self.store.publish_terms(self.user['id'], 'Keep my custom terms', self.store.current_terms()['id'])
+        current = self.store.current_terms()
+        with closing(self.store.connect()) as db, db:
+            db.execute('DROP TABLE terms_source_state')
+        self.store = AccountStore(self.store.path, 'test-key')
+        self.assertFalse(self.store.terms_source()['available'])
+        self.assertEqual(self.store.current_terms(), current)
+        with patch('dodo.auth.original_terms', return_value=original + '\nUpdated.'):
+            self.assertTrue(AccountStore(self.store.path, 'test-key').terms_source()['available'])
+        with self.assertRaises(PermissionError):
+            self.store.keep_current_terms(self.user['id'] + 100, 'ignored')
+        for action in ('preview', 'keep'):
+            req = self.request('/admin/terms', 'POST', form={'action': [action]})
+            self.assertEqual(self.identity.terms_page(req, self.store.account(self.user['id']), admin=True).status, 403)
+
+    def test_acceptance_instruction_is_prominent_and_links_to_agreement(self):
+        response = self.identity.terms_page(self.request('/terms/accept'), self.store.account(self.user['id']))
+        self.assertIn(b'class="terms-accept-notice"', response.body)
+        self.assertIn(b'<strong>Please accept the current terms before continuing to DodoStack.</strong>', response.body)
+        self.assertIn(b'href="#terms-agreement"', response.body)
+        self.assertIn(b'id="terms-agreement"', response.body)
 
     def test_existing_account_and_live_service_session(self):
         req = self.request('/')

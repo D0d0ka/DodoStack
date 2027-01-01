@@ -118,7 +118,7 @@ def account_menu(username, token, *, workspace_url="", logout="/logout", placeme
 </details>"""
 
 
-def dashboard(user, services, *, private=False, token=""):
+def dashboard(user, services, *, private=False, token="", terms_update=False):
     if user:
         account = f"""<div class="account">
   {'<a class="button primary" href="/admin">Admin</a>' if user["is_admin"] else ''}
@@ -167,6 +167,7 @@ def dashboard(user, services, *, private=False, token=""):
     return document("Workspace", f"""
 {header(account)}
 <main class="workspace">
+  {terms_update_notice() if terms_update else ''}
   <section class="hero">
     <div>
       <h1>Your Dodo<br>workspace</h1>
@@ -277,16 +278,25 @@ def sign_in_problem(service, message, service_url, origin):
 </main>""", origin=origin)
 
 
+def terms_update_notice(*, stylesheet=True):
+    css = '<link rel="stylesheet" href="/static/admin-navigation.css">' if stylesheet else ''
+    return css + '''<aside class="dodo-terms-update" aria-label="Terms update available">
+<strong>Updated DodoStack terms are available.</strong>
+<p>Review the bundled changes before publishing. Your current terms remain in effect.</p>
+<a href="/admin/terms">Review terms update →</a></aside>'''
+
+
 def admin_navigation(tabs, selected="", *, accounts=True, owner=False):
     links = [nav_link("Accounts", "/admin", selected == "accounts")] if accounts else []
     if owner:
-        links.append(nav_link("Terms and Conditions", "/admin/terms", selected == "terms"))
-    links.extend(nav_link(safe(label), url, selected == key) for key, (label, url) in tabs.items())
+        label, url = tabs.get('terms', ('Terms and Conditions', '/admin/terms'))
+        links.append(nav_link(safe(label), url, selected == "terms"))
+    links.extend(nav_link(safe(label), url, selected == key) for key, (label, url) in tabs.items() if key != 'terms')
     return f"""
 <link rel="stylesheet" href="/static/admin-navigation.css">
 <nav class="dodo-admin-tabs" aria-label="DodoStack administration">
   <a href="/">DodoStack</a>{''.join(links)}
-</nav>"""
+</nav>{terms_update_notice(stylesheet=False) if owner and 'terms' in tabs else ''}"""
 
 
 def admin_accounts(accounts, tabs, token, message="", *, username, owner=False, permissions=None,
@@ -870,17 +880,50 @@ def terms_agreement(version):
 <span>I have read and agree to the <a href="/terms" target="_blank" rel="noopener">Terms and Conditions</a>.</span></label>"""
 
 
-def terms_page(terms, token, *, accepting=False, admin=False, error="", tabs=None, username="", message=""):
-    body = safe(terms["body"])
-    content = '<article class="terms-content">' + mistune.create_markdown(escape=True, plugins=["table", "strikethrough"])(terms["body"]) + "</article>"
-    form = ""
+def terms_markdown(body):
+    return '<article class="terms-content">' + mistune.create_markdown(
+        escape=True, plugins=["table", "strikethrough"])(body) + '</article>'
+
+
+def terms_page(terms, token, *, accepting=False, admin=False, error="", tabs=None, username="", message="",
+               preview=None, source_revision="", source_update=False):
+    form = preview_html = update_choice = ""
     if accepting or admin:
-        fields = (f'<input type="hidden" name="terms_version" value="{terms["id"]}"><label for="terms-body">Terms (Markdown)</label><textarea id="terms-body" name="body" rows="30" maxlength="100000" required style="width:100%">{body}</textarea><p>Publishing changed terms requires every account, including yours, to accept again.</p>'
-                  if admin else terms_agreement(terms["id"]))
-        original = ('<button class="button" type="submit" name="action" value="original" formnovalidate>Load original terms</button>'
-                    '<p>Load original terms replaces the editor text with the version bundled with DodoStack. It does not publish changes.</p>') if admin else ""
-        form = f'<form method="post"><input type="hidden" name="csrf" value="{safe(token)}">{fields}<button class="button primary">{"Publish terms" if admin else "Agree and continue"}</button>{original}</form>'
+        if admin:
+            fields = f'''<input type="hidden" name="terms_version" value="{safe(str(terms['id']))}">
+<input type="hidden" name="source_revision" value="{safe(source_revision)}">
+<label for="terms-body">Terms (Markdown)</label>
+<textarea id="terms-body" name="body" rows="30" maxlength="100000" required>{safe(terms['body'])}</textarea>
+<p>Publishing changed terms requires every account, including yours, to accept again. Publishing also marks the bundled terms update as reviewed.</p>'''
+            actions = '''<div class="terms-actions">
+<button class="button primary" name="action" value="publish">Publish terms</button>
+<button class="button" name="action" value="preview" formnovalidate formaction="/admin/terms#terms-preview">Preview</button>
+<button class="button" type="submit" name="action" value="original" formnovalidate>Load original terms</button>
+</div><p>Load original terms replaces the editor text with the version bundled with DodoStack. Preview and loading do not publish changes.</p>'''
+            if source_update:
+                update_choice = f'''<form method="post" class="terms-keep">
+<input type="hidden" name="csrf" value="{safe(token)}">
+<input type="hidden" name="source_revision" value="{safe(source_revision)}">
+<p>Prefer your existing terms? Keep the published text and dismiss this update. Future bundled changes will be offered again.</p>
+<button class="button" name="action" value="keep">Keep current terms</button></form>'''
+            if preview is not None:
+                preview_html = '<section class="terms-preview" id="terms-preview" aria-labelledby="terms-preview-heading"><h2 id="terms-preview-heading">Draft preview</h2><p>This is a preview. Changes have not been published.</p>' + terms_markdown(preview) + '</section>'
+        else:
+            fields = terms_agreement(terms['id'])
+            actions = '<button class="button primary">Agree and continue</button>'
+        form = f'<form method="post"><input type="hidden" name="csrf" value="{safe(token)}">{fields}{actions}</form>'
     notice = f'<p role="status">{safe(message)}</p>' if message else ""
+    alert = f'<p role="alert">{safe(error)}</p>' if error else ''
     navigation = admin_navigation(tabs or {}, "terms", owner=True) if admin else ""
     page_header = header(account_menu(username, token)) if admin else header()
-    return document("Terms and Conditions", page_header + navigation + f'<main class="terms-page"><h1>Terms and Conditions</h1><p>Version {terms["id"]}</p><p role="alert">{safe(error)}</p>{notice}{"<p>Please accept the current terms before continuing to DodoStack.</p>" if accepting else ""}{"" if admin else content}{form}<p><a href="/">DodoStack</a></p></main>')
+    acceptance = '''<section class="terms-accept-notice" aria-labelledby="terms-accept-heading">
+<h2 id="terms-accept-heading">Your agreement is required</h2>
+<p><strong>Please accept the current terms before continuing to DodoStack.</strong></p>
+<p>Read the terms below, then select the agreement checkbox and choose Agree and continue.</p>
+<a class="button" href="#terms-agreement">Go to agreement</a></section>''' if accepting else ''
+    if accepting:
+        form = '<div id="terms-agreement">' + form + '</div>'
+    content = '' if admin else terms_markdown(terms['body'])
+    return document("Terms and Conditions", page_header + navigation + f'''<main class="terms-page">
+<h1>Terms and Conditions</h1><p>Version {safe(str(terms['id']))}</p>{alert}{notice}{acceptance}
+{preview_html}{content}{form}{update_choice}<p><a href="/">DodoStack</a></p></main>''')

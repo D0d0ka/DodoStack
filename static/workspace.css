@@ -217,7 +217,17 @@ a.service-card:hover { border-color: #779665; }
 .terms-content table { display: block; overflow-x: auto; border-collapse: collapse; }
 .terms-content th, .terms-content td { padding: 8px 12px; border: 1px solid var(--line); }
 .terms-page form { margin-top: 24px; }
-.terms-page textarea { font: inherit; padding: 12px; }
+.terms-page textarea { width: 100%; font: inherit; padding: 12px; }
+.terms-actions { display: flex; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.terms-preview { margin: 24px 0; padding: clamp(16px, 3vw, 24px); border: 2px solid var(--green); border-radius: 12px; }
+.terms-preview > h2 { font-size: 1.4rem; margin-bottom: 8px; }
+.terms-accept-notice { margin: 24px 0; padding: clamp(18px, 3vw, 28px); background: var(--lime); border: 2px solid var(--green); border-radius: 12px; }
+.terms-accept-notice h2 { font-size: 1.5rem; margin-bottom: 12px; }
+.terms-accept-notice p { margin: 8px 0; color: var(--ink); }
+.terms-accept-notice strong { font-size: 1.15rem; }
+.terms-accept-notice .button { margin-top: 12px; }
+#terms-agreement { scroll-margin-top: 24px; padding-top: 8px; }
+.terms-keep { border-top: 1px solid var(--line); padding-top: 18px; }
 
 .profile-settings { width: min(720px, calc(100% - 28px)); margin: 40px auto; display: grid; gap: 20px; }
 .profile-settings > h1 { font-size: clamp(2rem, 4vw, 3.2rem); }

@@ -34,6 +34,10 @@ def original_terms():
     return (Path(__file__).resolve().parent.parent / '.md/termsandcontitions.md').read_text(encoding='utf-8')
 
 
+def terms_digest(body):
+    return hashlib.sha256(body.replace('\r\n', '\n').replace('\r', '\n').encode('utf-8')).hexdigest()
+
+
 class AuthRateLimit:
     """Bound authentication work per peer and across the process."""
     window = 60
@@ -177,6 +181,11 @@ class AccountStore:
             if not db.execute("SELECT 1 FROM terms_versions").fetchone():
                 body = original_terms()
                 db.execute("INSERT INTO terms_versions(body) VALUES (?)", (body,))
+            db.execute("""CREATE TABLE IF NOT EXISTS terms_source_state (
+                id INTEGER PRIMARY KEY CHECK(id=1), digest TEXT NOT NULL)""")
+            if not db.execute("SELECT 1 FROM terms_source_state WHERE id=1").fetchone():
+                initial = db.execute("SELECT body FROM terms_versions ORDER BY id LIMIT 1").fetchone()[0]
+                db.execute("INSERT INTO terms_source_state VALUES (1,?)", (terms_digest(initial),))
             db.execute("""CREATE TABLE IF NOT EXISTS account_action_requests (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 actor_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
@@ -194,6 +203,37 @@ class AccountStore:
         with closing(self.connect()) as db:
             return dict(db.execute("SELECT * FROM terms_versions ORDER BY id DESC LIMIT 1").fetchone())
 
+    def terms_source(self):
+        """Detect bundled changes without publishing or modifying custom terms."""
+        try:
+            body = original_terms()
+        except (OSError, UnicodeError):
+            return None
+        digest = terms_digest(body)
+        with closing(self.connect()) as db:
+            reviewed = db.execute('SELECT digest FROM terms_source_state WHERE id=1').fetchone()[0]
+            current = db.execute('SELECT body FROM terms_versions ORDER BY id DESC LIMIT 1').fetchone()[0]
+        return dict(body=body, digest=digest,
+                    available=digest != reviewed and digest != terms_digest(current))
+
+    def keep_current_terms(self, actor_id, source_revision):
+        with closing(self.connect()) as db, db:
+            db.execute('BEGIN IMMEDIATE')
+            actor = db.execute('SELECT is_owner,approved FROM users WHERE id=?', (actor_id,)).fetchone()
+            if not actor or not actor['is_owner'] or not actor['approved']:
+                raise PermissionError
+            self._review_terms_source(db, source_revision)
+
+    @staticmethod
+    def _review_terms_source(db, source_revision):
+        try:
+            digest = terms_digest(original_terms())
+        except (OSError, UnicodeError):
+            raise ValueError('The original terms could not be loaded. Please try again later.') from None
+        if source_revision != digest:
+            raise ValueError('The bundled terms have changed. Reload and review them again.')
+        db.execute('UPDATE terms_source_state SET digest=? WHERE id=1', (digest,))
+
     def needs_terms(self, user_id):
         with closing(self.connect()) as db:
             return not db.execute("SELECT 1 FROM terms_acceptances WHERE user_id=? AND version_id=(SELECT max(id) FROM terms_versions)", (user_id,)).fetchone()
@@ -210,7 +250,7 @@ class AccountStore:
             db.execute("BEGIN IMMEDIATE")
             self.record_acceptance(db, user_id, version)
 
-    def publish_terms(self, actor_id, body, version):
+    def publish_terms(self, actor_id, body, version, *, source_revision=None):
         if not body.strip() or len(body) > 100000:
             raise ValueError("Enter terms between 1 and 100,000 characters.")
         with closing(self.connect()) as db, db:
@@ -221,6 +261,8 @@ class AccountStore:
             current = db.execute("SELECT * FROM terms_versions ORDER BY id DESC LIMIT 1").fetchone()
             if str(current["id"]) != str(version):
                 raise ValueError("The terms have changed. Reload before editing.")
+            if source_revision is not None:
+                self._review_terms_source(db, source_revision)
             if body != current["body"]:
                 db.execute("INSERT INTO terms_versions(body,author_id) VALUES (?,?)", (body, actor_id))
 
@@ -699,6 +741,9 @@ class Identity:
     def allowed_admin_tabs(self, user):
         tabs = {key: value for key, value in self.admin_tabs.items() if can_admin(user, key)}
         if user and user.get("approved") and user.get("is_owner"):
+            source = self.accounts.terms_source()
+            if source and source['available']:
+                tabs['terms'] = ('Terms and Conditions · update available', '/admin/terms')
             tabs["updates"] = ("Updates", "/admin/updates")
             tabs["servicestore"] = ("Service Store", "/admin/servicestore")
             tabs['environment'] = ('Environment', '/admin/environment')
@@ -1008,6 +1053,8 @@ class Identity:
                 user, {key: self.service_url(key) if key in self.services else None
                        for key in pages.SERVICE_NAMES}, private=self.private,
                 token=self.form_token(request) if user else "",
+                terms_update=bool(user and user.get('approved') and user.get('is_owner')
+                                  and (source := self.accounts.terms_source()) and source['available']),
             ))
             response.headers["Cache-Control"] = "no-store"
             return response
@@ -1024,9 +1071,12 @@ class Identity:
         if accepting and not user["approved"]:
             return redirect("/account/pending")
         token = self.form_token(request)
-        error = ""
-        draft = None
-        message = ""
+        error = message = ""
+        draft = preview = None
+        source = self.accounts.terms_source() if admin else None
+        source_revision = source['digest'] if source else ''
+        terms = self.accounts.current_terms()
+        editor_version = terms['id']
         if request.method == "POST":
             if not accepting and not admin:
                 return Response(b"", 405, {"Allow": "GET, HEAD"})
@@ -1034,16 +1084,31 @@ class Identity:
                 return Response.text("Invalid security token.", 403)
             try:
                 if admin:
-                    if request.value("action") == "original":
-                        try:
-                            draft = original_terms()
-                            message = "Original terms loaded into the editor. Review them and choose Publish terms to apply them."
-                        except (OSError, UnicodeError):
-                            draft = request.value("body")
-                            error = "The original terms could not be loaded. Try again after restoring the bundled terms file."
+                    action = request.value('action', 'publish')
+                    draft = request.value('body')
+                    editor_version = request.value('terms_version') or terms['id']
+                    source_revision = request.value('source_revision') or source_revision
+                    if action == 'original':
+                        if not source:
+                            raise ValueError('The original terms could not be loaded. Try again after restoring the bundled terms file.')
+                        draft = source['body']
+                        source_revision = source['digest']
+                        message = 'Original terms loaded into the editor. Review them and choose Publish terms to apply them.'
+                    elif action == 'preview':
+                        if len(draft) > 100000:
+                            raise ValueError('Enter terms between 1 and 100,000 characters.')
+                        preview = draft
+                    elif action == 'keep':
+                        draft = None
+                        self.accounts.keep_current_terms(user['id'], request.value('source_revision'))
+                        source = self.accounts.terms_source()
+                        message = 'Current published terms kept. No new acceptance is required.'
+                    elif action == 'publish':
+                        self.accounts.publish_terms(user['id'], draft, request.value('terms_version'),
+                            source_revision=source_revision if request.value('source_revision') else None)
+                        return redirect('/terms/accept')
                     else:
-                        self.accounts.publish_terms(user["id"], request.value("body"), request.value("terms_version"))
-                        return redirect("/terms/accept")
+                        raise ValueError('Choose a valid terms action.')
                 else:
                     if request.form.get("accept_terms", [""])[0] != "yes":
                         raise ValueError("You must agree to the Terms and Conditions.")
@@ -1053,13 +1118,13 @@ class Identity:
                 error = str(exc)
             except PermissionError:
                 return Response.text("Administrator access required.", 403)
-        terms = self.accounts.current_terms()
         if draft is not None:
-            terms = dict(terms, body=draft)
+            terms = dict(terms, body=draft, id=editor_version)
         response = Response.html(pages.terms_page(
             terms, token, accepting=accepting, admin=admin, error=error, message=message,
             tabs=self.allowed_admin_tabs(user) if admin else None,
-            username=user["username"] if admin else ""))
+            username=user["username"] if admin else "", preview=preview,
+            source_revision=source_revision, source_update=bool(source and source['available'])))
         response.headers.update({"Cache-Control": "no-store", "Referrer-Policy": "strict-origin"})
         return response
 

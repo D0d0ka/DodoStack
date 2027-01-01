@@ -57,6 +57,11 @@ try:
     assert 'Third-Party and Unofficial Services' in original_editor
     assert 'name="action" value="original" formnovalidate' in original_editor
     assert server.accounts.current_terms()['id'] == version
+    status, preview, _ = call('/admin/terms', form=dict(csrf=owner_csrf, action='preview',
+        terms_version=version, body='# Unsaved preview\n\n**Bold** <script>unsafe</script>'))
+    assert status == 200 and '<h1>Unsaved preview</h1>' in preview and '<strong>Bold</strong>' in preview
+    assert '<script>unsafe</script>' not in preview and 'Draft preview' in preview
+    assert server.accounts.current_terms()['id'] == version
     assert call('/admin/terms', user=1)[0] == 403
     assert call('/admin/terms', user=1, form=dict(csrf=admin_csrf, body='Unauthorized', terms_version=version))[0] == 403
     assert call('/admin/delete', user=1, form=dict(csrf=admin_csrf, account_id=users[2]['id']))[0] == 403
