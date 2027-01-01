@@ -143,8 +143,9 @@ You configure the model provider; provider access and charges depend on your cho
 Copy either opening into your coding agent, then write what you want underneath.
 The [DodoStack service development skill](skills/dodostack-service-development/SKILL.md)
 provides the host/template references, integration rules and test setup.
-See [skill installation](.md/TECHNICAL.md#install-the-agent-skill) for supported agents;
-the prompts also work by having the agent read the linked instructions.
+See [skill installation](.md/TECHNICAL.md#install-the-agent-skill) and
+[separate agent packages](.md/TECHNICAL.md#separate-packages-for-other-agents).
+The prompts also work by having the agent read the linked instructions.
 
 **Create a new service**
 

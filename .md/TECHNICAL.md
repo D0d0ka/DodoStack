@@ -549,23 +549,60 @@ For Codex:
    `$dodostack-service-development` followed by your request. Normal automatic
    selection is also available when the agent supports it.
 
-The same skill folder also works with Claude Code and OpenCode. Copy it to
-one of that agent's supported locations, keeping the final folder name
-`dodostack-service-development`:
+### Separate packages for other agents
 
-| Agent | Personal skill folder | Project skill folder | Explicit invocation |
-| --- | --- | --- | --- |
-| Claude Code | `~/.claude/skills/dodostack-service-development/` | `.claude/skills/dodostack-service-development/` | `/dodostack-service-development` |
-| OpenCode | `~/.config/opencode/skills/dodostack-service-development/` | `.opencode/skills/dodostack-service-development/` | `@dodostack-service-development` |
+Each agent below has its own complete `SKILL.md` package, including installation
+and invocation notes. Copy the `dodostack-service-development/` directory from
+that package into either the personal or project skill directory listed below.
+The paths are parent directories: keep the final skill directory name unchanged.
+These are separate, reviewable files rather than aliases to the Codex package;
+they do not require a neighboring checkout after copying.
 
-These agents read the `name` and `description` from `SKILL.md` frontmatter;
-there is no separate per-skill `agents/claude.yaml` or `agents/opencode.yaml`
-format in their documented skill layouts. The existing `agents/openai.yaml`
-contains optional Codex UI metadata and is not required by the other agents.
-See the official [Claude Code skill guide](https://code.claude.com/docs/en/skills)
-and [OpenCode skill guide](https://opencode.ai/docs/skills/) for discovery,
-frontmatter and invocation details. These instructions describe Claude Code;
-they do not configure a Claude.ai account or upload a skill to it.
+| Agent | Separate package | Personal skills | Project skills | Invocation |
+| --- | --- | --- | --- | --- |
+| Claude Code | [Claude package](../skills/agent-packages/claude-code/dodostack-service-development/SKILL.md) | `~/.claude/skills/` | `.claude/skills/` | `/dodostack-service-development` |
+| OpenCode | [OpenCode package](../skills/agent-packages/opencode/dodostack-service-development/SKILL.md) | `~/.config/opencode/skills/` | `.opencode/skills/` | `@dodostack-service-development` |
+| Google Antigravity | [Antigravity package](../skills/agent-packages/antigravity/dodostack-service-development/SKILL.md) | `~/.gemini/config/skills/` | `.agents/skills/` | `/dodostack-service-development` |
+| Kimi Code | [Kimi package](../skills/agent-packages/kimi-code/dodostack-service-development/SKILL.md) | `~/.kimi-code/skills/` | `.kimi-code/skills/` | `/skill:dodostack-service-development` |
+| ZCode | [ZCode package](../skills/agent-packages/zcode/dodostack-service-development/SKILL.md) | `~/.zcode/skills/` | `.zcode/skills/` | `$dodostack-service-development` |
+| Cline | [Cline package](../skills/agent-packages/cline/dodostack-service-development/SKILL.md) | `~/.cline/skills/` | `.cline/skills/` | `/dodostack-service-development` |
+| GitHub Copilot | [Copilot package](../skills/agent-packages/github-copilot/dodostack-service-development/SKILL.md) | `~/.copilot/skills/` | `.github/skills/` | Ask Copilot to use the skill |
+
+Kimi Code's personal skill directory follows `$KIMI_CODE_HOME/skills/` when that
+environment variable is set. For all agents, inspect an existing same-name skill
+before replacing it and use the agent's discovery/settings view to verify it is
+available. These package layouts follow the linked documentation; they do not
+install agents, enable features or configure model providers automatically.
+
+ZCode is Z.ai's GLM-oriented coding agent. GLM is also usable through other
+agents: when using it inside Claude Code or OpenCode, choose that application's
+package rather than a model-specific format. See the [ZCode agent guide](https://zcode.z.ai/en/docs/agents).
+The other authoritative references are the [Claude Code skill guide](https://code.claude.com/docs/en/skills),
+[OpenCode skill guide](https://opencode.ai/docs/skills/),
+[Antigravity skill guide](https://antigravity.google/docs/skills/),
+[Kimi Code skill guide](https://www.kimi.com/code/docs/en/kimi-code-cli/customization/skills),
+[ZCode skill guide](https://zcode.z.ai/en/docs/skill),
+[Cline skill guide](https://docs.cline.bot/customization/skills) and
+[GitHub Copilot skill guide](https://docs.github.com/en/copilot/how-tos/copilot-on-github/customize-copilot/customize-cloud-agent/add-skills).
+These instructions refer to coding agents, not uploading to a Claude.ai account.
+
+The supported per-skill entrypoint remains `SKILL.md` with YAML frontmatter.
+`agents/openai.yaml` is optional Codex UI metadata; the separate agent packages
+use their documented native skill format instead of invented YAML adapters.
+
+Maintain the common instructions in `skills/dodostack-service-development/SKILL.md`
+and target installation details in `skills/build_agent_packages.py`. Regenerate
+and check all standalone copies from the DodoStack root:
+
+```sh
+.venv/bin/python skills/build_agent_packages.py
+.venv/bin/python skills/build_agent_packages.py --check
+```
+
+The generator updates only repository package files and does not install or
+configure any agent. `--check` is read-only and fails if a package is missing or
+stale. Do not edit generated copies by hand; regenerate after changes to the
+canonical skill. Existing installed copies are not updated automatically.
 
 For agents without skill support, provide the `SKILL.md` content or the README's
 linked prompt opening and have the agent read it directly. The README openings

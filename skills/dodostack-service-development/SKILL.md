@@ -10,11 +10,12 @@ retain useful application behavior while replacing standalone authentication and
 server startup with DodoStack integration. Keep the chosen service source and
 development checkout separate from personal installation data.
 
-The shared `name` and `description` in this file's YAML frontmatter also provide
-skill metadata for Claude Code and OpenCode. `agents/openai.yaml` supplies Codex
-UI labels only; following this skill does not require that file. Resolve the
-source and documentation paths below against the target DodoStack checkout,
-not the directory where an agent installed this skill.
+The shared `name` and `description` in this file's YAML frontmatter provide
+portable skill metadata. Agent-specific packages add installation and invocation
+notes while preserving these complete instructions. `agents/openai.yaml` supplies
+Codex UI labels only; other agents do not need that file. Resolve the source and
+documentation paths below against the target DodoStack checkout, not the
+directory where an agent installed this skill.
 
 ## Establish the target host and source
 
