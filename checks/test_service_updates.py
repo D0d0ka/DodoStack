@@ -1,12 +1,15 @@
 """Read-only service checks use temporary sources and local Git, never a network."""
 import json
+import io
 import os
 from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import unittest
+import zipfile
 from unittest.mock import patch
+from werkzeug.datastructures import FileStorage
 
 from dodo.servicestore import ServiceStore, StoreError, UntrustedService, UntrustedUpdates, source_revision
 from dodo.services import discover_services, active_services
@@ -40,6 +43,86 @@ class ServiceUpdateTests(unittest.TestCase):
         # Model the fresh worker that the production install restarts into.
         self.updates.stopped.clear()
         self.updates.maintenance = False
+
+    def zip_upload(self, package, prefix='download-main/'):
+        data = io.BytesIO()
+        with zipfile.ZipFile(data, 'w') as archive:
+            for path in package.rglob('*'):
+                if path.is_file():
+                    archive.write(path, prefix + path.relative_to(package).as_posix())
+        data.seek(0)
+        return FileStorage(stream=data, filename='service.zip')
+
+    def install_zip(self):
+        source = self.service()
+        (source / 'removed.py').write_text('OLD = True\n')
+        with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
+            self.store.start_upload(self.zip_upload(source), confirmed=True)
+        self.updates.stopped.clear()
+        self.updates.maintenance = False
+        return source
+
+    def test_zip_update_preserves_data_settings_and_cleans_before_restart(self):
+        source = self.install_zip()
+        installed = self.root / 'services/example'
+        (installed / 'custom-data').mkdir()
+        (installed / 'custom-data/value.txt').write_text('keep')
+        (installed / '.env').write_text('PRIVATE=keep\n')
+        settings = self.root / 'instance/service-settings.json'
+        settings.write_text(json.dumps({'disabled': ['example']}))
+        (source / 'removed.py').unlink()
+        (source / 'app.py').write_text('UPDATED = True\n')
+        (source / '.env').write_text('PRIVATE=overwrite\n')
+        def restart():
+            self.assertFalse(list(self.root.glob('.service-install-*')))
+            self.assertEqual((installed / 'app.py').read_text(), 'UPDATED = True\n')
+        self.updates.restart = restart
+        with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
+            self.store.start_upload(self.zip_upload(source, ''), confirmed=True, service_id='example')
+        self.assertIn('Updated Example.', json.loads(self.store.status_file.read_text())['message'])
+        self.assertFalse((installed / 'removed.py').exists())
+        self.assertEqual((installed / 'custom-data/value.txt').read_text(), 'keep')
+        self.assertEqual((installed / '.env').read_text(), 'PRIVATE=keep\n')
+        self.assertEqual(json.loads(settings.read_text()), {'disabled': ['example']})
+        metadata = self.store.installations()['example']
+        self.assertEqual(metadata['kind'], 'zip')
+        self.assertEqual(metadata['revision'], source_revision(discover_services(installed.parent)['example']))
+        self.assertFalse(self.updates.operation.locked())
+
+    def test_zip_update_rejects_wrong_identity_data_changes_and_rolls_back(self):
+        source = self.install_zip()
+        original = (source / 'service.json').read_text()
+        installed = self.root / 'services/example'
+        before = source_revision(discover_services(installed.parent)['example'])
+        metadata = self.store.installations()
+        for change in ({'id': 'another'}, {'backup': {'description': 'Changed', 'paths': [
+                {'path': '/different-data', 'kind': 'directory'}]}}, {}):
+            with self.subTest(change=change):
+                manifest = json.loads(original)
+                manifest.update(change)
+                (source / 'service.json').write_text(json.dumps(manifest))
+                (source / 'app.py').write_text('UPDATED = True\n')
+                with patch.object(self.store, 'launch', side_effect=lambda target, args, **kw: target(*args)):
+                    if change:
+                        self.store.start_upload(self.zip_upload(source), confirmed=True, service_id='example')
+                    else:
+                        with patch.object(self.store, 'save_result', side_effect=[OSError(), None]):
+                            self.store.start_upload(self.zip_upload(source), confirmed=True, service_id='example')
+                self.assertEqual(source_revision(discover_services(installed.parent)['example']), before)
+                self.assertEqual(self.store.installations(), metadata)
+                self.assertFalse(list(self.root.glob('.service-install-*')))
+                self.assertFalse(self.updates.maintenance)
+                self.assertFalse(self.updates.operation.locked())
+
+    def test_zip_update_requires_confirmation_and_installed_zip_target(self):
+        source = self.install_zip()
+        for service_id, confirmed in [('example', False), ('missing', True)]:
+            with self.assertRaises(StoreError):
+                self.store.start_upload(self.zip_upload(source), confirmed=confirmed, service_id=service_id)
+        self.store.record_installation('example', 'builtin', 'example', '')
+        with self.assertRaises(StoreError):
+            self.store.start_upload(self.zip_upload(source), confirmed=True, service_id='example')
+        self.assertFalse(self.updates.operation.locked())
 
     def test_builtin_versions_persist_and_ignore_private_data(self):
         source = self.service()

@@ -395,8 +395,13 @@ Uploads are limited to 64 MiB, 10,000 entries and 256 MiB expanded (64 MiB per f
 Links, special files, encrypted entries and unsafe or duplicate paths are rejected.
 The installer excludes local configuration and personal data using the same rules
 as built-in installs, validates the service and installs dependencies before restarting.
-Existing services are never overwritten. ZIP installations have no automatic update
-source; set a Git or built-in source on the installed card to enable update checks.
+To update a ZIP installation, open **Update from ZIP** on its installed card,
+select the replacement archive and confirm that you trust it. The replacement
+must have the same service ID and preserve existing declared backup data paths.
+Updates preserve service data and activation settings, remove obsolete managed
+source files and restart through the normal update flow with rollback on failure.
+ZIP installations have no automatic update checks; set a Git or built-in source
+on the installed card to enable those checks.
 
 The store validates manifests and Python syntax, rejects conflicting IDs/CLI commands
 and existing destination directories, and stages the source before activation.

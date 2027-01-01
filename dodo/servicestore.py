@@ -338,7 +338,7 @@ class ServiceStore:
         kind, value, current = source['kind'], source['source'], source['revision']
         if kind == 'zip':
             return dict(status='unknown', kind=kind,
-                        message='Installed from ZIP. Set a Git or built-in update source to receive updates.')
+                        message='Installed from ZIP. Upload a new ZIP to update, or set a Git or built-in update source.')
         if kind == 'local':
             return dict(status='unknown', kind=kind,
                         message='Locally reviewed project source. Publish another reviewed project version to update.')
@@ -469,7 +469,7 @@ class ServiceStore:
             self.updates.operation.release()
             raise StoreError("The installer could not start. Try again shortly.") from None
 
-    def start_upload(self, upload, *, confirmed=False):
+    def start_upload(self, upload, *, confirmed=False, service_id=None):
         if not self.updates.restart:
             raise StoreError('Start DodoStack with python server.py to enable installation and restart.')
         if upload is None or not upload.filename or not upload.filename.lower().endswith('.zip'):
@@ -480,6 +480,13 @@ class ServiceStore:
             raise StoreError('An update or service installation is already in progress. Try again shortly.')
         archive = None
         try:
+            previous = None
+            if service_id:
+                previous = discover_services(self.root / 'services').get(service_id)
+                source = self.installations().get(service_id)
+                if previous is None or not source or source['kind'] != 'zip':
+                    raise StoreError('Choose an installed ZIP service to update.')
+                fingerprint = source_revision(previous)
             with tempfile.NamedTemporaryFile(prefix='.service-install-upload-', suffix='.zip',
                                              dir=self.root, delete=False) as target:
                 archive = Path(target.name)
@@ -492,7 +499,13 @@ class ServiceStore:
             self.set_state(busy=True, message='Preparing ZIP service installation…')
             with self.updates.requests:
                 self.updates.maintenance = True
-            self.launch(self.install, ('zip', archive), name='dodo-service-install')
+            if previous is None:
+                self.launch(self.install, ('zip', archive), name='dodo-service-install')
+            else:
+                self.set_state(message=f'Preparing {previous.name} ZIP update…')
+                source = {**source, '_archive': archive}
+                self.launch(self.apply_update, (previous, source, None, fingerprint),
+                            name='dodo-service-update-install')
         except Exception as error:
             if archive is not None:
                 try:
@@ -507,7 +520,7 @@ class ServiceStore:
                 raise
             raise StoreError('The ZIP installer could not start. Check available disk space and try again.') from None
 
-    def extract_upload(self, archive, stage):
+    def extract_upload(self, archive, stage, *, replacing=None):
         """Expand bounded regular files only, then copy the usual source-only payload."""
         raw = stage / 'archive'
         package = raw / 'source'
@@ -550,7 +563,7 @@ class ServiceStore:
                     with source.open(entry) as incoming, target.open('xb') as outgoing:
                         shutil.copyfileobj(incoming, outgoing, length=1024 * 1024)
                     target.chmod(0o755 if entry.external_attr >> 16 & 0o111 else 0o644)
-            service = self.validate(raw)
+            service = self.validate(raw, replacing=replacing)
             result = stage / 'package'
             result.mkdir()
             copy_builtin(service, result)
@@ -945,7 +958,13 @@ class ServiceStore:
         try:
             temporary = Path(tempfile.mkdtemp(prefix='.service-install-update-', dir=self.root))
             package = temporary / previous.directory.name
-            if source['kind'] == 'builtin':
+            if source['kind'] == 'zip':
+                try:
+                    package = self.extract_upload(source['_archive'], temporary, replacing=previous.id)
+                finally:
+                    Path(source['_archive']).unlink(missing_ok=True)
+                revision = None
+            elif source['kind'] == 'builtin':
                 builtin = discover_services(self.root / 'builtin').get(previous.id)
                 if not builtin:
                     raise StoreError('The built-in source is no longer available.')
@@ -965,6 +984,8 @@ class ServiceStore:
                 remove_tree(package / '.git')
             replacement = self.validate(temporary, replacing=previous.id)
             revision = revision or source_revision(replacement)
+            if source['kind'] == 'zip':
+                expected = revision
             if revision != expected:
                 raise StoreError('The available version changed. Check for updates and review it again.')
             self.validate_backup_update(previous, replacement)
@@ -1087,6 +1108,11 @@ class ServiceStore:
             except OSError:
                 pass
         finally:
+            if source['kind'] == 'zip':
+                try:
+                    Path(source['_archive']).unlink(missing_ok=True)
+                except OSError:
+                    log.warning('Could not remove temporary service ZIP upload')
             if temporary is not None and not retain_recovery:
                 try:
                     remove_tree(temporary)

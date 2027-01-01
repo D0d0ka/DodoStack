@@ -496,6 +496,18 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
         url = source.get('source', '') if kind == 'git' else ''
         builtin_option = (f'<option value="builtin"{" selected" if kind == "builtin" else ""}>Built-in</option>'
                           if service.id in builtins else '')
+        if kind == 'zip':
+            result += f'''<details class="store-update-source"><summary>Update from ZIP</summary>
+              <p>Upload a new ZIP for this service. Service data and activation settings are preserved.
+              Updating installs dependencies and restarts DodoStack.</p>
+              <form method="post" action="/admin/servicestore/install" enctype="multipart/form-data">{csrf}
+                <input type="hidden" name="source" value="zip">
+                <input type="hidden" name="service" value="{safe(service.id)}">
+                <label>Updated service ZIP<input type="file" name="archive" accept=".zip,application/zip" required></label>
+                <label><input type="checkbox" name="confirm_code" value="yes" required>
+                  I trust this ZIP source. Its code and dependency build steps run with the server's permissions.</label>
+                <button class="button primary" type="submit"{inactive}>Update ZIP</button>
+              </form></details>'''
         return result + f'''<details class="store-update-source"><summary>Update source</summary>
           <form method="post" action="/admin/servicestore/source">{csrf}
             <input type="hidden" name="service" value="{safe(service.id)}">
@@ -659,7 +671,7 @@ def admin_servicestore(state, installed, builtins, tabs, token, *, username, mes
   <section class="store-git-panel" id="install-from-zip"><div><span class="store-eyebrow">Upload a service</span>
     <h2>Install from ZIP</h2><p>Upload a ZIP containing service.json at its root or inside one top-level folder.
     Maximum upload: 64 MiB; expanded files: 256 MiB. Local configuration and personal data are excluded.</p>
-    <p>Installation includes dependencies and an automatic restart. ZIP installs need a Git or built-in source for future updates.</p></div>
+    <p>Installation includes dependencies and an automatic restart. Update ZIP installs by uploading a new ZIP, or choose a Git or built-in update source.</p></div>
     <form method="post" action="/admin/servicestore/install" enctype="multipart/form-data">{csrf}
       <input type="hidden" name="source" value="zip">
       <label for="service-archive">Service ZIP file</label>

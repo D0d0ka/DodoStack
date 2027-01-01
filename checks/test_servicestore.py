@@ -693,15 +693,18 @@ print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf
                     archive_data = io.BytesIO()
                     with zipfile.ZipFile(archive_data, 'w') as archive:
                         archive.writestr('upload-main/service.json', json.dumps(dict(id='zip-example', name='ZIP Example',
-                            description='Uploaded fixture', entrypoint='app:app', logo='logo.png')))
+                            description='Uploaded fixture', entrypoint='app:app', logo='logo.png',
+                            backup={'description': 'Data', 'paths': [{'path': '/instance', 'kind': 'directory'}]})))
                         archive.writestr('upload-main/app.py', 'from dodo.framework import Application\napp = Application("zip-example")\n')
                         archive.writestr('upload-main/logo.png', b'png')
                         # Exercise the route-specific body allowance above the normal 1 MB cap.
                         archive.writestr('upload-main/asset.bin', b'x' * 1_100_000)
                         archive.writestr('upload-main/.env', 'PRIVATE=fixture\n')
-                    def post_zip(cookie, csrf, confirm=True):
+                    def post_zip(cookie, csrf, confirm=True, service=None):
                         boundary = 'dodo-zip-fixture-boundary'
                         fields = dict(csrf=csrf, source='zip')
+                        if service:
+                            fields['service'] = service
                         if confirm:
                             fields['confirm_code'] = 'yes'
                         body = b''.join((f'--{boundary}\r\nContent-Disposition: form-data; name="{key}"\r\n\r\n{value}\r\n').encode()
@@ -732,6 +735,27 @@ print(json.dumps(dict(cookie=identity.main_session+'='+value, csrf=identity.csrf
                     self.assertFalse((root / 'services/zip_example/.env').exists())
                     self.assertFalse(list(root.glob('.service-install-upload-*')))
                     self.assertEqual(json.loads((root / 'instance/service-installations.json').read_text())['zip-example']['kind'], 'zip')
+                    self.assertIn(b'Update from ZIP', call('/admin/servicestore')[1])
+                    data_file = root / 'services/zip_example/instance/preserved.txt'
+                    data_file.parent.mkdir()
+                    data_file.write_text('keep ZIP service data')
+                    archive_data = io.BytesIO()
+                    with zipfile.ZipFile(archive_data, 'w') as archive:
+                        archive.writestr('service.json', (root / 'services/zip_example/service.json').read_bytes())
+                        archive.writestr('app.py', 'from dodo.framework import Application\napp = Application("zip-example")\nUPDATED = True\n')
+                        archive.writestr('logo.png', b'png')
+                        archive.writestr('instance/preserved.txt', 'overwrite')
+                    for cookie, csrf, status in [('', credentials['csrf'], 303),
+                            (credentials['member_cookie'], credentials['member_csrf'], 403),
+                            (credentials['cookie'], 'invalid', 403)]:
+                        self.assertEqual(post_zip(cookie, csrf, service='zip-example')[0], status)
+                    result = post_zip(credentials['cookie'], credentials['csrf'], service='zip-example')
+                    self.assertEqual(result[2]['Location'], '/admin/servicestore/maintenance')
+                    wait_for(lambda: b'Updated ZIP Example.' in call('/admin/servicestore')[1])
+                    self.assertIn('UPDATED = True', (root / 'services/zip_example/app.py').read_text())
+                    self.assertFalse((root / 'services/zip_example/asset.bin').exists())
+                    self.assertEqual(data_file.read_text(), 'keep ZIP service data')
+                    self.assertFalse(list(root.glob('.service-install-*')))
                     result = call('/admin/servicestore/toggle', {'csrf': credentials['csrf'],
                                   'service': 'zip-example', 'enabled': 'no'})
                     self.assertEqual(result[2]['Location'], '/admin/servicestore/maintenance')

@@ -449,7 +449,8 @@ def control_panel(request, identity):
                                                   confirmed=request.value('confirm_untrusted') == 'yes')
                 elif path == '/admin/servicestore/install' and request.value('source') == 'zip':
                     servicestore.start_upload(request.files.get('archive'),
-                                              confirmed=request.value('confirm_code') == 'yes')
+                                              confirmed=request.value('confirm_code') == 'yes',
+                                              service_id=request.value('service') or None)
                 else:
                     servicestore.start_install(request.value("source"), request.value("repository")
                                                if request.value("source") == "git" else request.value("service"),
