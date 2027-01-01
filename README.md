@@ -141,20 +141,17 @@ You configure the model provider; provider access and charges depend on your cho
 ### Start with another AI agent
 
 Copy either opening into your coding agent, then write what you want underneath.
-The development guide contains the installation and testing steps.
+The [DodoStack service development skill](skills/dodostack-service-development/SKILL.md)
+provides the host/template references, integration rules and test setup.
+See [skill installation](.md/TECHNICAL.md#install-the-agent-skill) for supported agents;
+the prompts also work by having the agent read the linked instructions.
 
 **Create a new service**
 
 ```text
-Build the service described below for DodoStack.
-Host: https://github.com/D0d0ka/DodoStack
-Template: https://github.com/D0d0ka/DodoStack-service-template
-Read and follow the development guide:
-https://github.com/D0d0ka/DodoStack-service-template/blob/main/foragentsdevelopingaservice.md
-Follow applicable AGENTS.md instructions. Use shared accounts, CSRF, account
-isolation and a root service.json. Follow the guide to install a disposable local
-DodoStack host and test the service with temporary data. Document installation,
-configuration and testing; report results and any blocked steps.
+Use $dodostack-service-development to build the service described below.
+If the skill is not installed, read and follow:
+https://github.com/D0d0ka/DodoStack/blob/main/skills/dodostack-service-development/SKILL.md
 
 What I want to build:
 [Describe your service and requirements here.]
@@ -163,16 +160,9 @@ What I want to build:
 **Convert an existing application**
 
 ```text
-Convert the application described below into a DodoStack service.
-Host: https://github.com/D0d0ka/DodoStack
-Template: https://github.com/D0d0ka/DodoStack-service-template
-Read and follow the development guide:
-https://github.com/D0d0ka/DodoStack-service-template/blob/main/foragentsdevelopingaservice.md
-Follow applicable AGENTS.md instructions. Preserve existing features while using
-DodoStack's shared accounts, CSRF, account isolation and a root service.json.
-Plan safe ownership/data migration. Follow the guide to install a disposable
-local DodoStack host and test with temporary data. Document installation,
-configuration and testing; report results, incompatibilities and blocked steps.
+Use $dodostack-service-development to convert this application into a DodoStack service.
+If the skill is not installed, read and follow:
+https://github.com/D0d0ka/DodoStack/blob/main/skills/dodostack-service-development/SKILL.md
 
 The application and changes I want:
 [Provide the source path or repository and describe your requirements here.]

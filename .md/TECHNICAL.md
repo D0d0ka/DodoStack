@@ -499,9 +499,10 @@ For another coding agent, choose the new-service or conversion opening in the
 [template README](https://github.com/D0d0ka/DodoStack-service-template#start-with-another-ai-agent).
 Copy the opening, then append your actual request: describe the features you want
 or provide the existing application's source path/repository and required changes.
-Include preferred source/test checkout locations when relevant. Each opening gives
-the agent the host/template references and integration basics, with the detailed
-installation and verification workflow in the development guide.
+Include preferred source/test checkout locations when relevant. Each opening
+invokes the reusable skill or directs the agent to read it. The skill covers the
+host/template references, integration rules and isolated setup; the development
+guide provides detailed API examples and conversion instructions.
 
 Follow the guide's
 [test-host setup](https://github.com/D0d0ka/DodoStack-service-template/blob/main/foragentsdevelopingaservice.md#7-install-a-test-host-run-and-distribute-the-service)
@@ -524,6 +525,36 @@ the changes and verification results before committing or publishing.
 install the required service IDs before restoring a service-data backup.
 Run the isolated Git/install/restart checks with
 `.venv/bin/python -m unittest discover -s checks -p test_servicestore.py -v`.
+
+### Install the agent skill
+
+The versioned [DodoStack service development skill](../skills/dodostack-service-development/SKILL.md)
+is in `skills/dodostack-service-development/` in this repository. It handles new
+services, extending services and converting standalone applications; it does not
+activate services or operate a personal installation automatically.
+
+For Codex:
+
+1. Use a DodoStack checkout, or clone
+   `https://github.com/D0d0ka/DodoStack.git`. The skill folder itself contains
+   everything needed to load its instructions; host/template source is consulted
+   when carrying out service development.
+2. Copy the whole `skills/dodostack-service-development/` folder into
+   `$CODEX_HOME/skills/dodostack-service-development/`. The default destination is
+   `~/.codex/skills/dodostack-service-development/` on POSIX or
+   `%USERPROFILE%\.codex\skills\dodostack-service-development\` on Windows.
+   If that destination already exists, inspect it before replacing a customized
+   skill. Installing a copy does not make it track future repository updates.
+3. Start a new agent session so the skill is discovered, then invoke
+   `$dodostack-service-development` followed by your request. Normal automatic
+   selection is also available when the agent supports it.
+
+For another agent with skill support, use its documented skill directory.
+Otherwise provide the `SKILL.md` content or the README's linked prompt opening
+and have the agent read it directly. No Codex-specific tool or connector is
+required to follow the development instructions. Reading this skill is separate
+from installing a service into DodoStack; service installation follows the
+Service Store or disposable test-host workflow described above.
 
 ## Updates
 
